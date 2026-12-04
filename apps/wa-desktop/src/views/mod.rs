@@ -366,8 +366,8 @@ fn lightbox_overlay<'a>(mode: ThemeMode, path: &'a std::path::Path) -> Element<'
             )
             .width(Length::Fill)
             .height(Length::Fixed(320.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
         ]
         .spacing(spacing::MD),
     )

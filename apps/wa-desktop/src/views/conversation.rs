@@ -72,8 +72,8 @@ fn empty_state_view(mode: ThemeMode) -> Element<'static, Message> {
     let logo_badge = container(icon(Icon::WhatsAppLogo, 40.0, p.accent))
         .width(Length::Fixed(76.0))
         .height(Length::Fixed(76.0))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(p.surface_elevated)),
             border: Border {
@@ -427,8 +427,8 @@ fn chat_avatar<'a>(
         )
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(styles::avatar_circle(mode, color_idx))
         .into()
     };
@@ -933,8 +933,8 @@ fn image_media_card<'a>(
     container(placeholder_col)
         .width(Length::Fixed(if is_sticker { 164.0 } else { 264.0 }))
         .height(Length::Fixed(if is_sticker { 148.0 } else { 160.0 }))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .padding(spacing::MD)
         .style(styles::media_card(mode, msg.from_me))
         .into()
@@ -955,8 +955,8 @@ fn video_media_card<'a>(
     let play_circle = container(icon(Icon::Play, 22.0, Color::WHITE))
         .width(Length::Fixed(46.0))
         .height(Length::Fixed(46.0))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.58))),
             border: border::rounded(radius::PILL),
@@ -988,8 +988,8 @@ fn video_media_card<'a>(
         let overlay = container(play_circle)
             .width(Length::Fixed(280.0))
             .height(Length::Fixed(164.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill);
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
 
         let badge_layer = container(duration_badge)
             .width(Length::Fixed(280.0))
@@ -1028,8 +1028,8 @@ fn video_media_card<'a>(
     container(content)
         .width(Length::Fixed(268.0))
         .height(Length::Fixed(158.0))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .padding(spacing::MD)
         .style(styles::media_card(mode, msg.from_me))
         .into()
@@ -1133,8 +1133,8 @@ fn document_media_card<'a>(
     )
     .width(Length::Fixed(38.0))
     .height(Length::Fixed(42.0))
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(badge_bg)),
         border: border::rounded(radius::QUOTE),
@@ -1165,14 +1165,14 @@ fn document_media_card<'a>(
         MediaDownloadState::Ready => container(icon(Icon::CheckSingle, 16.0, p.accent))
             .width(Length::Fixed(32.0))
             .height(Length::Fixed(32.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
             .into(),
         MediaDownloadState::Downloading => container(icon(Icon::Clock, 16.0, p.text_secondary))
             .width(Length::Fixed(32.0))
             .height(Length::Fixed(32.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
             .into(),
         MediaDownloadState::RemoteAvailable | MediaDownloadState::Failed(_) => button(
             container(icon(Icon::Download, 16.0, p.text_secondary))
@@ -1534,8 +1534,8 @@ fn composer_area(state: &AppState) -> Element<'_, Message> {
     let attach_icon = container(icon(Icon::Plus, 20.0, p.text_secondary))
         .width(Length::Fixed(34.0))
         .height(Length::Fixed(34.0))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
 
     let attach_btn = tooltip(
         attach_icon,

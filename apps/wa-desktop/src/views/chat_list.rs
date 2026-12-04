@@ -316,6 +316,7 @@ fn chat_row_item<'a>(
             .size(typography::CHAT_TITLE)
             .font(FONT_SEMIBOLD)
             .color(p.text_primary)
+            .wrapping(text::Wrapping::None)
             .width(Length::Fill),
         text(format_chat_timestamp(chat.last_message_ts, now_ts))
             .size(typography::CHAT_TIME)
@@ -477,10 +478,11 @@ fn chat_preview_segment<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'
                 Some(name) if !name.is_empty() => format!("{name} is typing..."),
                 _ => "typing...".to_string(),
             };
-            return text(truncate_single_line(&label, 34))
+            return text(truncate_single_line(&label, 30))
                 .size(typography::CHAT_PREVIEW)
                 .font(FONT_MEDIUM)
                 .color(p.accent)
+                .wrapping(text::Wrapping::None)
                 .width(Length::Fill)
                 .into();
         }
@@ -489,10 +491,11 @@ fn chat_preview_segment<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'
                 Some(name) if !name.is_empty() => format!("{name} is recording audio..."),
                 _ => "recording audio...".to_string(),
             };
-            return text(truncate_single_line(&label, 34))
+            return text(truncate_single_line(&label, 30))
                 .size(typography::CHAT_PREVIEW)
                 .font(FONT_MEDIUM)
                 .color(p.accent)
+                .wrapping(text::Wrapping::None)
                 .width(Length::Fill)
                 .into();
         }
@@ -545,13 +548,14 @@ fn chat_preview_segment<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'
     let preview = if chat.last_message_preview.is_empty() {
         default_media_label(chat.last_message_media_tag)
     } else {
-        truncate_single_line(&chat.last_message_preview, 32)
+        truncate_single_line(&chat.last_message_preview, 28)
     };
 
     parts.push(
         text(preview)
             .size(typography::CHAT_PREVIEW)
             .color(p.text_secondary)
+            .wrapping(text::Wrapping::None)
             .width(Length::Fill)
             .into(),
     );

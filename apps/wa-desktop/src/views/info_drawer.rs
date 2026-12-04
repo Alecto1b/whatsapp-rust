@@ -592,8 +592,8 @@ fn media_thumb_tile(
     container(tile_body)
         .width(Length::Fixed(94.0))
         .height(Length::Fixed(74.0))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .padding(spacing::XS)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(bg)),
@@ -980,8 +980,8 @@ fn avatar_widget<'a>(
     )
     .width(Length::Fixed(size))
     .height(Length::Fixed(size))
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
     .style(styles::avatar_circle(mode, color_idx))
     .into()
 }
