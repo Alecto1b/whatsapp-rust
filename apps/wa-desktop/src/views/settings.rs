@@ -1,12 +1,12 @@
-use super::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, avatar_badge, horizontal_divider};
+use super::avatar::{AvatarSubject, avatar};
+use super::{FONT_BOLD, FONT_MEDIUM, horizontal_divider};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, DemoMode, MemoryStats, ThemeMode,
-    avatar_color_index_for,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, DemoMode, MemoryStats, NavTab, ThemeMode,
 };
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::border;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input, toggler};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 const SQLITE_CACHE_CAP_MIB: f64 = 1.0;
@@ -30,19 +30,38 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .center_y(Length::Fixed(layout::HEADER_HEIGHT))
     .style(styles::surface_header(mode));
 
-    let body = scrollable(
-        column![
-            profile_card(state),
-            appearance_card(mode),
-            diagnostics_card(mode, &state.memory_stats),
-            account_card(state),
-        ]
-        .spacing(spacing::MD)
-        .padding(Padding::from([spacing::SM, spacing::MD]))
-        .width(Length::Fill),
-    )
-    .height(Length::Fill)
-    .style(styles::scrollbar(mode));
+    let developer_chevron = icon(Icon::ChevronRight, 14.0, p.text_muted);
+    let developer = state.developer_panel_open.then(|| developer_panel(state));
+
+    let rows = column![
+        profile_section(state),
+        horizontal_divider(mode),
+        theme_row(mode),
+        settings_row(
+            mode,
+            Icon::Starred,
+            "Starred messages",
+            icon(Icon::ChevronRight, 14.0, p.text_muted),
+            Message::SelectNavTab(NavTab::Starred),
+        ),
+        settings_row(
+            mode,
+            Icon::Info,
+            "Developer",
+            developer_chevron,
+            Message::ToggleDeveloperPanel,
+        ),
+    ]
+    .push(developer)
+    .push(logout_row(mode))
+    .spacing(spacing::XS)
+    .padding(Padding::from([spacing::SM, spacing::SM]))
+    .width(Length::Fill);
+
+    let body = scrollable(rows)
+        .height(Length::Fill)
+        .direction(styles::thin_scrollbar())
+        .style(styles::scrollbar(mode));
 
     container(
         column![header, body]
@@ -55,15 +74,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-fn profile_card(state: &AppState) -> Element<'_, Message> {
+fn profile_section(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
 
-    let (jid_display, name_display, about_display, color_idx) = match &state.auth {
+    let (jid_display, name_display) = match &state.auth {
         AuthState::Connected {
             self_jid,
             self_name,
-            self_about,
+            ..
         } => {
             let short_jid = self_jid.split('@').next().unwrap_or(self_jid.as_ref());
             let name = if self_name.trim().is_empty() {
@@ -71,29 +90,21 @@ fn profile_card(state: &AppState) -> Element<'_, Message> {
             } else {
                 self_name.as_str()
             };
-            let about = if self_about.trim().is_empty() {
-                "Available"
-            } else {
-                self_about.as_str()
-            };
-            (short_jid, name, about, avatar_color_index_for(self_jid))
+            (short_jid, name)
         }
-        _ => ("Not linked", "WhatsApp User", "Available", 0),
+        _ => ("Not linked", "WhatsApp User"),
     };
 
     let hero = row![
-        avatar_badge(mode, name_display, color_idx, 54.0, 18.0),
+        avatar(mode, AvatarSubject::Person, None, 54.0),
         column![
             text(name_display)
                 .size(typography::CHAT_TITLE)
-                .font(FONT_SEMIBOLD)
+                .font(FONT_MEDIUM)
                 .color(p.text_primary),
             text(jid_display)
                 .size(typography::CHAT_TIME)
                 .color(p.text_secondary),
-            text(about_display)
-                .size(typography::FILTER_CHIP)
-                .color(p.text_muted),
         ]
         .spacing(spacing::XXS)
         .width(Length::Fill),
@@ -101,150 +112,150 @@ fn profile_card(state: &AppState) -> Element<'_, Message> {
     .spacing(spacing::MD)
     .align_y(Alignment::Center);
 
-    let name_editor = column![
-        text("Push name")
-            .size(typography::CHAT_TIME)
-            .font(FONT_SEMIBOLD)
-            .color(p.text_secondary),
-        row![
-            text_input("Your display name", &state.profile_name_draft)
-                .on_input(Message::UpdateProfileNameInput)
-                .on_submit(Message::SaveProfileName)
-                .size(typography::CHAT_PREVIEW)
-                .padding(Padding::from([8.0, 12.0]))
-                .width(Length::Fill)
-                .style(styles::search_input(mode)),
-            button(
-                text("Save")
-                    .size(typography::FILTER_CHIP)
-                    .font(FONT_SEMIBOLD),
-            )
-            .padding(Padding::from([8.0, 14.0]))
-            .style(styles::primary_pill_button(mode))
-            .on_press(Message::SaveProfileName),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center),
+    column![
+        hero,
+        profile_field(
+            mode,
+            "Name",
+            "Your display name",
+            &state.profile_name_draft,
+            Message::UpdateProfileNameInput,
+            Message::SaveProfileName,
+        ),
+        profile_field(
+            mode,
+            "About",
+            "Your about status",
+            &state.profile_about_draft,
+            Message::UpdateProfileAboutInput,
+            Message::SaveProfileAbout,
+        ),
     ]
-    .spacing(spacing::XS);
-
-    let about_editor = column![
-        text("About")
-            .size(typography::CHAT_TIME)
-            .font(FONT_SEMIBOLD)
-            .color(p.text_secondary),
-        row![
-            text_input("Your about status", &state.profile_about_draft)
-                .on_input(Message::UpdateProfileAboutInput)
-                .on_submit(Message::SaveProfileAbout)
-                .size(typography::CHAT_PREVIEW)
-                .padding(Padding::from([8.0, 12.0]))
-                .width(Length::Fill)
-                .style(styles::search_input(mode)),
-            button(
-                text("Save")
-                    .size(typography::FILTER_CHIP)
-                    .font(FONT_SEMIBOLD),
-            )
-            .padding(Padding::from([8.0, 14.0]))
-            .style(styles::primary_pill_button(mode))
-            .on_press(Message::SaveProfileAbout),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(spacing::XS);
-
-    container(
-        column![hero, horizontal_divider(mode), name_editor, about_editor,]
-            .spacing(spacing::MD)
-            .width(Length::Fill),
-    )
+    .spacing(spacing::MD)
+    .padding(Padding::from([spacing::SM, spacing::MD]))
     .width(Length::Fill)
-    .padding(spacing::MD)
-    .style(styles::surface_elevated(mode))
     .into()
 }
 
-fn appearance_card<'a>(mode: ThemeMode) -> Element<'a, Message> {
+fn profile_field<'a>(
+    mode: ThemeMode,
+    label: &'a str,
+    placeholder: &'a str,
+    draft: &'a str,
+    on_input: fn(String) -> Message,
+    on_save: Message,
+) -> Element<'a, Message> {
     let p = palette(mode);
-    let is_dark = mode == ThemeMode::Dark;
-
-    let dark_chip = button(
+    column![
+        text(label)
+            .size(typography::CHAT_TIME)
+            .color(p.text_secondary),
         row![
-            icon(
-                Icon::Moon,
-                14.0,
-                if is_dark {
-                    p.filter_active_fg
-                } else {
-                    p.filter_inactive_fg
-                },
-            ),
-            text("WDS Dark")
-                .size(typography::FILTER_CHIP)
-                .font(if is_dark { FONT_SEMIBOLD } else { FONT_MEDIUM }),
+            text_input(placeholder, draft)
+                .on_input(on_input)
+                .on_submit(on_save.clone())
+                .size(typography::CHAT_PREVIEW)
+                .padding(Padding::from([8.0, 12.0]))
+                .width(Length::Fill)
+                .style(styles::search_input(mode)),
+            button(text("Save").size(typography::FILTER_CHIP).font(FONT_MEDIUM),)
+                .padding(Padding::from([8.0, 14.0]))
+                .style(styles::primary_pill_button(mode))
+                .on_press(on_save),
         ]
-        .spacing(spacing::XS)
+        .spacing(spacing::SM)
         .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([7.0, 14.0]))
-    .style(styles::filter_chip(mode, is_dark))
-    .on_press_maybe((!is_dark).then_some(Message::ToggleTheme));
-
-    let light_chip = button(
-        row![
-            icon(
-                Icon::Sun,
-                14.0,
-                if !is_dark {
-                    p.filter_active_fg
-                } else {
-                    p.filter_inactive_fg
-                },
-            ),
-            text("WDS Light")
-                .size(typography::FILTER_CHIP)
-                .font(if !is_dark { FONT_SEMIBOLD } else { FONT_MEDIUM }),
-        ]
-        .spacing(spacing::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([7.0, 14.0]))
-    .style(styles::filter_chip(mode, !is_dark))
-    .on_press_maybe(is_dark.then_some(Message::ToggleTheme));
-
-    let toggle_row = row![
-        text("Dark mode")
-            .size(typography::CHAT_PREVIEW)
-            .color(p.text_primary),
-        space::horizontal(),
-        toggler(is_dark)
-            .on_toggle(|_| Message::ToggleTheme)
-            .style(styles::toggler(mode)),
     ]
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    container(
-        column![
-            text("Appearance")
-                .size(typography::SECTION_TITLE)
-                .font(FONT_SEMIBOLD)
-                .color(p.text_primary),
-            row![dark_chip, light_chip].spacing(spacing::SM),
-            toggle_row,
-        ]
-        .spacing(spacing::MD)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(spacing::MD)
-    .style(styles::surface_elevated(mode))
+    .spacing(spacing::XS)
     .into()
 }
 
-fn diagnostics_card<'a>(mode: ThemeMode, stats: &MemoryStats) -> Element<'a, Message> {
+fn row_content<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    label: &'a str,
+    trailing: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let p = palette(mode);
+    row![
+        icon(kind, 19.0, p.text_secondary),
+        text(label)
+            .size(typography::SECTION_TITLE)
+            .color(p.text_primary)
+            .width(Length::Fill),
+        trailing.into(),
+    ]
+    .spacing(spacing::LG)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_row<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    label: &'a str,
+    trailing: impl Into<Element<'a, Message>>,
+    on_press: Message,
+) -> Element<'a, Message> {
+    button(row_content(mode, kind, label, trailing))
+        .width(Length::Fill)
+        .padding(Padding::from([14.0, spacing::MD]))
+        .style(styles::menu_item_button(mode))
+        .on_press(on_press)
+        .into()
+}
+
+fn theme_row<'a>(mode: ThemeMode) -> Element<'a, Message> {
+    let is_dark = mode == ThemeMode::Dark;
+    let chip = |label: &'static str, selected: bool| {
+        button(text(label).size(typography::FILTER_CHIP).font(FONT_MEDIUM))
+            .padding(Padding::from([5.0, 12.0]))
+            .style(styles::filter_chip(mode, selected))
+            .on_press_maybe((!selected).then_some(Message::ToggleTheme))
+    };
+    let (kind, chips) = (
+        if is_dark { Icon::Moon } else { Icon::Sun },
+        row![chip("Dark", is_dark), chip("Light", !is_dark)].spacing(spacing::XS),
+    );
+
+    container(row_content(mode, kind, "Theme", chips))
+        .width(Length::Fill)
+        .padding(Padding::from([8.0, spacing::MD]))
+        .into()
+}
+
+fn developer_panel(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let p = palette(mode);
+    let session_mode = match state.config.demo_mode {
+        DemoMode::Live => "Live WhatsApp Web session",
+        DemoMode::DemoChats => "Interactive Demo Chats preview",
+        DemoMode::DemoPairing => "Pairing Preview mode",
+    };
+
+    column![
+        diagnostics(mode, &state.memory_stats),
+        horizontal_divider(mode),
+        metric_row(mode, "Mode", session_mode.to_string(), p.text_primary),
+        column![
+            text("Data dir")
+                .size(typography::FILTER_CHIP)
+                .color(p.text_secondary),
+            text(state.config.data_dir.display().to_string())
+                .size(typography::FILTER_CHIP)
+                .color(p.text_primary)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(spacing::XXS),
+    ]
+    .spacing(spacing::SM)
+    .padding(Padding::from([spacing::SM, spacing::MD]))
+    .width(Length::Fill)
+    .into()
+}
+
+fn diagnostics<'a>(mode: ThemeMode, stats: &MemoryStats) -> Element<'a, Message> {
     let p = palette(mode);
 
     let vm_rss_mib = kib_to_mib(stats.vm_rss_kib);
@@ -266,7 +277,7 @@ fn diagnostics_card<'a>(mode: ThemeMode, stats: &MemoryStats) -> Element<'a, Mes
     let header = row![
         text("RAM & Resource Diagnostics")
             .size(typography::SECTION_TITLE)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(p.text_primary),
         space::horizontal(),
         button(
@@ -290,114 +301,82 @@ fn diagnostics_card<'a>(mode: ThemeMode, stats: &MemoryStats) -> Element<'a, Mes
         (stats.ui_cached_messages as f32 / ACTIVE_MESSAGE_WINDOW_LIMIT as f32).clamp(0.0, 1.0);
     let media_ratio = (media_used_mib / media_budget_mib).clamp(0.0, 1.0) as f32;
 
-    container(
-        column![
-            header,
-            horizontal_divider(mode),
-            metric_row(
-                mode,
-                "Process VmRSS",
-                format!("{vm_rss_mib:.1} MiB"),
-                rss_color,
+    column![
+        header,
+        horizontal_divider(mode),
+        metric_row(
+            mode,
+            "Process VmRSS",
+            format!("{vm_rss_mib:.1} MiB"),
+            rss_color,
+        ),
+        metric_row(
+            mode,
+            "Anonymous Heap (RssAnon)",
+            format!("{rss_anon_mib:.1} MiB"),
+            p.text_primary,
+        ),
+        metric_row(
+            mode,
+            "File-Backed (RssFile)",
+            format!("{rss_file_mib:.1} MiB"),
+            p.text_secondary,
+        ),
+        horizontal_divider(mode),
+        metric_row(
+            mode,
+            "Active Window Messages",
+            format!(
+                "{} / {}",
+                stats.ui_cached_messages, ACTIVE_MESSAGE_WINDOW_LIMIT
             ),
-            metric_row(
-                mode,
-                "Anonymous Heap (RssAnon)",
-                format!("{rss_anon_mib:.1} MiB"),
-                p.text_primary,
+            p.text_primary,
+        ),
+        usage_bar(mode, window_ratio),
+        metric_row(
+            mode,
+            "Decoded Media LRU",
+            format!(
+                "{media_used_mib:.1} / {media_budget_mib:.1} MiB ({} items)",
+                stats.media_lru_entries
             ),
-            metric_row(
-                mode,
-                "File-Backed (RssFile)",
-                format!("{rss_file_mib:.1} MiB"),
-                p.text_secondary,
-            ),
-            horizontal_divider(mode),
-            metric_row(
-                mode,
-                "Active Window Messages",
-                format!(
-                    "{} / {}",
-                    stats.ui_cached_messages, ACTIVE_MESSAGE_WINDOW_LIMIT
-                ),
-                p.text_primary,
-            ),
-            usage_bar(mode, window_ratio),
-            metric_row(
-                mode,
-                "Decoded Media LRU",
-                format!(
-                    "{media_used_mib:.1} / {media_budget_mib:.1} MiB ({} items)",
-                    stats.media_lru_entries
-                ),
-                p.text_primary,
-            ),
-            usage_bar(mode, media_ratio),
-            metric_row(
-                mode,
-                "SQLite Cache Cap",
-                format!("{SQLITE_CACHE_CAP_MIB:.0} MiB (DB {db_mib:.2} MiB)"),
-                p.text_secondary,
-            ),
-            metric_row(
-                mode,
-                "whatsapp-rust Caches",
-                format!("{sdk_mib:.2} MiB ({} chats)", stats.ui_cached_chats),
-                p.text_secondary,
-            ),
-        ]
-        .spacing(spacing::SM)
-        .width(Length::Fill),
-    )
+            p.text_primary,
+        ),
+        usage_bar(mode, media_ratio),
+        metric_row(
+            mode,
+            "SQLite Cache Cap",
+            format!("{SQLITE_CACHE_CAP_MIB:.0} MiB (DB {db_mib:.2} MiB)"),
+            p.text_secondary,
+        ),
+        metric_row(
+            mode,
+            "whatsapp-rust Caches",
+            format!("{sdk_mib:.2} MiB ({} chats)", stats.ui_cached_chats),
+            p.text_secondary,
+        ),
+    ]
+    .spacing(spacing::SM)
     .width(Length::Fill)
-    .padding(spacing::MD)
-    .style(styles::surface_elevated(mode))
     .into()
 }
 
-fn account_card(state: &AppState) -> Element<'_, Message> {
-    let mode = state.theme_mode;
+fn logout_row<'a>(mode: ThemeMode) -> Element<'a, Message> {
     let p = palette(mode);
-
-    let session_mode = match state.config.demo_mode {
-        DemoMode::Live => "Live WhatsApp Web session",
-        DemoMode::DemoChats => "Interactive Demo Chats preview",
-        DemoMode::DemoPairing => "Pairing Preview mode",
-    };
-
-    let data_dir = state.config.data_dir.display().to_string();
-
-    container(
-        column![
-            text("Account & Session")
+    button(
+        row![
+            icon(Icon::Logout, 19.0, p.danger),
+            text("Log out")
                 .size(typography::SECTION_TITLE)
-                .font(FONT_SEMIBOLD)
-                .color(p.text_primary),
-            metric_row(mode, "Mode", session_mode.to_string(), p.text_primary),
-            metric_row(mode, "Data dir", data_dir, p.text_secondary),
-            horizontal_divider(mode),
-            button(
-                row![
-                    icon(Icon::Logout, 16.0, p.danger),
-                    text("Log out")
-                        .size(typography::SECTION_TITLE)
-                        .font(FONT_SEMIBOLD)
-                        .color(p.danger),
-                ]
-                .spacing(spacing::SM)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([10.0, spacing::MD]))
-            .style(styles::danger_row_button(mode))
-            .on_press(Message::Logout),
+                .color(p.danger),
         ]
-        .spacing(spacing::SM)
-        .width(Length::Fill),
+        .spacing(spacing::LG)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding(spacing::MD)
-    .style(styles::surface_elevated(mode))
+    .padding(Padding::from([14.0, spacing::MD]))
+    .style(styles::danger_row_button(mode))
+    .on_press(Message::Logout)
     .into()
 }
 
@@ -415,7 +394,7 @@ fn metric_row<'a>(
             .width(Length::Fill),
         text(value)
             .size(typography::FILTER_CHIP)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(value_color),
     ]
     .spacing(spacing::SM)

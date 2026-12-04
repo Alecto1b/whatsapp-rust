@@ -1,3 +1,4 @@
+use super::avatar::{AvatarSubject, avatar};
 use crate::model::{
     ChatSummary, ComposerMode, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
     MessageContent, PollOptionView, PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode,
@@ -5,11 +6,12 @@ use crate::model::{
 };
 use crate::state::{AppState, Message};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
+use crate::timefmt;
 use iced::border::{self, Border};
 use iced::font::{self, Font};
 use iced::widget::{
-    button, column, container, hover, image, row, scrollable, space, stack, text, text_input,
-    tooltip,
+    button, column, container, hover, image, opaque, row, scrollable, space, stack, text,
+    text_input, tooltip,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
 use std::path::Path;
@@ -22,17 +24,17 @@ const PICKER_EMOJIS: &[&str] = &[
 
 const WAVEFORM_BAR_COUNT: usize = 26;
 
-const fn semibold_font() -> Font {
+const fn medium_font() -> Font {
     Font {
-        weight: font::Weight::Semibold,
-        ..Font::DEFAULT
+        weight: font::Weight::Medium,
+        ..theme::UI_FONT
     }
 }
 
 const fn italic_font() -> Font {
     Font {
         style: font::Style::Italic,
-        ..Font::DEFAULT
+        ..theme::UI_FONT
     }
 }
 
@@ -46,7 +48,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let timeline = message_timeline(state, chat);
     let composer = composer_area(state);
 
-    column![
+    let pane = column![
         header,
         horizontal_divider(mode),
         timeline,
@@ -54,7 +56,122 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         composer,
     ]
     .width(Length::Fill)
-    .height(Length::Fill)
+    .height(Length::Fill);
+
+    if !state.chat_menu_open {
+        return pane.into();
+    }
+
+    stack![pane, chat_menu_backdrop(), chat_menu(mode, chat)]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn chat_menu_backdrop() -> Element<'static, Message> {
+    button(space().width(Length::Fill).height(Length::Fill))
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme, _status| button::Style::default())
+        .on_press(Message::ToggleChatMenu)
+        .into()
+}
+
+fn chat_menu<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'a, Message> {
+    let info = if chat.is_group {
+        "Group info"
+    } else {
+        "Contact info"
+    };
+    let pin = if chat.is_pinned {
+        "Unpin chat"
+    } else {
+        "Pin chat"
+    };
+    let mute = if chat.is_muted {
+        "Unmute notifications"
+    } else {
+        "Mute notifications"
+    };
+    let archive = if chat.is_archived {
+        "Unarchive chat"
+    } else {
+        "Archive chat"
+    };
+
+    let items = column![
+        chat_menu_item(
+            mode,
+            Icon::Info,
+            info,
+            Message::ToggleRightDrawer(RightDrawerMode::ChatInfo),
+        ),
+        chat_menu_item(
+            mode,
+            Icon::Pin,
+            pin,
+            Message::TogglePinChat(chat.id.clone())
+        ),
+        chat_menu_item(
+            mode,
+            Icon::Mute,
+            mute,
+            Message::ToggleMuteChat(chat.id.clone()),
+        ),
+        chat_menu_item(
+            mode,
+            Icon::Archived,
+            archive,
+            Message::ToggleArchiveChat(chat.id.clone()),
+        ),
+        chat_menu_item(
+            mode,
+            Icon::Trash,
+            "Clear chat",
+            Message::RequestClearChat(chat.id.clone()),
+        ),
+    ]
+    .spacing(spacing::XXS)
+    .width(Length::Fill);
+
+    let menu = container(items)
+        .width(Length::Fixed(220.0))
+        .padding(spacing::XS)
+        .style(styles::context_menu(mode));
+
+    container(opaque(menu))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::End)
+        .padding(Padding {
+            top: layout::HEADER_HEIGHT - spacing::XS,
+            right: spacing::MD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into()
+}
+
+fn chat_menu_item<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    label: &'a str,
+    action: Message,
+) -> Element<'a, Message> {
+    let p = palette(mode);
+    button(
+        row![
+            icon(kind, 17.0, p.text_secondary),
+            text(label).size(typography::CHAT_PREVIEW),
+        ]
+        .spacing(spacing::MD)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([9.0, spacing::MD]))
+    .style(styles::menu_item_button(mode))
+    .on_press(Message::ChatMenuAction(Box::new(action)))
     .into()
 }
 
@@ -88,7 +205,7 @@ fn empty_state_view(mode: ThemeMode) -> Element<'static, Message> {
         logo_badge,
         text("WhatsApp for Desktop (Rust)")
             .size(26.0)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_primary)
             .align_x(Alignment::Center),
         container(
@@ -137,7 +254,6 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     let p = palette(mode);
     let now_secs = wacore::time::now_secs();
     let is_narrow = state.window_width <= layout::BREAKPOINT_NARROW;
-    let is_compact = state.window_width <= layout::BREAKPOINT_COMPACT;
 
     let mut left_row = row![].spacing(spacing::SM).align_y(Alignment::Center);
 
@@ -152,14 +268,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
         left_row = left_row.push(back_btn);
     }
 
-    let avatar = chat_avatar(
-        mode,
-        chat.avatar_path.as_deref(),
-        &chat.title,
-        chat.id.avatar_color_index(),
-        layout::AVATAR_HEADER,
-        matches!(chat.presence, PresenceState::Online),
-    );
+    let avatar = header_avatar(mode, chat, matches!(chat.presence, PresenceState::Online));
 
     let (subtitle_text, subtitle_is_accent) = header_subtitle(state, chat, now_secs);
     let subtitle_color = if subtitle_is_accent {
@@ -171,7 +280,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     let mut title_row = row![
         text(chat.title.as_ref())
             .size(typography::CONV_HEADER_TITLE)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
             .wrapping(text::Wrapping::None),
@@ -207,83 +316,24 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
 
     left_row = left_row.push(identity_btn);
 
-    let search_active = state.right_drawer == RightDrawerMode::SearchInChat;
-    let info_active = state.right_drawer == RightDrawerMode::ChatInfo;
-
-    let mut actions = row![].spacing(spacing::XS).align_y(Alignment::Center);
-    actions = actions.push(header_icon_button(
-        mode,
-        Icon::Search,
-        search_active,
-        "Search messages",
-        Message::ToggleRightDrawer(RightDrawerMode::SearchInChat),
-    ));
-
-    if !is_compact {
-        actions = actions
-            .push(header_icon_button(
-                mode,
-                Icon::Pin,
-                chat.is_pinned,
-                if chat.is_pinned {
-                    "Unpin chat"
-                } else {
-                    "Pin chat"
-                },
-                Message::TogglePinChat(chat.id.clone()),
-            ))
-            .push(header_icon_button(
-                mode,
-                Icon::Mute,
-                chat.is_muted,
-                if chat.is_muted {
-                    "Unmute notifications"
-                } else {
-                    "Mute notifications"
-                },
-                Message::ToggleMuteChat(chat.id.clone()),
-            ))
-            .push(header_icon_button(
-                mode,
-                Icon::Archived,
-                chat.is_archived,
-                if chat.is_archived {
-                    "Unarchive chat"
-                } else {
-                    "Archive chat"
-                },
-                Message::ToggleArchiveChat(chat.id.clone()),
-            ))
-            .push(header_icon_button(
-                mode,
-                Icon::Trash,
-                false,
-                "Clear chat",
-                Message::ClearChat(chat.id.clone()),
-            ));
-    }
-
-    actions = actions.push(header_icon_button(
-        mode,
-        Icon::Info,
-        info_active,
-        if chat.is_group {
-            "Group info"
-        } else {
-            "Contact info"
-        },
-        Message::ToggleRightDrawer(RightDrawerMode::ChatInfo),
-    ));
-
-    if is_compact {
-        actions = actions.push(header_icon_button(
+    let actions = row![
+        header_icon_button(
+            mode,
+            Icon::Search,
+            state.right_drawer == RightDrawerMode::SearchInChat,
+            "Search messages",
+            Message::ToggleRightDrawer(RightDrawerMode::SearchInChat),
+        ),
+        header_icon_button(
             mode,
             Icon::MoreVert,
-            info_active,
-            "Chat menu & actions",
-            Message::ToggleRightDrawer(RightDrawerMode::ChatInfo),
-        ));
-    }
+            state.chat_menu_open,
+            "Menu",
+            Message::ToggleChatMenu,
+        ),
+    ]
+    .spacing(spacing::XS)
+    .align_y(Alignment::Center);
 
     let content = row![left_row.width(Length::Fill), actions]
         .spacing(spacing::SM)
@@ -359,7 +409,10 @@ fn header_subtitle(state: &AppState, chat: &ChatSummary, now_secs: i64) -> (Stri
             };
             (label, true)
         }
-        PresenceState::LastSeen(ts) => (format_last_seen(*ts, now_secs), false),
+        PresenceState::LastSeen(ts) => (
+            timefmt::last_seen(timefmt::wall_clock(*ts), timefmt::wall_clock(now_secs)),
+            false,
+        ),
         PresenceState::Unknown => {
             if chat.is_group {
                 if let Some(details) = &state.active_details
@@ -400,38 +453,18 @@ fn format_participants_preview(participants: &[crate::model::GroupParticipantInf
     }
 }
 
-fn chat_avatar<'a>(
+fn header_avatar<'a>(
     mode: ThemeMode,
-    avatar_path: Option<&'a Path>,
-    title: &str,
-    color_idx: usize,
-    size: f32,
+    chat: &'a ChatSummary,
     is_online: bool,
 ) -> Element<'a, Message> {
-    let base: Element<'a, Message> = if let Some(path) = avatar_path
-        && path.is_file()
-    {
-        image(image::Handle::from_path(path))
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .content_fit(ContentFit::Cover)
-            .border_radius(radius::PILL)
-            .into()
-    } else {
-        let (_bg, fg) = theme::avatar_colors(mode, color_idx);
-        container(
-            text(initials(title))
-                .size((size * 0.36).max(12.0))
-                .font(semibold_font())
-                .color(fg),
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(styles::avatar_circle(mode, color_idx))
-        .into()
-    };
+    let size = layout::AVATAR_HEADER;
+    let base = avatar(
+        mode,
+        AvatarSubject::of_chat(chat.is_group),
+        chat.avatar_path.as_deref(),
+        size,
+    );
 
     if !is_online {
         return base;
@@ -480,7 +513,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         let mut load_btn = button(
             text(load_label)
                 .size(typography::DATE_PILL)
-                .font(semibold_font()),
+                .font(medium_font()),
         )
         .padding(Padding::from([6.0, 14.0]))
         .style(styles::secondary_pill_button(mode));
@@ -519,13 +552,14 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             .padding(Padding::from([spacing::XS, 0.0]).bottom(spacing::MD)),
     );
 
-    let mut prev_day: Option<i64> = None;
+    let mut prev_day = None;
     let mut prev_sender: Option<(&str, bool)> = None;
 
     for msg in &state.messages {
-        let msg_day = msg.timestamp.div_euclid(86_400);
+        let msg_time = timefmt::wall_clock(msg.timestamp);
+        let msg_day = msg_time.date();
         if prev_day != Some(msg_day) {
-            let label = format_date_separator(msg.timestamp, now_secs);
+            let label = timefmt::date_separator(msg_time, timefmt::wall_clock(now_secs));
             let pill = container(
                 text(label)
                     .size(typography::DATE_PILL)
@@ -600,6 +634,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
     )
     .width(Length::Fill)
     .height(Length::Fill)
+    .direction(styles::thin_scrollbar())
     .anchor_bottom()
     .style(styles::scrollbar(mode));
 
@@ -635,7 +670,14 @@ fn message_row<'a>(
         stack_col = stack_col.push(aligned_pills);
     }
 
-    let aligned_row = container(stack_col)
+    let tail = bubble_tail(mode, msg.from_me, is_first_in_group);
+    let tailed = if msg.from_me {
+        row![stack_col, tail]
+    } else {
+        row![tail, stack_col]
+    };
+
+    let aligned_row = container(tailed)
         .width(Length::Fill)
         .align_x(if msg.from_me {
             Alignment::End
@@ -660,6 +702,24 @@ fn message_row<'a>(
         .padding(Padding::from([0.0, spacing::XS]));
 
     hover(aligned_row, action_overlay)
+}
+
+fn bubble_tail<'a>(
+    mode: ThemeMode,
+    from_me: bool,
+    is_first_in_group: bool,
+) -> Element<'a, Message> {
+    const SIZE: f32 = 12.0;
+    if !is_first_in_group {
+        return space().width(Length::Fixed(SIZE)).into();
+    }
+    let p = palette(mode);
+    let (shape, color) = if from_me {
+        (Icon::BubbleTailOut, p.bubble_outgoing)
+    } else {
+        (Icon::BubbleTailIn, p.bubble_incoming)
+    };
+    icon(shape, SIZE, color).into()
 }
 
 fn message_bubble<'a>(
@@ -690,7 +750,7 @@ fn message_bubble<'a>(
         body = body.push(
             text(msg.sender_name.as_ref())
                 .size(typography::QUOTE_SENDER)
-                .font(semibold_font())
+                .font(medium_font())
                 .color(theme::sender_name_color(mode, msg.sender_color_idx))
                 .shaping(text::Shaping::Advanced),
         );
@@ -765,7 +825,7 @@ fn quoted_reply_box<'a>(
     let text_col = column![
         text(quoted.sender_name.as_ref())
             .size(typography::QUOTE_SENDER)
-            .font(semibold_font())
+            .font(medium_font())
             .color(theme::quote_bar_color(mode, quoted.sender_color_idx))
             .shaping(text::Shaping::Advanced),
         preview_row,
@@ -920,7 +980,7 @@ fn image_media_card<'a>(
         icon(Icon::Image, 30.0, p.text_secondary),
         text(if is_sticker { "Sticker" } else { "Photo" })
             .size(typography::CHAT_PREVIEW)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_primary),
         text(size_label)
             .size(typography::DATE_PILL)
@@ -1128,7 +1188,7 @@ fn document_media_card<'a>(
     let badge = container(
         text(ext.clone())
             .size(10.5)
-            .font(semibold_font())
+            .font(medium_font())
             .color(Color::WHITE),
     )
     .width(Length::Fixed(38.0))
@@ -1150,7 +1210,7 @@ fn document_media_card<'a>(
     let info_col = column![
         text(file_name)
             .size(typography::CHAT_PREVIEW)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
             .wrapping(text::Wrapping::WordOrGlyph),
@@ -1254,7 +1314,7 @@ fn poll_content_view<'a>(
             icon(Icon::Poll, 16.0, p.accent),
             text(question)
                 .size(typography::MESSAGE_BODY)
-                .font(semibold_font())
+                .font(medium_font())
                 .color(p.text_primary)
                 .shaping(text::Shaping::Advanced)
                 .wrapping(text::Wrapping::WordOrGlyph),
@@ -1283,7 +1343,7 @@ fn poll_content_view<'a>(
                 .width(Length::Fill),
             text(opt.votes.to_string())
                 .size(typography::DATE_PILL)
-                .font(semibold_font())
+                .font(medium_font())
                 .color(if opt.selected_by_me {
                     p.accent
                 } else {
@@ -1349,7 +1409,7 @@ fn metadata_row(mode: ThemeMode, msg: &UiMessage) -> Element<'static, Message> {
     }
 
     meta = meta.push(
-        text(format_hh_mm(msg.timestamp))
+        text(timefmt::hour_minute(timefmt::wall_clock(msg.timestamp)))
             .size(typography::BUBBLE_TIME)
             .color(p.text_secondary),
     );
@@ -1655,7 +1715,7 @@ fn composer_mode_strip<'a>(
     let details = column![
         text(title)
             .size(typography::QUOTE_SENDER)
-            .font(semibold_font())
+            .font(medium_font())
             .color(title_color)
             .shaping(text::Shaping::Advanced),
         text(snippet)
@@ -1812,32 +1872,6 @@ fn document_badge_color(ext: &str, p: &theme::WaPalette) -> Color {
     }
 }
 
-fn initials(name: &str) -> String {
-    let mut chars = Vec::with_capacity(2);
-    for word in name.split_whitespace() {
-        if let Some(ch) = word.chars().find(|c| c.is_alphanumeric()) {
-            chars.push(ch);
-            if chars.len() == 2 {
-                break;
-            }
-        }
-    }
-    if chars.len() == 1
-        && let Some(second) = name.chars().filter(|c| c.is_alphanumeric()).nth(1)
-    {
-        chars.push(second);
-    }
-    if chars.is_empty() {
-        "?".to_string()
-    } else {
-        chars
-            .into_iter()
-            .flat_map(char::to_uppercase)
-            .take(2)
-            .collect()
-    }
-}
-
 fn truncate_preview(input: &str, max_chars: usize) -> String {
     let single_line = input.replace(['\n', '\r'], " ");
     let mut chars = single_line.chars();
@@ -1847,13 +1881,6 @@ fn truncate_preview(input: &str, max_chars: usize) -> String {
     } else {
         collected
     }
-}
-
-fn format_hh_mm(ts_secs: i64) -> String {
-    let secs_in_day = ts_secs.rem_euclid(86_400);
-    let hours = secs_in_day / 3600;
-    let minutes = (secs_in_day % 3600) / 60;
-    format!("{hours:02}:{minutes:02}")
 }
 
 fn format_duration(total_secs: u32) -> String {
@@ -1886,86 +1913,6 @@ fn format_file_size(bytes: u64) -> String {
         format!("{:.1} MB", b / MB)
     } else {
         format!("{:.2} GB", b / GB)
-    }
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
-}
-
-const fn month_short_name(month: u32) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => "",
-    }
-}
-
-const fn weekday_name(day_since_epoch: i64) -> &'static str {
-    match (day_since_epoch + 4).rem_euclid(7) {
-        0 => "Sunday",
-        1 => "Monday",
-        2 => "Tuesday",
-        3 => "Wednesday",
-        4 => "Thursday",
-        5 => "Friday",
-        _ => "Saturday",
-    }
-}
-
-fn format_date_separator(ts_secs: i64, now_secs: i64) -> String {
-    let day = ts_secs.div_euclid(86_400);
-    let today = now_secs.div_euclid(86_400);
-    let diff = today - day;
-    if diff == 0 {
-        return "Today".to_string();
-    }
-    if diff == 1 {
-        return "Yesterday".to_string();
-    }
-    if (2..=6).contains(&diff) {
-        return weekday_name(day).to_string();
-    }
-    let (year, month, dom) = civil_from_days(day);
-    let (now_year, _, _) = civil_from_days(today);
-    if year == now_year {
-        format!("{} {dom}", month_short_name(month))
-    } else {
-        format!("{} {dom}, {year}", month_short_name(month))
-    }
-}
-
-fn format_last_seen(ts_secs: i64, now_secs: i64) -> String {
-    let day = ts_secs.div_euclid(86_400);
-    let today = now_secs.div_euclid(86_400);
-    let time = format_hh_mm(ts_secs);
-    match today - day {
-        0 => format!("last seen today at {time}"),
-        1 => format!("last seen yesterday at {time}"),
-        _ => {
-            let (_, month, dom) = civil_from_days(day);
-            format!("last seen {} {dom} at {time}", month_short_name(month))
-        }
     }
 }
 
@@ -2010,30 +1957,13 @@ mod tests {
     }
 
     #[test]
-    fn date_and_time_formatters_handle_relative_and_calendar_dates() {
-        let now = 20_500 * 86_400 + 10 * 3600 + 42 * 60;
-        assert_eq!(format_hh_mm(now), "10:42");
-        assert_eq!(format_date_separator(now, now), "Today");
-        assert_eq!(format_date_separator(now - 86_400, now), "Yesterday");
-        assert_eq!(format_date_separator(0, now), "Jan 1, 1970");
-        assert_eq!(format_last_seen(now, now), "last seen today at 10:42");
-        assert_eq!(
-            format_last_seen(now - 86_400, now),
-            "last seen yesterday at 10:42"
-        );
-    }
-
-    #[test]
-    fn size_duration_and_initials_helpers_format_cleanly() {
+    fn size_and_duration_helpers_format_cleanly() {
         assert_eq!(format_file_size(512), "512 B");
         assert_eq!(format_file_size(2_048), "2.0 KB");
         assert_eq!(format_file_size(438_272), "428 KB");
         assert_eq!(format_file_size(3_145_728), "3.0 MB");
         assert_eq!(format_duration(18), "0:18");
         assert_eq!(format_duration(3_665), "1:01:05");
-        assert_eq!(initials("Elena Lin"), "EL");
-        assert_eq!(initials("Rust"), "RU");
-        assert_eq!(initials(""), "?");
     }
 
     #[test]

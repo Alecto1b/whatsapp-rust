@@ -1,4 +1,4 @@
-use super::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD};
+use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{AuthState, PairingTab, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
@@ -198,7 +198,7 @@ fn qr_pairing_content<'a>(
     let left_col = column![
         text("Scan to log in")
             .size(typography::PAIRING_HEADING)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(p.text_primary),
         space().height(Length::Fixed(spacing::XL)),
         steps,
@@ -212,12 +212,12 @@ fn qr_pairing_content<'a>(
             icon(Icon::Refresh, 28.0, Color::from_rgb8(0x11, 0x1B, 0x21)),
             text("QR code expired")
                 .size(typography::CHAT_PREVIEW)
-                .font(FONT_SEMIBOLD)
+                .font(FONT_MEDIUM)
                 .color(Color::from_rgb8(0x11, 0x1B, 0x21)),
             button(
                 text("Reload QR")
                     .size(typography::FILTER_CHIP)
-                    .font(FONT_SEMIBOLD)
+                    .font(FONT_MEDIUM)
                     .color(p.on_accent),
             )
             .padding(Padding::from([spacing::SM, spacing::LG]))
@@ -344,7 +344,7 @@ fn pairing_step_row<'a>(
     let badge = container(
         text(number)
             .size(typography::CHAT_TIME)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(p.text_primary),
     )
     .width(Length::Fixed(24.0))
@@ -399,7 +399,7 @@ fn phone_pairing_content<'a>(
     let mut items: Vec<Element<'a, Message>> = vec![
         text("Enter phone number")
             .size(typography::PAIRING_HEADING)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(p.text_primary)
             .align_x(Horizontal::Center)
             .into(),
@@ -486,7 +486,7 @@ fn phone_pairing_content<'a>(
         let next_btn = button(
             text("Next")
                 .size(typography::SECTION_TITLE)
-                .font(FONT_SEMIBOLD),
+                .font(FONT_MEDIUM),
         )
         .padding(Padding::from([10.0, 32.0]))
         .style(styles::primary_pill_button(mode))
@@ -582,7 +582,7 @@ fn status_card_content<'a>(
         icon(Icon::WhatsAppLogo, 44.0, p.brand_wordmark).into(),
         text(title)
             .size(typography::PAIRING_HEADING)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(p.text_primary)
             .align_x(Horizontal::Center)
             .into(),
@@ -633,7 +633,7 @@ fn status_card_content<'a>(
             button(
                 text(label)
                     .size(typography::SECTION_TITLE)
-                    .font(FONT_SEMIBOLD),
+                    .font(FONT_MEDIUM),
             )
             .padding(Padding::from([10.0, 28.0]))
             .style(styles::primary_pill_button(mode))

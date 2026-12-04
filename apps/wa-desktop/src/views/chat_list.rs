@@ -1,14 +1,14 @@
-use super::{
-    FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, avatar_badge, format_chat_timestamp,
-    truncate_single_line,
-};
+use super::avatar::{AvatarSubject, avatar};
+use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, truncate_single_line};
 use crate::model::{
     ChatFilter, ChatSummary, MediaBadge, NavTab, PresenceState, ReceiptStatus, ThemeMode,
 };
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
+use iced::widget::{
+    button, column, container, rich_text, row, scrollable, space, span, stack, text, text_input,
+};
 use iced::{Alignment, Element, Length, Padding};
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
@@ -66,12 +66,18 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .center_y(Length::Fill)
         .into()
     } else {
+        let footer = state
+            .search_query
+            .trim()
+            .is_empty()
+            .then(|| encryption_footer(mode));
         let rows: Vec<Element<'_, Message>> = visible_chats
             .into_iter()
             .map(|chat| {
                 let selected = state.active_chat_id.as_ref() == Some(&chat.id);
                 chat_row_item(mode, chat, selected, now_ts)
             })
+            .chain(footer)
             .collect();
 
         scrollable(
@@ -81,6 +87,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 .width(Length::Fill),
         )
         .height(Length::Fill)
+        .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode))
         .into()
     };
@@ -112,7 +119,7 @@ fn header_bar<'a>(mode: ThemeMode, is_archived: bool) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .into()
     } else {
-        text("Chats")
+        text("WhatsApp")
             .size(typography::PANEL_HEADER)
             .font(FONT_BOLD)
             .color(p.text_primary)
@@ -204,19 +211,11 @@ fn filter_chips_row<'a>(mode: ThemeMode, active: ChatFilter) -> Element<'a, Mess
         .into_iter()
         .map(|(filter, label)| {
             let is_active = active == filter;
-            button(
-                text(label)
-                    .size(typography::FILTER_CHIP)
-                    .font(if is_active {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    }),
-            )
-            .padding(Padding::from([5.0, 12.0]))
-            .style(styles::filter_chip(mode, is_active))
-            .on_press(Message::SelectChatFilter(filter))
-            .into()
+            button(text(label).size(typography::FILTER_CHIP).font(FONT_MEDIUM))
+                .padding(Padding::from([5.0, 12.0]))
+                .style(styles::filter_chip(mode, is_active))
+                .on_press(Message::SelectChatFilter(filter))
+                .into()
         })
         .collect();
 
@@ -246,7 +245,7 @@ fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> 
                 space::horizontal(),
                 text(count.to_string())
                     .size(typography::CHAT_TIME)
-                    .font(FONT_SEMIBOLD)
+                    .font(FONT_MEDIUM)
                     .color(p.accent),
             ]
             .spacing(spacing::MD)
@@ -276,34 +275,34 @@ fn chat_row_item<'a>(
 ) -> Element<'a, Message> {
     let p = palette(mode);
 
-    let avatar_core = avatar_badge(
+    let avatar_core = avatar(
         mode,
-        chat.title.as_ref(),
-        chat.id.avatar_color_index(),
+        AvatarSubject::of_chat(chat.is_group),
+        chat.avatar_path.as_deref(),
         layout::AVATAR_ROW,
-        16.0,
     );
 
-    let avatar: Element<'a, Message> = if matches!(chat.presence, PresenceState::Online) {
-        stack![
-            avatar_core,
-            container(
-                container(space())
-                    .width(Length::Fixed(12.0))
-                    .height(Length::Fixed(12.0))
-                    .style(styles::online_dot(mode)),
-            )
+    let avatar_with_presence: Element<'a, Message> =
+        if matches!(chat.presence, PresenceState::Online) {
+            stack![
+                avatar_core,
+                container(
+                    container(space())
+                        .width(Length::Fixed(12.0))
+                        .height(Length::Fixed(12.0))
+                        .style(styles::online_dot(mode)),
+                )
+                .width(Length::Fixed(layout::AVATAR_ROW))
+                .height(Length::Fixed(layout::AVATAR_ROW))
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom),
+            ]
             .width(Length::Fixed(layout::AVATAR_ROW))
             .height(Length::Fixed(layout::AVATAR_ROW))
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom),
-        ]
-        .width(Length::Fixed(layout::AVATAR_ROW))
-        .height(Length::Fixed(layout::AVATAR_ROW))
-        .into()
-    } else {
-        avatar_core
-    };
+            .into()
+        } else {
+            avatar_core
+        };
 
     let time_color = if chat.unread_count > 0 {
         p.accent
@@ -314,7 +313,7 @@ fn chat_row_item<'a>(
     let top_line = row![
         text(truncate_single_line(chat.title.as_ref(), 26))
             .size(typography::CHAT_TITLE)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_MEDIUM)
             .color(p.text_primary)
             .wrapping(text::Wrapping::None)
             .width(Length::Fill),
@@ -373,10 +372,10 @@ fn chat_row_item<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let row_button = button(
+    button(
         container(
             row![
-                avatar,
+                avatar_with_presence,
                 column![top_line, bottom_line]
                     .spacing(spacing::XS)
                     .width(Length::Fill),
@@ -392,80 +391,28 @@ fn chat_row_item<'a>(
     .width(Length::Fill)
     .padding(Padding::from([0.0, spacing::MD]))
     .style(styles::chat_row(mode, selected))
-    .on_press(Message::SelectChat(chat.id.clone()));
-
-    if !selected {
-        return row_button.into();
-    }
-
-    let pin_label = if chat.is_pinned { "Unpin" } else { "Pin" };
-    let mute_label = if chat.is_muted { "Unmute" } else { "Mute" };
-    let archive_label = if chat.is_archived {
-        "Unarchive"
-    } else {
-        "Archive"
-    };
-
-    let quick_actions = container(
-        row![
-            quick_action_chip(
-                mode,
-                Icon::Pin,
-                pin_label,
-                chat.is_pinned,
-                Message::TogglePinChat(chat.id.clone()),
-            ),
-            quick_action_chip(
-                mode,
-                Icon::Mute,
-                mute_label,
-                chat.is_muted,
-                Message::ToggleMuteChat(chat.id.clone()),
-            ),
-            quick_action_chip(
-                mode,
-                Icon::Archived,
-                archive_label,
-                chat.is_archived,
-                Message::ToggleArchiveChat(chat.id.clone()),
-            ),
-        ]
-        .spacing(spacing::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding {
-        top: spacing::XXS,
-        right: spacing::MD,
-        bottom: spacing::XS,
-        left: 64.0,
-    });
-
-    column![row_button, quick_actions]
-        .width(Length::Fill)
-        .into()
+    .on_press(Message::SelectChat(chat.id.clone()))
+    .into()
 }
 
-fn quick_action_chip<'a>(
-    mode: ThemeMode,
-    kind: Icon,
-    label: &'a str,
-    active: bool,
-    msg: Message,
-) -> Element<'a, Message> {
+fn encryption_footer<'a>(mode: ThemeMode) -> Element<'a, Message> {
     let p = palette(mode);
-    let fg = if active {
-        p.filter_active_fg
-    } else {
-        p.text_secondary
-    };
-    button(
-        row![icon(kind, 12.0, fg), text(label).size(11.5).color(fg),]
+    let notice = rich_text![
+        span("Your personal messages are "),
+        span("end-to-end encrypted").color(p.accent),
+    ]
+    .on_link_click(iced::never)
+    .size(typography::CHAT_TIME)
+    .color(p.text_secondary);
+
+    container(
+        row![icon(Icon::Lock, 12.0, p.text_secondary), notice]
             .spacing(spacing::XS)
             .align_y(Alignment::Center),
     )
-    .padding(Padding::from([3.0, 8.0]))
-    .style(styles::filter_chip(mode, active))
-    .on_press(msg)
+    .width(Length::Fill)
+    .center_x(Length::Fill)
+    .padding(spacing::LG)
     .into()
 }
 

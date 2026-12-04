@@ -12,13 +12,13 @@ use crate::model::{
 use crate::state::chat_window::{ChatWindow, apply_local_reaction, upgrade_receipt};
 use crate::state::demo_seed::{DemoStore, demo_pair_code_for_phone, demo_pairing_auth};
 use crate::theme;
+use crate::timefmt;
 use iced::{Subscription, Task, Theme};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const SECONDS_PER_DAY: i64 = 86_400;
 const GROUP_WINDOW_SECS: i64 = 300;
 const OLDER_HISTORY_PAGE_SIZE: usize = 40;
 const MEMORY_POLL_INTERVAL_SECS: u64 = 5;
@@ -107,6 +107,11 @@ pub enum Message {
     ToggleBlockChat(ChatId),
     ToggleMarkUnread(ChatId),
     ToggleFavoriteChat(ChatId),
+    ToggleChatMenu,
+    ChatMenuAction(Box<Message>),
+    RequestClearChat(ChatId),
+    CancelClearChat,
+    ToggleDeveloperPanel,
     ClearChat(ChatId),
     DeleteChat(ChatId),
     LeaveGroup(ChatId),
@@ -150,6 +155,9 @@ pub struct AppState {
     pub composer_text: String,
     pub composer_mode: ComposerMode,
     pub emoji_picker_open: bool,
+    pub chat_menu_open: bool,
+    pub clear_chat_prompt: Option<ChatId>,
+    pub developer_panel_open: bool,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     pub search_in_chat_query: String,
@@ -240,6 +248,9 @@ impl AppState {
             composer_text: String::new(),
             composer_mode: ComposerMode::Normal,
             emoji_picker_open: false,
+            chat_menu_open: false,
+            clear_chat_prompt: None,
+            developer_panel_open: false,
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             search_in_chat_query: String::new(),
@@ -426,10 +437,7 @@ impl AppState {
             PresenceState::RecordingAudio { sender: None } => "recording audio...".to_string(),
             PresenceState::Online if !chat.is_group => "online".to_string(),
             PresenceState::LastSeen(ts) if !chat.is_group => {
-                format!(
-                    "last seen {}",
-                    format_relative_timestamp(*ts, wacore::time::now_secs())
-                )
+                local_last_seen(*ts, wacore::time::now_secs())
             }
             _ => {
                 if let Some(details) = &self.active_details
@@ -475,10 +483,10 @@ impl AppState {
             let prev = idx.checked_sub(1).and_then(|i| self.messages.get(i));
             let next = self.messages.get(idx + 1);
 
-            let msg_day = day_number(msg.timestamp);
-            let prev_day = prev.map(|m| day_number(m.timestamp));
+            let msg_day = timefmt::wall_clock(msg.timestamp).date();
+            let prev_day = prev.map(|m| timefmt::wall_clock(m.timestamp).date());
             let date_separator = if prev_day != Some(msg_day) {
-                Some(format_date_separator(msg.timestamp, now_secs))
+                Some(local_date_separator(msg.timestamp, now_secs))
             } else {
                 None
             };
@@ -580,7 +588,26 @@ impl AppState {
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
             Message::ToggleMarkUnread(chat_id) => self.handle_toggle_mark_unread(chat_id),
             Message::ToggleFavoriteChat(chat_id) => self.handle_toggle_favorite_chat(chat_id),
-            Message::ClearChat(chat_id) => self.handle_clear_chat(chat_id),
+            Message::ToggleChatMenu => {
+                self.chat_menu_open = !self.chat_menu_open;
+            }
+            Message::ChatMenuAction(action) => {
+                self.chat_menu_open = false;
+                return self.update(*action);
+            }
+            Message::RequestClearChat(chat_id) => {
+                self.clear_chat_prompt = Some(chat_id);
+            }
+            Message::CancelClearChat => {
+                self.clear_chat_prompt = None;
+            }
+            Message::ToggleDeveloperPanel => {
+                self.developer_panel_open = !self.developer_panel_open;
+            }
+            Message::ClearChat(chat_id) => {
+                self.clear_chat_prompt = None;
+                self.handle_clear_chat(chat_id);
+            }
             Message::DeleteChat(chat_id) => self.handle_delete_chat(chat_id),
             Message::LeaveGroup(chat_id) => self.handle_leave_group(chat_id),
             Message::SelectPairingTab(tab) => self.handle_select_pairing_tab(tab),
@@ -725,6 +752,7 @@ impl AppState {
 
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
         self.nav_tab = tab;
+        self.chat_menu_open = false;
         match tab {
             NavTab::Chats | NavTab::Archived => self.request_live_chats(),
             NavTab::Starred => {
@@ -757,6 +785,8 @@ impl AppState {
             self.composer_text.clear();
             self.composer_mode = ComposerMode::Normal;
             self.emoji_picker_open = false;
+            self.chat_menu_open = false;
+            self.clear_chat_prompt = None;
             self.search_in_chat_query.clear();
             self.search_in_chat_results.clear();
             self.active_details = None;
@@ -809,6 +839,8 @@ impl AppState {
         self.composer_text.clear();
         self.composer_mode = ComposerMode::Normal;
         self.emoji_picker_open = false;
+        self.chat_menu_open = false;
+        self.clear_chat_prompt = None;
         self.right_drawer = RightDrawerMode::Closed;
         self.active_details = None;
         self.search_in_chat_query.clear();
@@ -1934,82 +1966,33 @@ fn sort_chats(chats: &mut [ChatSummary]) {
     });
 }
 
+fn local_date_separator(unix_secs: i64, now_secs: i64) -> String {
+    timefmt::date_separator(
+        timefmt::wall_clock(unix_secs),
+        timefmt::wall_clock(now_secs),
+    )
+}
+
+fn local_last_seen(unix_secs: i64, now_secs: i64) -> String {
+    timefmt::last_seen(
+        timefmt::wall_clock(unix_secs),
+        timefmt::wall_clock(now_secs),
+    )
+}
+
 fn can_group_consecutive(prev: &UiMessage, curr: &UiMessage) -> bool {
     if matches!(prev.content, MessageContent::System(_))
         || matches!(curr.content, MessageContent::System(_))
     {
         return false;
     }
-    if day_number(prev.timestamp) != day_number(curr.timestamp) {
+    if timefmt::wall_clock(prev.timestamp).date() != timefmt::wall_clock(curr.timestamp).date() {
         return false;
     }
     if prev.from_me != curr.from_me || prev.sender_jid != curr.sender_jid {
         return false;
     }
     curr.timestamp.saturating_sub(prev.timestamp).abs() <= GROUP_WINDOW_SECS
-}
-
-fn day_number(unix_secs: i64) -> i64 {
-    unix_secs.div_euclid(SECONDS_PER_DAY)
-}
-
-/// Howard Hinnant's civil-from-days Gregorian calendar conversion (exact, zero dependencies).
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    (year, m as u32, d as u32)
-}
-
-const MONTH_NAMES: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-pub fn format_date_separator(unix_secs: i64, now_secs: i64) -> String {
-    let msg_day = day_number(unix_secs);
-    let today = day_number(now_secs);
-    let diff = today.saturating_sub(msg_day);
-    if diff == 0 {
-        return "Today".to_string();
-    }
-    if diff == 1 {
-        return "Yesterday".to_string();
-    }
-    let (year, month, day) = civil_from_days(msg_day);
-    let (now_year, _, _) = civil_from_days(today);
-    let month_name = MONTH_NAMES
-        .get(month.saturating_sub(1) as usize)
-        .copied()
-        .unwrap_or("Jan");
-    if year == now_year {
-        format!("{month_name} {day}")
-    } else {
-        format!("{month_name} {day}, {year}")
-    }
-}
-
-pub fn format_time_hm(unix_secs: i64) -> String {
-    let secs_of_day = unix_secs.rem_euclid(SECONDS_PER_DAY);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    format!("{hour:02}:{minute:02}")
-}
-
-fn format_relative_timestamp(unix_secs: i64, now_secs: i64) -> String {
-    let day_label = format_date_separator(unix_secs, now_secs);
-    let hm = format_time_hm(unix_secs);
-    match day_label.as_str() {
-        "Today" => format!("today at {hm}"),
-        "Yesterday" => format!("yesterday at {hm}"),
-        _ => format!("{day_label} at {hm}"),
-    }
 }
 
 fn summarize_message_content(content: &MessageContent) -> (String, Option<MediaBadge>) {
@@ -2216,6 +2199,59 @@ mod tests {
         );
         let _ = state.update(Message::DeleteMessageForMe(Arc::clone(&sent_id)));
         assert!(!state.messages.iter().any(|m| m.id == sent_id));
+    }
+
+    #[test]
+    fn clearing_a_chat_only_happens_after_confirmation() {
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let chat_id = state.active_chat_id.clone().expect("demo opens a chat");
+        let before = state.messages.len();
+        assert!(before > 0);
+
+        let _ = state.update(Message::RequestClearChat(chat_id.clone()));
+        assert_eq!(state.messages.len(), before);
+        let _ = state.update(Message::CancelClearChat);
+        assert_eq!(state.clear_chat_prompt, None);
+        assert_eq!(state.messages.len(), before);
+
+        let _ = state.update(Message::RequestClearChat(chat_id.clone()));
+        let _ = state.update(Message::ClearChat(chat_id));
+        assert_eq!(state.clear_chat_prompt, None);
+        assert!(state.messages.is_empty());
+    }
+
+    #[test]
+    fn chat_menu_and_clear_prompt_do_not_follow_to_another_chat() {
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let rust_core = ChatId::from(CHAT_RUST_CORE);
+        let maya = ChatId::from(CHAT_MAYA);
+        let _ = state.update(Message::SelectChat(rust_core.clone()));
+        let pinned = state
+            .chats
+            .iter()
+            .find(|c| c.id == rust_core)
+            .map(|c| c.is_pinned);
+
+        let _ = state.update(Message::ToggleChatMenu);
+        assert!(state.chat_menu_open);
+        let _ = state.update(Message::ChatMenuAction(Box::new(Message::TogglePinChat(
+            rust_core.clone(),
+        ))));
+        assert!(!state.chat_menu_open);
+        assert_ne!(
+            state
+                .chats
+                .iter()
+                .find(|c| c.id == rust_core)
+                .map(|c| c.is_pinned),
+            pinned
+        );
+
+        let _ = state.update(Message::ToggleChatMenu);
+        let _ = state.update(Message::RequestClearChat(rust_core));
+        let _ = state.update(Message::SelectChat(maya));
+        assert!(!state.chat_menu_open);
+        assert_eq!(state.clear_chat_prompt, None);
     }
 
     #[test]

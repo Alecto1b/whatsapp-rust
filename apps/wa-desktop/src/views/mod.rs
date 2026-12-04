@@ -1,3 +1,4 @@
+mod avatar;
 pub mod chat_list;
 pub mod conversation;
 pub mod info_drawer;
@@ -6,9 +7,13 @@ pub mod pairing;
 pub mod secondary;
 pub mod settings;
 
-use crate::model::{AuthState, MessageContent, NavTab, RightDrawerMode, StatusItem, ThemeMode};
+use crate::model::{
+    AuthState, ChatId, MessageContent, NavTab, RightDrawerMode, StatusItem, ThemeMode,
+};
 use crate::state::{AppState, Message};
-use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
+use crate::theme::{Icon, UI_FONT, icon, layout, palette, radius, spacing, styles, typography};
+use crate::timefmt;
+use avatar::{AvatarSubject, avatar};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border;
 use iced::font::{self, Font};
@@ -17,17 +22,12 @@ use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 pub(super) const FONT_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-pub(super) const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
+    ..UI_FONT
 };
 
 pub(super) const FONT_BOLD: Font = Font {
     weight: font::Weight::Bold,
-    ..Font::DEFAULT
+    ..UI_FONT
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +67,11 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
     let has_lightbox =
         matches!(state.auth, AuthState::Connected { .. }) && state.lightbox_image.is_some();
     let has_toast = state.toast_error.is_some();
+    let clear_prompt = matches!(state.auth, AuthState::Connected { .. })
+        .then_some(state.clear_chat_prompt.as_ref())
+        .flatten();
 
-    if !has_status_modal && !has_lightbox && !has_toast {
+    if !has_status_modal && !has_lightbox && !has_toast && clear_prompt.is_none() {
         return base;
     }
 
@@ -80,6 +83,10 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
 
     if has_lightbox && let Some(path) = state.lightbox_image.as_ref() {
         layers.push(lightbox_overlay(state.theme_mode, path));
+    }
+
+    if let Some(chat_id) = clear_prompt {
+        layers.push(clear_chat_dialog(state.theme_mode, chat_id));
     }
 
     if let Some(error_msg) = state.toast_error.as_deref() {
@@ -259,17 +266,11 @@ fn status_viewer_modal<'a>(mode: ThemeMode, status: &'a StatusItem) -> Element<'
     );
 
     let header = row![
-        avatar_badge(
-            mode,
-            &status.author_name,
-            status.avatar_color_idx,
-            layout::AVATAR_HEADER,
-            14.0,
-        ),
+        avatar(mode, AvatarSubject::Person, None, layout::AVATAR_HEADER),
         column![
             text(status.author_name.as_ref())
                 .size(typography::SECTION_TITLE)
-                .font(FONT_SEMIBOLD)
+                .font(FONT_MEDIUM)
                 .color(Color::WHITE),
             text(format_chat_timestamp(status.timestamp, now_ts))
                 .size(typography::CHAT_TIME)
@@ -342,7 +343,7 @@ fn lightbox_overlay<'a>(mode: ThemeMode, path: &'a std::path::Path) -> Element<'
                 icon(Icon::Image, 18.0, p.text_secondary),
                 text(label)
                     .size(typography::SECTION_TITLE)
-                    .font(FONT_SEMIBOLD)
+                    .font(FONT_MEDIUM)
                     .color(p.text_primary),
                 space::horizontal(),
                 button(icon(Icon::Close, 18.0, p.text_secondary))
@@ -373,6 +374,48 @@ fn lightbox_overlay<'a>(mode: ThemeMode, path: &'a std::path::Path) -> Element<'
     )
     .width(Length::Fixed(520.0))
     .padding(spacing::LG)
+    .style(styles::context_menu(mode));
+
+    opaque(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(styles::modal_scrim(mode)),
+    )
+}
+
+fn clear_chat_dialog<'a>(mode: ThemeMode, chat_id: &ChatId) -> Element<'a, Message> {
+    let p = palette(mode);
+    let buttons = row![
+        space::horizontal(),
+        button(text("Cancel").size(typography::CHAT_PREVIEW))
+            .padding(Padding::from([8.0, spacing::LG]))
+            .style(styles::secondary_pill_button(mode))
+            .on_press(Message::CancelClearChat),
+        button(text("Clear chat").size(typography::CHAT_PREVIEW))
+            .padding(Padding::from([8.0, spacing::LG]))
+            .style(styles::primary_pill_button(mode))
+            .on_press(Message::ClearChat(chat_id.clone())),
+    ]
+    .spacing(spacing::SM)
+    .width(Length::Fill);
+
+    let card = container(
+        column![
+            text("Clear this chat?")
+                .size(typography::PANEL_HEADER)
+                .color(p.text_primary),
+            text("All messages in this chat will be removed. This can't be undone.")
+                .size(typography::CHAT_PREVIEW)
+                .color(p.text_secondary),
+            buttons,
+        ]
+        .spacing(spacing::LG),
+    )
+    .width(Length::Fixed(360.0))
+    .padding(spacing::XL)
     .style(styles::context_menu(mode));
 
     opaque(
@@ -429,50 +472,6 @@ pub(super) fn horizontal_divider<'a>(mode: ThemeMode) -> Element<'a, Message> {
         .height(Length::Fixed(1.0))
         .style(styles::divider(mode))
         .into()
-}
-
-pub(super) fn avatar_badge<'a>(
-    mode: ThemeMode,
-    label: &str,
-    color_idx: usize,
-    size: f32,
-    font_size: f32,
-) -> Element<'a, Message> {
-    let (_, fg) = crate::theme::avatar_colors(mode, color_idx);
-    container(
-        text(initials(label))
-            .size(font_size)
-            .font(FONT_SEMIBOLD)
-            .color(fg),
-    )
-    .width(Length::Fixed(size))
-    .height(Length::Fixed(size))
-    .center_x(Length::Fixed(size))
-    .center_y(Length::Fixed(size))
-    .style(styles::avatar_circle(mode, color_idx))
-    .into()
-}
-
-pub(super) fn initials(name: &str) -> String {
-    let mut words = name.split_whitespace().filter(|w| !w.is_empty());
-    match (words.next(), words.next()) {
-        (Some(first), Some(second)) => {
-            let mut out = String::with_capacity(4);
-            if let Some(c) = first.chars().next() {
-                for up in c.to_uppercase() {
-                    out.push(up);
-                }
-            }
-            if let Some(c) = second.chars().next() {
-                for up in c.to_uppercase() {
-                    out.push(up);
-                }
-            }
-            out
-        }
-        (Some(first), None) => first.chars().take(2).flat_map(char::to_uppercase).collect(),
-        _ => "?".to_string(),
-    }
 }
 
 pub(super) fn truncate_single_line(raw: &str, max_chars: usize) -> String {
@@ -536,47 +535,7 @@ pub(super) fn format_chat_timestamp(ts: i64, now_ts: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
-    let day = ts.div_euclid(86_400);
-    let now_day = now_ts.div_euclid(86_400);
-    let diff = now_day - day;
-
-    if diff == 0 {
-        let secs_in_day = ts.rem_euclid(86_400);
-        let hour = secs_in_day / 3_600;
-        let minute = (secs_in_day % 3_600) / 60;
-        format!("{hour:02}:{minute:02}")
-    } else if diff == 1 {
-        "Yesterday".to_string()
-    } else if (2..=6).contains(&diff) {
-        let weekday = (day + 4).rem_euclid(7);
-        match weekday {
-            0 => "Sunday",
-            1 => "Monday",
-            2 => "Tuesday",
-            3 => "Wednesday",
-            4 => "Thursday",
-            5 => "Friday",
-            _ => "Saturday",
-        }
-        .to_string()
-    } else {
-        let (year, month, day_of_month) = civil_from_days(day);
-        format!("{day_of_month:02}/{month:02}/{year:04}")
-    }
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
+    timefmt::chat_list_label(timefmt::wall_clock(ts), timefmt::wall_clock(now_ts))
 }
 
 pub(super) fn format_compact_count(count: u64) -> String {
@@ -606,26 +565,8 @@ mod tests {
     }
 
     #[test]
-    fn initials_extracts_clean_labels() {
-        assert_eq!(initials("Elena Lin"), "EL");
-        assert_eq!(initials("Rust Core Team"), "RC");
-        assert_eq!(initials("Maya"), "MA");
-        assert_eq!(initials("   "), "?");
-    }
-
-    #[test]
-    fn timestamp_formatting_covers_today_yesterday_weekday_and_date() {
-        let base_day = 20_000_i64 * 86_400;
-        let now = base_day + 15 * 3_600 + 30 * 60;
-
-        assert_eq!(
-            format_chat_timestamp(base_day + 9 * 3_600 + 5 * 60, now),
-            "09:05"
-        );
-        assert_eq!(format_chat_timestamp(base_day - 3_600, now), "Yesterday");
-        assert_eq!(format_chat_timestamp(base_day - 3 * 86_400, now), "Tuesday");
-        assert_eq!(format_chat_timestamp(1_704_067_200, now), "01/01/2024");
-        assert_eq!(format_chat_timestamp(0, now), "");
+    fn missing_timestamp_renders_no_label() {
+        assert_eq!(format_chat_timestamp(0, 1_700_000_000), "");
     }
 
     #[test]
@@ -638,7 +579,7 @@ mod tests {
     #[test]
     fn root_renders_all_auth_tabs_breakpoints_and_themes_without_panic() {
         use crate::model::{
-            AppConfig, ChannelSummary, ChatId, ChatSummary, CommunitySummary, DemoMode, MediaBadge,
+            AppConfig, ChannelSummary, ChatSummary, CommunitySummary, DemoMode, MediaBadge,
             PairingTab, PresenceState, ReceiptStatus, StarredMessageItem, UiMessage,
         };
         use std::path::PathBuf;
@@ -799,9 +740,18 @@ mod tests {
 
             state.active_status_id = Some(Arc::from("st-1"));
             state.lightbox_image = Some(PathBuf::from("/tmp/sample.png"));
+            state.chat_menu_open = true;
+            state.clear_chat_prompt = state.active_chat_id.clone();
+            state.nav_tab = NavTab::Chats;
             let _ = root(&state);
+            state.nav_tab = NavTab::Settings;
+            state.developer_panel_open = true;
+            let _ = root(&state);
+            state.developer_panel_open = false;
             state.active_status_id = None;
             state.lightbox_image = None;
+            state.chat_menu_open = false;
+            state.clear_chat_prompt = None;
         }
     }
 }

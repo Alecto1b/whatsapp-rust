@@ -7,9 +7,14 @@ pub use wallpaper::Wallpaper;
 
 use crate::model::{ThemeMode, avatar_color_index_for};
 use iced::theme::Palette;
-use iced::{Color, Theme};
+use iced::{Color, Font, Theme};
 
 pub const AVATAR_COLOR_COUNT: usize = 11;
+
+// cosmic-text 0.15 maps the generic sans-serif family to "Open Sans" and uses the
+// requested family only on an exact weight match, so name a family and stick to
+// Regular, Medium and Bold: Noto Sans often ships without SemiBold.
+pub const UI_FONT: Font = Font::with_name("Noto Sans");
 
 pub mod typography {
     pub const PAIRING_HEADING: f32 = 28.0;
@@ -124,7 +129,6 @@ pub struct WaPalette {
     pub reaction_border: Color,
     pub scrollbar_thumb: Color,
     pub scrollbar_thumb_hover: Color,
-    pub shadow_color: Color,
     pub overlay_scrim: Color,
     pub brand_wordmark: Color,
     pub pairing_bg: Color,
@@ -194,10 +198,9 @@ pub const DARK_PALETTE: WaPalette = WaPalette {
     reaction_border: rgba(0xFFFFFF, 0.12),
     scrollbar_thumb: rgba(0xFFFFFF, 0.22),
     scrollbar_thumb_hover: rgba(0xFFFFFF, 0.36),
-    shadow_color: rgba(0x000000, 0.35),
     overlay_scrim: rgba(0x000000, 0.68),
     brand_wordmark: rgb(0x25D366),
-    pairing_bg: rgb(0x0B141A),
+    pairing_bg: rgb(0x0E0F0F),
     pairing_card: rgb(0x161717),
     pairing_card_border: rgba(0xFFFFFF, 0.12),
 };
@@ -247,7 +250,6 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     reaction_border: rgba(0x000000, 0.10),
     scrollbar_thumb: rgba(0x000000, 0.20),
     scrollbar_thumb_hover: rgba(0x000000, 0.34),
-    shadow_color: rgba(0x000000, 0.10),
     overlay_scrim: rgba(0x000000, 0.45),
     brand_wordmark: rgb(0x25D366),
     pairing_bg: rgb(0xFCF5EB),
@@ -295,6 +297,13 @@ pub const fn avatar_colors(mode: ThemeMode, idx: usize) -> (Color, Color) {
     match mode {
         ThemeMode::Dark => DARK_AVATARS[slot],
         ThemeMode::Light => LIGHT_AVATARS[slot],
+    }
+}
+
+pub const fn silhouette_colors(mode: ThemeMode) -> (Color, Color) {
+    match mode {
+        ThemeMode::Dark => (rgb(0x6A7175), rgb(0xD1D7DB)),
+        ThemeMode::Light => (rgb(0xDFE5E7), rgb(0xFFFFFF)),
     }
 }
 

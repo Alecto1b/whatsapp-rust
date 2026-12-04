@@ -51,6 +51,10 @@ pub enum Icon {
     Download,
     Verified,
     Poll,
+    PersonSilhouette,
+    GroupSilhouette,
+    BubbleTailIn,
+    BubbleTailOut,
 }
 
 impl Icon {
@@ -101,6 +105,10 @@ impl Icon {
         Self::Download,
         Self::Verified,
         Self::Poll,
+        Self::PersonSilhouette,
+        Self::GroupSilhouette,
+        Self::BubbleTailIn,
+        Self::BubbleTailOut,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -151,6 +159,10 @@ impl Icon {
             Self::Download => SVG_DOWNLOAD,
             Self::Verified => SVG_VERIFIED,
             Self::Poll => SVG_POLL,
+            Self::PersonSilhouette => SVG_PERSON_SILHOUETTE,
+            Self::GroupSilhouette => SVG_GROUP_SILHOUETTE,
+            Self::BubbleTailIn => SVG_BUBBLE_TAIL_IN,
+            Self::BubbleTailOut => SVG_BUBBLE_TAIL_OUT,
         }
     }
 
@@ -274,6 +286,14 @@ const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const SVG_VERIFIED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 2l2.4 2.1 3.2-.3.9 3.1 2.8 1.6-1 3 1 3-2.8 1.6-.9 3.1-3.2-.3L12 22l-2.4-2.1-3.2.3-.9-3.1-2.8-1.6 1-3-1-3 2.8-1.6.9-3.1 3.2.3L12 2zm-1.2 13.4l5.2-5.2-1.4-1.4-3.8 3.8-1.8-1.8-1.4 1.4 3.2 3.2z"/></svg>"##;
 
 const SVG_POLL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M5 7h8"/><path d="M5 12h14"/><path d="M5 17h10"/></svg>"##;
+
+const SVG_PERSON_SILHOUETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><circle cx="12" cy="7.5" r="5"/><path d="M12 14c-5.2 0-9.5 2.6-9.5 6.2V22h19v-1.8c0-3.6-4.3-6.2-9.5-6.2z"/></svg>"##;
+
+const SVG_GROUP_SILHOUETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><circle cx="9" cy="8" r="3.8"/><path d="M9 13.6c-4.2 0-7.6 2.1-7.6 5v1.6h15.2v-1.6c0-2.9-3.4-5-7.6-5z"/><circle cx="17" cy="8.8" r="3"/><path d="M17 13.6c-.6 0-1.2.1-1.7.2 1.8 1.2 2.9 2.9 2.9 4.8v1.6h4.4v-1.4c0-2.9-2.5-5.2-5.6-5.2z"/></svg>"##;
+
+const SVG_BUBBLE_TAIL_IN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M24 0H9C5.5 0 4.5 2.8 6.6 5.6L24 26z"/></svg>"##;
+
+const SVG_BUBBLE_TAIL_OUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M0 0h15c3.5 0 4.5 2.8 2.4 5.6L0 26z"/></svg>"##;
 
 #[cfg(test)]
 mod tests {

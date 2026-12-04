@@ -1,5 +1,6 @@
-use super::{FONT_BOLD, avatar_badge};
-use crate::model::{AuthState, NavTab, ThemeMode, avatar_color_index_for};
+use super::FONT_BOLD;
+use super::avatar::{AvatarSubject, avatar};
+use crate::model::{NavTab, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
@@ -20,7 +21,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
         mode,
         Icon::Chats,
         "Chats",
-        state.nav_tab == NavTab::Chats,
+        matches!(state.nav_tab, NavTab::Chats | NavTab::Archived),
         Message::SelectNavTab(NavTab::Chats),
         (state.total_unread > 0).then(|| unread_pill(mode, state.total_unread)),
     );
@@ -50,88 +51,30 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
         Message::SelectNavTab(NavTab::Communities),
     );
 
-    let divider = container(space())
-        .width(Length::Fixed(28.0))
-        .height(Length::Fixed(1.0))
-        .style(styles::rail_divider(mode));
-
-    let archived_btn = rail_button(
-        mode,
-        Icon::Archived,
-        "Archived",
-        state.nav_tab == NavTab::Archived,
-        Message::SelectNavTab(NavTab::Archived),
-    );
-
-    let starred_btn = rail_button(
-        mode,
-        Icon::Starred,
-        "Starred messages",
-        state.nav_tab == NavTab::Starred,
-        Message::SelectNavTab(NavTab::Starred),
-    );
-
-    let (theme_icon, theme_tip) = match mode {
-        ThemeMode::Dark => (Icon::Sun, "Switch to Light mode"),
-        ThemeMode::Light => (Icon::Moon, "Switch to Dark mode"),
-    };
-    let theme_btn = rail_button(mode, theme_icon, theme_tip, false, Message::ToggleTheme);
+    let in_settings = matches!(state.nav_tab, NavTab::Settings | NavTab::Starred);
 
     let settings_btn = rail_button(
         mode,
         Icon::Settings,
         "Settings",
-        state.nav_tab == NavTab::Settings,
+        in_settings,
         Message::SelectNavTab(NavTab::Settings),
     );
 
-    let (profile_name, profile_color_idx) = match &state.auth {
-        AuthState::Connected {
-            self_jid,
-            self_name,
-            ..
-        } => {
-            let label = if self_name.trim().is_empty() {
-                "ME"
-            } else {
-                self_name.as_str()
-            };
-            (label, avatar_color_index_for(self_jid))
-        }
-        _ => ("ME", 0),
-    };
-
     let profile_btn = with_tooltip(
         mode,
-        button(avatar_badge(
-            mode,
-            profile_name,
-            profile_color_idx,
-            layout::AVATAR_SM,
-            11.0,
-        ))
-        .padding(spacing::XS)
-        .style(styles::rail_icon_button(
-            mode,
-            state.nav_tab == NavTab::Settings,
-        ))
-        .on_press(Message::SelectNavTab(NavTab::Settings)),
+        button(avatar(mode, AvatarSubject::Person, None, layout::AVATAR_SM))
+            .padding(spacing::XS)
+            .style(styles::rail_icon_button(mode, in_settings))
+            .on_press(Message::SelectNavTab(NavTab::Settings)),
         "Profile",
     );
 
-    let top_group = column![
-        chats_btn,
-        status_btn,
-        channels_btn,
-        communities_btn,
-        container(divider).padding(Padding::from([spacing::XS, 0.0])),
-        archived_btn,
-        starred_btn,
-    ]
-    .spacing(6.0)
-    .align_x(Alignment::Center);
+    let top_group = column![chats_btn, status_btn, channels_btn, communities_btn]
+        .spacing(6.0)
+        .align_x(Alignment::Center);
 
-    let bottom_group = column![theme_btn, settings_btn, profile_btn]
+    let bottom_group = column![settings_btn, profile_btn]
         .spacing(8.0)
         .align_x(Alignment::Center);
 

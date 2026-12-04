@@ -1,9 +1,11 @@
+use super::avatar::{AvatarSubject, avatar};
 use crate::model::{
     ChatDetails, ChatId, ChatSummary, GroupParticipantInfo, MediaKind, MediaThumbItem,
     MessageContent, NavTab, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::{AppState, Message};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
+use crate::timefmt;
 use iced::border;
 use iced::font::{self, Font};
 use iced::widget::{
@@ -11,19 +13,18 @@ use iced::widget::{
     toggler,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
-use std::path::Path;
 
-const fn semibold_font() -> Font {
+const fn medium_font() -> Font {
     Font {
-        weight: font::Weight::Semibold,
-        ..Font::DEFAULT
+        weight: font::Weight::Medium,
+        ..theme::UI_FONT
     }
 }
 
 const fn bold_font() -> Font {
     Font {
         weight: font::Weight::Bold,
-        ..Font::DEFAULT
+        ..theme::UI_FONT
     }
 }
 
@@ -74,7 +75,7 @@ fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
         close_btn,
         text(title)
             .size(typography::CONV_HEADER_TITLE)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_primary),
     ]
     .spacing(spacing::MD)
@@ -209,6 +210,7 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
             scrollable(list)
                 .width(Length::Fill)
                 .height(Length::Fill)
+                .direction(styles::thin_scrollbar())
                 .style(styles::scrollbar(mode))
                 .into()
         }
@@ -271,7 +273,10 @@ fn search_result_row<'a>(
     } else {
         msg.sender_name.as_ref()
     };
-    let time_label = format_compact_timestamp(msg.timestamp, now_secs);
+    let time_label = timefmt::compact_label(
+        timefmt::wall_clock(msg.timestamp),
+        timefmt::wall_clock(now_secs),
+    );
     let body = searchable_text(&msg.content).unwrap_or("");
     let snippet = extract_match_snippet(body, query, 110);
     let highlighted = build_highlighted_snippet(&snippet, query, p.text_primary, p.accent);
@@ -279,7 +284,7 @@ fn search_result_row<'a>(
     let top_row = row![
         text(sender_label)
             .size(typography::CONV_SUBTITLE)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced)
             .width(Length::Fill),
@@ -384,6 +389,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
     let scroll = scrollable(sections)
         .width(Length::Fill)
         .height(Length::Fill)
+        .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode));
 
     column![drawer_header(mode, header_title), scroll]
@@ -425,19 +431,18 @@ fn profile_hero_section<'a>(
         display_phone_or_jid(chat.id.as_str())
     };
 
-    let avatar = avatar_widget(
+    let hero_avatar = avatar(
         mode,
+        AvatarSubject::of_chat(is_group),
         chat.avatar_path.as_deref(),
-        title,
-        chat.id.avatar_color_index(),
         layout::AVATAR_HERO,
     );
 
     let hero = column![
-        avatar,
+        hero_avatar,
         text(title)
             .size(typography::HERO_NAME)
-            .font(semibold_font())
+            .font(medium_font())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
             .align_x(Alignment::Center),
@@ -819,13 +824,7 @@ fn participants_section<'a>(
 
 fn participant_row<'a>(mode: ThemeMode, member: &'a GroupParticipantInfo) -> Element<'a, Message> {
     let p = palette(mode);
-    let avatar = avatar_widget(
-        mode,
-        None,
-        member.display_name.as_ref(),
-        member.avatar_color_idx,
-        36.0,
-    );
+    let member_avatar = avatar(mode, AvatarSubject::Person, None, 36.0);
 
     let mut info_col = column![
         text(member.display_name.as_ref())
@@ -848,7 +847,7 @@ fn participant_row<'a>(mode: ThemeMode, member: &'a GroupParticipantInfo) -> Ele
         );
     }
 
-    let mut row_items = row![avatar, info_col]
+    let mut row_items = row![member_avatar, info_col]
         .spacing(spacing::MD)
         .align_y(Alignment::Center)
         .width(Length::Fill);
@@ -857,7 +856,7 @@ fn participant_row<'a>(mode: ThemeMode, member: &'a GroupParticipantInfo) -> Ele
         let badge = container(
             text("Group Admin")
                 .size(11.0)
-                .font(semibold_font())
+                .font(medium_font())
                 .color(p.filter_active_fg),
         )
         .padding(Padding::from([2.0, 7.0]))
@@ -901,7 +900,7 @@ fn danger_actions_section<'a>(
         mode,
         Icon::Trash,
         "Clear chat".to_string(),
-        Message::ClearChat(chat_id.clone()),
+        Message::RequestClearChat(chat_id.clone()),
     ));
 
     if is_group {
@@ -951,65 +950,6 @@ fn danger_action_row(
     .style(styles::danger_row_button(mode))
     .on_press(on_press)
     .into()
-}
-
-fn avatar_widget<'a>(
-    mode: ThemeMode,
-    avatar_path: Option<&'a Path>,
-    title: &str,
-    color_idx: usize,
-    size: f32,
-) -> Element<'a, Message> {
-    if let Some(path) = avatar_path
-        && path.is_file()
-    {
-        return image(image::Handle::from_path(path))
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .content_fit(ContentFit::Cover)
-            .border_radius(radius::PILL)
-            .into();
-    }
-
-    let (_bg, fg) = theme::avatar_colors(mode, color_idx);
-    container(
-        text(initials(title))
-            .size((size * 0.34).max(12.0))
-            .font(semibold_font())
-            .color(fg),
-    )
-    .width(Length::Fixed(size))
-    .height(Length::Fixed(size))
-    .align_x(Alignment::Center)
-    .align_y(Alignment::Center)
-    .style(styles::avatar_circle(mode, color_idx))
-    .into()
-}
-
-fn initials(name: &str) -> String {
-    let mut chars = Vec::with_capacity(2);
-    for word in name.split_whitespace() {
-        if let Some(ch) = word.chars().find(|c| c.is_alphanumeric()) {
-            chars.push(ch);
-            if chars.len() == 2 {
-                break;
-            }
-        }
-    }
-    if chars.len() == 1
-        && let Some(second) = name.chars().filter(|c| c.is_alphanumeric()).nth(1)
-    {
-        chars.push(second);
-    }
-    if chars.is_empty() {
-        "?".to_string()
-    } else {
-        chars
-            .into_iter()
-            .flat_map(char::to_uppercase)
-            .take(2)
-            .collect()
-    }
 }
 
 fn display_phone_or_jid(jid: &str) -> String {
@@ -1111,60 +1051,6 @@ fn split_case_insensitive(text: &str, query: &str) -> Vec<(String, bool)> {
         vec![(text.to_string(), false)]
     } else {
         out
-    }
-}
-
-fn format_compact_timestamp(ts_secs: i64, now_secs: i64) -> String {
-    let day = ts_secs.div_euclid(86_400);
-    let today = now_secs.div_euclid(86_400);
-    let secs_in_day = ts_secs.rem_euclid(86_400);
-    let hh = secs_in_day / 3600;
-    let mm = (secs_in_day % 3600) / 60;
-
-    match today - day {
-        0 => format!("{hh:02}:{mm:02}"),
-        1 => "Yesterday".to_string(),
-        _ => {
-            let (year, month, dom) = civil_from_days(day);
-            let (now_year, _, _) = civil_from_days(today);
-            if year == now_year {
-                format!("{} {dom}", month_short_name(month))
-            } else {
-                format!("{} {dom}, {year}", month_short_name(month))
-            }
-        }
-    }
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
-}
-
-const fn month_short_name(month: u32) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => "",
     }
 }
 

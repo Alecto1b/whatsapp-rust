@@ -1,23 +1,11 @@
 use crate::model::ThemeMode;
-use crate::theme::{avatar_colors, palette, quote_bar_color, radius};
+use crate::theme::{palette, quote_bar_color, radius, silhouette_colors};
 use iced::border::{self, Border, Radius};
 use iced::widget::{self, button, container, scrollable, text_editor, text_input};
-use iced::{Background, Color, Shadow, Theme, Vector};
+use iced::{Background, Color, Shadow, Theme};
 
-fn subtle_shadow(color: Color) -> Shadow {
-    Shadow {
-        color,
-        offset: Vector::new(0.0, 1.0),
-        blur_radius: 2.0,
-    }
-}
-
-fn popover_shadow(color: Color) -> Shadow {
-    Shadow {
-        color,
-        offset: Vector::new(0.0, 4.0),
-        blur_radius: 12.0,
-    }
+pub fn thin_scrollbar() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(6.0).scroller_width(6.0))
 }
 
 pub fn nav_rail(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
@@ -64,7 +52,7 @@ pub fn surface_elevated(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style 
                 width: 1.0,
                 radius: radius::CHAT_ROW.into(),
             },
-            shadow: subtle_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -75,17 +63,6 @@ pub fn divider(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
         let p = palette(mode);
         container::Style {
             background: Some(Background::Color(p.border_divider)),
-            ..Default::default()
-        }
-    }
-}
-
-pub fn rail_divider(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| {
-        let p = palette(mode);
-        container::Style {
-            background: Some(Background::Color(p.border_divider)),
-            border: border::rounded(radius::PILL),
             ..Default::default()
         }
     }
@@ -131,9 +108,9 @@ pub fn unread_badge_muted(mode: ThemeMode) -> impl Fn(&Theme) -> container::Styl
     }
 }
 
-pub fn avatar_circle(mode: ThemeMode, color_idx: usize) -> impl Fn(&Theme) -> container::Style {
+pub fn avatar_silhouette(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
-        let (bg, fg) = avatar_colors(mode, color_idx);
+        let (bg, fg) = silhouette_colors(mode);
         container::Style {
             background: Some(Background::Color(bg)),
             text_color: Some(fg),
@@ -210,7 +187,7 @@ pub fn message_bubble(
                 width: 0.0,
                 radius: corner_radius,
             },
-            shadow: subtle_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -227,7 +204,7 @@ pub fn date_separator_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Sty
                 width: 0.5,
                 radius: radius::BUBBLE.into(),
             },
-            shadow: subtle_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -244,7 +221,7 @@ pub fn e2e_notice_banner(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style
                 width: 0.5,
                 radius: radius::BUBBLE.into(),
             },
-            shadow: subtle_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -367,7 +344,7 @@ pub fn composer_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
                 width: 1.0,
                 radius: radius::COMPOSER.into(),
             },
-            shadow: subtle_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -444,7 +421,7 @@ pub fn pairing_card(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
                 width: 1.0,
                 radius: radius::PAIRING_CARD.into(),
             },
-            shadow: popover_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -493,7 +470,7 @@ pub fn toast_error(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
                 width: 1.0,
                 radius: radius::CHAT_ROW.into(),
             },
-            shadow: popover_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -510,7 +487,7 @@ pub fn context_menu(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
                 width: 1.0,
                 radius: radius::CHAT_ROW.into(),
             },
-            shadow: popover_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -753,7 +730,7 @@ pub fn reaction_pill(
                 width: 1.0,
                 radius: radius::PILL.into(),
             },
-            shadow: subtle_shadow(p.shadow_color),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -973,7 +950,7 @@ pub fn scrollbar(mode: ThemeMode) -> impl Fn(&Theme, scrollable::Status) -> scro
                     width: 1.0,
                     radius: radius::PILL.into(),
                 },
-                shadow: subtle_shadow(p.shadow_color),
+                shadow: Shadow::default(),
                 icon: p.text_secondary,
             },
         }
@@ -1053,6 +1030,26 @@ pub fn toggler(
 mod tests {
     use super::*;
     use crate::theme::iced_theme;
+
+    // iced_tiny_skia 0.14 `Engine::draw_quad` blits quad shadows without the clip mask,
+    // so a shadow scrolled out of view still paints over the chat header.
+    #[test]
+    fn styles_never_paint_shadows_the_software_renderer_cannot_clip() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = iced_theme(mode);
+            let shadows = [
+                message_bubble(mode, false, true)(&theme).shadow,
+                message_bubble(mode, true, false)(&theme).shadow,
+                date_separator_pill(mode)(&theme).shadow,
+                e2e_notice_banner(mode)(&theme).shadow,
+                surface_elevated(mode)(&theme).shadow,
+                context_menu(mode)(&theme).shadow,
+                composer_pill(mode)(&theme).shadow,
+                reaction_pill(mode, false)(&theme, button::Status::Active).shadow,
+            ];
+            assert!(shadows.iter().all(|shadow| shadow.color.a == 0.0));
+        }
+    }
 
     #[test]
     fn message_bubble_corners_match_wds_grouping_rules() {

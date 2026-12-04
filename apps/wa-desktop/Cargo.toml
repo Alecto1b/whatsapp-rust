@@ -14,6 +14,7 @@ gpu = ["iced/wgpu"]
 [dependencies]
 async-channel = { workspace = true }
 bytes = { workspace = true }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { workspace = true }
 diesel = { workspace = true }
 env_logger = { workspace = true }

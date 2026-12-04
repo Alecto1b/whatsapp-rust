@@ -2,6 +2,7 @@ pub mod backend;
 pub mod model;
 pub mod state;
 pub mod theme;
+pub mod timefmt;
 pub mod views;
 
 use clap::Parser;
@@ -79,6 +80,7 @@ fn main() -> iced::Result {
     .title(AppState::title)
     .subscription(AppState::subscription)
     .theme(AppState::theme)
+    .default_font(theme::UI_FONT)
     .window(iced::window::Settings {
         size: iced::Size::new(1360.0, 840.0),
         min_size: Some(iced::Size::new(420.0, 560.0)),
