@@ -1,0 +1,1123 @@
+use crate::model::ThemeMode;
+use crate::theme::{avatar_colors, palette, quote_bar_color, radius};
+use iced::border::{self, Border, Radius};
+use iced::widget::{self, button, container, scrollable, text_editor, text_input};
+use iced::{Background, Color, Shadow, Theme, Vector};
+
+fn subtle_shadow(color: Color) -> Shadow {
+    Shadow {
+        color,
+        offset: Vector::new(0.0, 1.0),
+        blur_radius: 2.0,
+    }
+}
+
+fn popover_shadow(color: Color) -> Shadow {
+    Shadow {
+        color,
+        offset: Vector::new(0.0, 4.0),
+        blur_radius: 12.0,
+    }
+}
+
+pub fn nav_rail(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_nav_rail)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn surface_panel(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_default)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn surface_header(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_default)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn surface_elevated(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::CHAT_ROW.into(),
+            },
+            shadow: subtle_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn divider(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.border_divider)),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn rail_divider(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.border_divider)),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn search_pill_box(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn unread_badge(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.accent)),
+            text_color: Some(p.on_accent),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn unread_badge_muted(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.text_disabled)),
+            text_color: Some(p.text_primary),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn avatar_circle(mode: ThemeMode, color_idx: usize) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let (bg, fg) = avatar_colors(mode, color_idx);
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(fg),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn avatar_ring(mode: ThemeMode, unseen: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let ring_color = if unseen { p.accent } else { p.border_divider };
+        container::Style {
+            background: None,
+            border: Border {
+                color: ring_color,
+                width: 2.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn online_dot(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.online_dot)),
+            border: Border {
+                color: p.surface_nav_rail,
+                width: 1.5,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn message_bubble(
+    mode: ThemeMode,
+    from_me: bool,
+    is_first_in_group: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let bg = if from_me {
+            p.bubble_outgoing
+        } else {
+            p.bubble_incoming
+        };
+        let r = radius::BUBBLE;
+        let corner_radius = match (from_me, is_first_in_group) {
+            (true, true) => Radius {
+                top_left: r,
+                top_right: 0.0,
+                bottom_right: r,
+                bottom_left: r,
+            },
+            (false, true) => Radius {
+                top_left: 0.0,
+                top_right: r,
+                bottom_right: r,
+                bottom_left: r,
+            },
+            (_, false) => Radius::new(r),
+        };
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: corner_radius,
+            },
+            shadow: subtle_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn date_separator_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.bubble_system)),
+            text_color: Some(p.text_secondary),
+            border: Border {
+                color: p.border_divider,
+                width: 0.5,
+                radius: radius::BUBBLE.into(),
+            },
+            shadow: subtle_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn e2e_notice_banner(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.bubble_e2e_bg)),
+            text_color: Some(p.bubble_e2e_fg),
+            border: Border {
+                color: p.border_divider,
+                width: 0.5,
+                radius: radius::BUBBLE.into(),
+            },
+            shadow: subtle_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn quoted_reply_box(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let bg = if from_me {
+            p.quote_bg_outgoing
+        } else {
+            p.quote_bg_incoming
+        };
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(p.text_primary),
+            border: border::rounded(radius::QUOTE),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn quoted_reply_bar(
+    mode: ThemeMode,
+    sender_color_idx: usize,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let bar_color = quote_bar_color(mode, sender_color_idx);
+        container::Style {
+            background: Some(Background::Color(bar_color)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: Radius {
+                    top_left: radius::QUOTE,
+                    top_right: 0.0,
+                    bottom_right: 0.0,
+                    bottom_left: radius::QUOTE,
+                },
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn media_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let bg = if from_me {
+            p.card_inset_outgoing
+        } else {
+            p.card_inset_incoming
+        };
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(p.text_primary),
+            border: border::rounded(radius::BUBBLE),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn document_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let bg = if from_me {
+            p.card_inset_outgoing
+        } else {
+            p.card_inset_incoming
+        };
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::BUBBLE.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn voice_note_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let bg = if from_me {
+            p.card_inset_outgoing
+        } else {
+            p.card_inset_incoming
+        };
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(p.text_primary),
+            border: border::rounded(radius::BUBBLE),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn composer_tray(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.composer_tray)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn composer_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.composer_input)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::COMPOSER.into(),
+            },
+            shadow: subtle_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn composer_reply_strip(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::CHAT_ROW.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn info_drawer_section(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_default)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn info_drawer_gap(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_nav_rail)),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn admin_badge(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.filter_active_bg)),
+            text_color: Some(p.filter_active_fg),
+            border: border::rounded(radius::QUOTE),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn pairing_backdrop(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.pairing_bg)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn pairing_card(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.pairing_card)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.pairing_card_border,
+                width: 1.0,
+                radius: radius::PAIRING_CARD.into(),
+            },
+            shadow: popover_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn pairing_step_circle(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.pairing_card)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.text_primary,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn pairing_code_cell(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::BUBBLE.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn toast_error(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.danger),
+            border: Border {
+                color: p.danger,
+                width: 1.0,
+                radius: radius::CHAT_ROW.into(),
+            },
+            shadow: popover_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn context_menu(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::CHAT_ROW.into(),
+            },
+            shadow: popover_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn modal_scrim(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.overlay_scrim)),
+            text_color: Some(p.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn rail_icon_button(
+    mode: ThemeMode,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = if active {
+            Some(Background::Color(p.row_active))
+        } else {
+            match status {
+                button::Status::Hovered => Some(Background::Color(p.row_hover)),
+                button::Status::Pressed => Some(Background::Color(p.row_active)),
+                button::Status::Active | button::Status::Disabled => None,
+            }
+        };
+        let fg = if active {
+            p.text_primary
+        } else if matches!(status, button::Status::Disabled) {
+            p.text_disabled
+        } else {
+            p.text_secondary
+        };
+        button::Style {
+            background: bg,
+            text_color: fg,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn chat_row(
+    mode: ThemeMode,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = if selected {
+            Some(Background::Color(p.row_active))
+        } else {
+            match status {
+                button::Status::Hovered => Some(Background::Color(p.row_hover)),
+                button::Status::Pressed => Some(Background::Color(p.row_active)),
+                button::Status::Active | button::Status::Disabled => None,
+            }
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_primary,
+            border: border::rounded(radius::CHAT_ROW),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn filter_chip(
+    mode: ThemeMode,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        if active {
+            let bg = match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    p.filter_active_bg.scale_alpha(0.92)
+                }
+                button::Status::Active | button::Status::Disabled => p.filter_active_bg,
+            };
+            return button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: p.filter_active_fg,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 1.0,
+                    radius: radius::PILL.into(),
+                },
+                ..Default::default()
+            };
+        }
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(p.row_hover)),
+            button::Status::Pressed => Some(Background::Color(p.row_active)),
+            button::Status::Active | button::Status::Disabled => {
+                Some(Background::Color(p.filter_inactive_bg))
+            }
+        };
+        button::Style {
+            background: bg,
+            text_color: p.filter_inactive_fg,
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn archived_banner(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(p.row_hover)),
+            button::Status::Pressed => Some(Background::Color(p.row_active)),
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_primary,
+            border: border::rounded(radius::CHAT_ROW),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn icon_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(p.row_hover)),
+            button::Status::Pressed => Some(Background::Color(p.row_active)),
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        let fg = match status {
+            button::Status::Disabled => p.text_disabled,
+            button::Status::Hovered | button::Status::Pressed => p.text_primary,
+            button::Status::Active => p.text_secondary,
+        };
+        button::Style {
+            background: bg,
+            text_color: fg,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn send_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let (bg, fg) = match status {
+            button::Status::Active => (p.accent, p.on_accent),
+            button::Status::Hovered => (p.accent_hover, p.on_accent),
+            button::Status::Pressed => (p.accent_alt, p.on_accent),
+            button::Status::Disabled => (p.surface_elevated, p.text_disabled),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn primary_pill_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    send_button(mode)
+}
+
+pub fn secondary_pill_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(p.row_hover)),
+            button::Status::Pressed => Some(Background::Color(p.row_active)),
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        let fg = match status {
+            button::Status::Disabled => p.text_disabled,
+            _ => p.text_primary,
+        };
+        button::Style {
+            background: bg,
+            text_color: fg,
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn text_link_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let fg = match status {
+            button::Status::Hovered | button::Status::Pressed => p.accent_hover,
+            button::Status::Disabled => p.text_disabled,
+            button::Status::Active => p.accent,
+        };
+        button::Style {
+            background: None,
+            text_color: fg,
+            border: Border::default(),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn reaction_pill(
+    mode: ThemeMode,
+    from_me: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let base_bg = if from_me {
+            p.reaction_active_bg
+        } else {
+            p.reaction_bg
+        };
+        let bg = match status {
+            button::Status::Hovered => p.row_hover,
+            button::Status::Pressed => p.row_active,
+            button::Status::Active | button::Status::Disabled => base_bg,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.text_primary,
+            border: Border {
+                color: if from_me { p.accent } else { p.reaction_border },
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            shadow: subtle_shadow(p.shadow_color),
+            snap: true,
+        }
+    }
+}
+
+pub fn danger_row_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(p.danger_hover))
+            }
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        let fg = match status {
+            button::Status::Disabled => p.text_disabled,
+            _ => p.danger,
+        };
+        button::Style {
+            background: bg,
+            text_color: fg,
+            border: border::rounded(radius::BUBBLE),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn menu_item_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(p.row_hover)),
+            button::Status::Pressed => Some(Background::Color(p.row_active)),
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        let fg = match status {
+            button::Status::Disabled => p.text_disabled,
+            _ => p.text_primary,
+        };
+        button::Style {
+            background: bg,
+            text_color: fg,
+            border: border::rounded(radius::BUBBLE),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn drawer_row_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    menu_item_button(mode)
+}
+
+pub fn search_input(mode: ThemeMode) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let border_color = match status {
+            text_input::Status::Focused { .. } => p.accent,
+            text_input::Status::Hovered => p.border_divider,
+            text_input::Status::Active | text_input::Status::Disabled => Color::TRANSPARENT,
+        };
+        text_input::Style {
+            background: Background::Color(p.surface_elevated),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            icon: p.text_secondary,
+            placeholder: p.text_secondary,
+            value: p.text_primary,
+            selection: p.accent.scale_alpha(0.32),
+        }
+    }
+}
+
+pub fn search_input_borderless(
+    mode: ThemeMode,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_theme, _status| {
+        let p = palette(mode);
+        text_input::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            icon: p.text_secondary,
+            placeholder: p.text_secondary,
+            value: p.text_primary,
+            selection: p.accent.scale_alpha(0.32),
+        }
+    }
+}
+
+pub fn composer_input(mode: ThemeMode) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let border_color = match status {
+            text_input::Status::Focused { .. } => p.accent.scale_alpha(0.5),
+            text_input::Status::Hovered => p.border_divider,
+            text_input::Status::Active | text_input::Status::Disabled => p.border_divider,
+        };
+        text_input::Style {
+            background: Background::Color(p.composer_input),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: radius::COMPOSER.into(),
+            },
+            icon: p.text_secondary,
+            placeholder: p.text_secondary,
+            value: p.text_primary,
+            selection: p.accent.scale_alpha(0.32),
+        }
+    }
+}
+
+pub fn composer_input_borderless(
+    mode: ThemeMode,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    search_input_borderless(mode)
+}
+
+pub fn composer_editor(
+    mode: ThemeMode,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_theme, _status| {
+        let p = palette(mode);
+        text_editor::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            placeholder: p.text_secondary,
+            value: p.text_primary,
+            selection: p.accent.scale_alpha(0.32),
+        }
+    }
+}
+
+pub fn pairing_input(mode: ThemeMode) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let border_color = match status {
+            text_input::Status::Focused { .. } => p.accent,
+            text_input::Status::Hovered => p.text_secondary,
+            text_input::Status::Active => p.pairing_card_border,
+            text_input::Status::Disabled => p.text_disabled,
+        };
+        text_input::Style {
+            background: Background::Color(p.pairing_card),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            icon: p.text_secondary,
+            placeholder: p.text_secondary,
+            value: p.text_primary,
+            selection: p.accent.scale_alpha(0.32),
+        }
+    }
+}
+
+pub fn scrollbar(mode: ThemeMode) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let (v_thumb, h_thumb) = match status {
+            scrollable::Status::Active { .. } => (p.scrollbar_thumb, p.scrollbar_thumb),
+            scrollable::Status::Hovered {
+                is_vertical_scrollbar_hovered,
+                is_horizontal_scrollbar_hovered,
+                ..
+            } => (
+                if is_vertical_scrollbar_hovered {
+                    p.scrollbar_thumb_hover
+                } else {
+                    p.scrollbar_thumb
+                },
+                if is_horizontal_scrollbar_hovered {
+                    p.scrollbar_thumb_hover
+                } else {
+                    p.scrollbar_thumb
+                },
+            ),
+            scrollable::Status::Dragged {
+                is_vertical_scrollbar_dragged,
+                is_horizontal_scrollbar_dragged,
+                ..
+            } => (
+                if is_vertical_scrollbar_dragged {
+                    p.scrollbar_thumb_hover
+                } else {
+                    p.scrollbar_thumb
+                },
+                if is_horizontal_scrollbar_dragged {
+                    p.scrollbar_thumb_hover
+                } else {
+                    p.scrollbar_thumb
+                },
+            ),
+        };
+
+        let make_rail = |thumb: Color| scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: Background::Color(thumb),
+                border: border::rounded(radius::XS),
+            },
+        };
+
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: make_rail(v_thumb),
+            horizontal_rail: make_rail(h_thumb),
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: Background::Color(p.surface_elevated),
+                border: Border {
+                    color: p.border_divider,
+                    width: 1.0,
+                    radius: radius::PILL.into(),
+                },
+                shadow: subtle_shadow(p.shadow_color),
+                icon: p.text_secondary,
+            },
+        }
+    }
+}
+
+pub fn checkbox(
+    mode: ThemeMode,
+) -> impl Fn(&Theme, widget::checkbox::Status) -> widget::checkbox::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let (checked, disabled) = match status {
+            widget::checkbox::Status::Active { is_checked }
+            | widget::checkbox::Status::Hovered { is_checked } => (is_checked, false),
+            widget::checkbox::Status::Disabled { is_checked } => (is_checked, true),
+        };
+        let bg = if disabled {
+            p.surface_elevated
+        } else if checked {
+            p.accent
+        } else {
+            Color::TRANSPARENT
+        };
+        let border_color = if disabled {
+            p.text_disabled
+        } else if checked {
+            p.accent
+        } else {
+            p.text_secondary
+        };
+        widget::checkbox::Style {
+            background: Background::Color(bg),
+            icon_color: p.on_accent,
+            border: Border {
+                color: border_color,
+                width: 1.5,
+                radius: radius::XS.into(),
+            },
+            text_color: Some(p.text_primary),
+        }
+    }
+}
+
+pub fn toggler(
+    mode: ThemeMode,
+) -> impl Fn(&Theme, widget::toggler::Status) -> widget::toggler::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let (toggled, disabled) = match status {
+            widget::toggler::Status::Active { is_toggled }
+            | widget::toggler::Status::Hovered { is_toggled } => (is_toggled, false),
+            widget::toggler::Status::Disabled { is_toggled } => (is_toggled, true),
+        };
+        let bg = if disabled {
+            p.surface_elevated
+        } else if toggled {
+            p.accent
+        } else {
+            p.text_disabled
+        };
+        let fg = if toggled { p.on_accent } else { p.text_primary };
+        widget::toggler::Style {
+            background: Background::Color(bg),
+            background_border_width: 0.0,
+            background_border_color: Color::TRANSPARENT,
+            foreground: Background::Color(fg),
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+            text_color: Some(p.text_primary),
+            border_radius: None,
+            padding_ratio: 0.15,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::iced_theme;
+
+    #[test]
+    fn message_bubble_corners_match_wds_grouping_rules() {
+        let theme = iced_theme(ThemeMode::Dark);
+        let p = palette(ThemeMode::Dark);
+
+        let first_in = message_bubble(ThemeMode::Dark, false, true)(&theme);
+        assert_eq!(
+            first_in.background,
+            Some(Background::Color(p.bubble_incoming))
+        );
+        assert_eq!(first_in.border.radius.top_left, 0.0);
+        assert_eq!(first_in.border.radius.top_right, radius::BUBBLE);
+        assert_eq!(first_in.border.radius.bottom_right, radius::BUBBLE);
+        assert_eq!(first_in.border.radius.bottom_left, radius::BUBBLE);
+
+        let first_out = message_bubble(ThemeMode::Dark, true, true)(&theme);
+        assert_eq!(
+            first_out.background,
+            Some(Background::Color(p.bubble_outgoing))
+        );
+        assert_eq!(first_out.border.radius.top_left, radius::BUBBLE);
+        assert_eq!(first_out.border.radius.top_right, 0.0);
+        assert_eq!(first_out.border.radius.bottom_right, radius::BUBBLE);
+        assert_eq!(first_out.border.radius.bottom_left, radius::BUBBLE);
+
+        let grouped_out = message_bubble(ThemeMode::Dark, true, false)(&theme);
+        assert_eq!(grouped_out.border.radius, Radius::new(radius::BUBBLE));
+    }
+
+    #[test]
+    fn key_radii_and_surfaces_match_wds_spec() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = iced_theme(mode);
+            let p = palette(mode);
+
+            let card = pairing_card(mode)(&theme);
+            assert_eq!(card.border.radius, Radius::new(25.0));
+            assert_eq!(card.border.width, 1.0);
+            assert_eq!(card.border.color, p.pairing_card_border);
+
+            let search = search_input(mode)(&theme, text_input::Status::Active);
+            assert_eq!(search.border.radius, Radius::new(radius::PILL));
+
+            let composer = composer_input(mode)(&theme, text_input::Status::Active);
+            assert_eq!(composer.border.radius, Radius::new(radius::COMPOSER));
+
+            let row_sel = chat_row(mode, true)(&theme, button::Status::Active);
+            assert_eq!(row_sel.border.radius, Radius::new(radius::CHAT_ROW));
+            assert_eq!(row_sel.background, Some(Background::Color(p.row_active)));
+
+            let chip_on = filter_chip(mode, true)(&theme, button::Status::Active);
+            assert_eq!(chip_on.border.radius, Radius::new(radius::PILL));
+            assert_eq!(
+                chip_on.background,
+                Some(Background::Color(p.filter_active_bg))
+            );
+            assert_eq!(chip_on.text_color, p.filter_active_fg);
+
+            let danger_hover = danger_row_button(mode)(&theme, button::Status::Hovered);
+            assert_eq!(danger_hover.text_color, p.danger);
+            assert_eq!(
+                danger_hover.background,
+                Some(Background::Color(p.danger_hover))
+            );
+        }
+    }
+}

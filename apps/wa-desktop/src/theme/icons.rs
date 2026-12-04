@@ -1,0 +1,320 @@
+use iced::widget::svg::{self, Handle, Svg};
+use iced::{Color, ContentFit, Length};
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum Icon {
+    WhatsAppLogo = 0,
+    Chats,
+    Status,
+    Channels,
+    Communities,
+    Archived,
+    Starred,
+    Settings,
+    Sun,
+    Moon,
+    Search,
+    Plus,
+    MoreVert,
+    Pin,
+    Mute,
+    CheckSingle,
+    CheckDouble,
+    Clock,
+    Lock,
+    Attach,
+    Emoji,
+    Send,
+    Mic,
+    Close,
+    Back,
+    Info,
+    Image,
+    Video,
+    Audio,
+    Document,
+    Reply,
+    Star,
+    Edit,
+    Trash,
+    Forward,
+    Play,
+    Pause,
+    Phone,
+    Refresh,
+    Logout,
+    ChevronRight,
+    Copy,
+    Block,
+    Download,
+    Verified,
+    Poll,
+}
+
+impl Icon {
+    pub const ALL: &'static [Self] = &[
+        Self::WhatsAppLogo,
+        Self::Chats,
+        Self::Status,
+        Self::Channels,
+        Self::Communities,
+        Self::Archived,
+        Self::Starred,
+        Self::Settings,
+        Self::Sun,
+        Self::Moon,
+        Self::Search,
+        Self::Plus,
+        Self::MoreVert,
+        Self::Pin,
+        Self::Mute,
+        Self::CheckSingle,
+        Self::CheckDouble,
+        Self::Clock,
+        Self::Lock,
+        Self::Attach,
+        Self::Emoji,
+        Self::Send,
+        Self::Mic,
+        Self::Close,
+        Self::Back,
+        Self::Info,
+        Self::Image,
+        Self::Video,
+        Self::Audio,
+        Self::Document,
+        Self::Reply,
+        Self::Star,
+        Self::Edit,
+        Self::Trash,
+        Self::Forward,
+        Self::Play,
+        Self::Pause,
+        Self::Phone,
+        Self::Refresh,
+        Self::Logout,
+        Self::ChevronRight,
+        Self::Copy,
+        Self::Block,
+        Self::Download,
+        Self::Verified,
+        Self::Poll,
+    ];
+
+    pub const fn svg_bytes(self) -> &'static [u8] {
+        match self {
+            Self::WhatsAppLogo => SVG_WHATSAPP_LOGO,
+            Self::Chats => SVG_CHATS,
+            Self::Status => SVG_STATUS,
+            Self::Channels => SVG_CHANNELS,
+            Self::Communities => SVG_COMMUNITIES,
+            Self::Archived => SVG_ARCHIVED,
+            Self::Starred => SVG_STARRED,
+            Self::Settings => SVG_SETTINGS,
+            Self::Sun => SVG_SUN,
+            Self::Moon => SVG_MOON,
+            Self::Search => SVG_SEARCH,
+            Self::Plus => SVG_PLUS,
+            Self::MoreVert => SVG_MORE_VERT,
+            Self::Pin => SVG_PIN,
+            Self::Mute => SVG_MUTE,
+            Self::CheckSingle => SVG_CHECK_SINGLE,
+            Self::CheckDouble => SVG_CHECK_DOUBLE,
+            Self::Clock => SVG_CLOCK,
+            Self::Lock => SVG_LOCK,
+            Self::Attach => SVG_ATTACH,
+            Self::Emoji => SVG_EMOJI,
+            Self::Send => SVG_SEND,
+            Self::Mic => SVG_MIC,
+            Self::Close => SVG_CLOSE,
+            Self::Back => SVG_BACK,
+            Self::Info => SVG_INFO,
+            Self::Image => SVG_IMAGE,
+            Self::Video => SVG_VIDEO,
+            Self::Audio => SVG_AUDIO,
+            Self::Document => SVG_DOCUMENT,
+            Self::Reply => SVG_REPLY,
+            Self::Star => SVG_STAR,
+            Self::Edit => SVG_EDIT,
+            Self::Trash => SVG_TRASH,
+            Self::Forward => SVG_FORWARD,
+            Self::Play => SVG_PLAY,
+            Self::Pause => SVG_PAUSE,
+            Self::Phone => SVG_PHONE,
+            Self::Refresh => SVG_REFRESH,
+            Self::Logout => SVG_LOGOUT,
+            Self::ChevronRight => SVG_CHEVRON_RIGHT,
+            Self::Copy => SVG_COPY,
+            Self::Block => SVG_BLOCK,
+            Self::Download => SVG_DOWNLOAD,
+            Self::Verified => SVG_VERIFIED,
+            Self::Poll => SVG_POLL,
+        }
+    }
+
+    pub fn handle(self) -> Handle {
+        handle(self)
+    }
+}
+
+static HANDLES: OnceLock<Vec<Handle>> = OnceLock::new();
+
+pub fn handle(kind: Icon) -> Handle {
+    let table = HANDLES.get_or_init(|| {
+        Icon::ALL
+            .iter()
+            .map(|item| Handle::from_memory(item.svg_bytes()))
+            .collect()
+    });
+    table[kind as usize].clone()
+}
+
+pub fn icon<'a>(kind: Icon, size: f32, color: Color) -> Svg<'a> {
+    let opaque_tint = Color { a: 1.0, ..color };
+    Svg::new(handle(kind))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .content_fit(ContentFit::Contain)
+        .opacity(color.a)
+        .style(move |_theme, _status| svg::Style {
+            color: Some(opaque_tint),
+        })
+}
+
+const SVG_WHATSAPP_LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91S17.5 2 12.04 2zm0 18.14c-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.37c0-4.54 3.7-8.24 8.25-8.24 4.54 0 8.24 3.7 8.24 8.24 0 4.55-3.7 8.23-8.24 8.23zm4.52-6.17c-.25-.12-1.47-.72-1.7-.81-.22-.08-.39-.12-.55.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.12-1.05-.39-2-1.23-.74-.66-1.24-1.47-1.38-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.41.08-.17.04-.31-.02-.44-.06-.12-.55-1.34-.76-1.83-.2-.48-.4-.42-.55-.43h-.47c-.17 0-.44.06-.66.31-.23.25-.87.85-.87 2.07s.89 2.4 1.01 2.57c.12.17 1.75 2.67 4.24 3.75.59.26 1.06.41 1.42.52.6.19 1.14.16 1.57.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.08.15-1.18-.06-.1-.23-.17-.48-.29z"/></svg>"##;
+
+const SVG_CHATS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-3 10H7v-2h10v2zm0-4H7V6h10v2z"/></svg>"##;
+
+const SVG_STATUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 0 1 8.49 6"/><path d="M20.49 15A9 9 0 0 1 12 21"/><path d="M9 20.49A9 9 0 0 1 3.51 15"/><path d="M3.51 9A9 9 0 0 1 9 3.51"/><circle cx="12" cy="12" r="2.2" fill="#FFFFFF" stroke="none"/></svg>"##;
+
+const SVG_CHANNELS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 4L9 8H5a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4l10 4V4z"/><path d="M7 16v4a1 1 0 0 0 1 1h2"/></svg>"##;
+
+const SVG_COMMUNITIES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="3"/><circle cx="5.5" cy="9.5" r="2.2"/><circle cx="18.5" cy="9.5" r="2.2"/><path d="M7 19c0-2.8 2.2-5 5-5s5 2.2 5 5"/><path d="M2 19c0-2 1.4-3.6 3.3-4"/><path d="M22 19c0-2-1.4-3.6-3.3-4"/></svg>"##;
+
+const SVG_ARCHIVED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 13h4"/></svg>"##;
+
+const SVG_STARRED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9L12 3z"/></svg>"##;
+
+const SVG_SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"##;
+
+const SVG_SUN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>"##;
+
+const SVG_MOON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>"##;
+
+const SVG_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.9-3.9"/></svg>"##;
+
+const SVG_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>"##;
+
+const SVG_MORE_VERT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><circle cx="12" cy="5.5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="18.5" r="1.75"/></svg>"##;
+
+const SVG_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4l5 5-3.5 3.5L18 16l-2 2-4.5-4.5L6 19l-1-1 5.5-5.5L6 8l2-2 3.5 1.5L15 4z"/></svg>"##;
+
+const SVG_MUTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>"##;
+
+const SVG_CHECK_SINGLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>"##;
+
+const SVG_CHECK_DOUBLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13l4 4 8.5-9.5"/><path d="M9.5 13.5l3 3.5L21.5 7.5"/></svg>"##;
+
+const SVG_CLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>"##;
+
+const SVG_LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>"##;
+
+const SVG_ATTACH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"/></svg>"##;
+
+const SVG_EMOJI: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4 4 0 0 0 7 0"/><circle cx="9" cy="10" r="1" fill="#FFFFFF" stroke="none"/><circle cx="15" cy="10" r="1" fill="#FFFFFF" stroke="none"/></svg>"##;
+
+const SVG_SEND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.99.99 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88a1 1 0 0 0-.87.99l.01 4.61a.99.99 0 0 0 1.39.92z"/></svg>"##;
+
+const SVG_MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4M9 22h6"/></svg>"##;
+
+const SVG_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>"##;
+
+const SVG_BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>"##;
+
+const SVG_INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r="1" fill="#FFFFFF" stroke="none"/></svg>"##;
+
+const SVG_IMAGE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5" fill="#FFFFFF" stroke="none"/><path d="M21 16l-5-5-6 6-3-3-4 4"/></svg>"##;
+
+const SVG_VIDEO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3v-4z"/></svg>"##;
+
+const SVG_AUDIO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>"##;
+
+const SVG_DOCUMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h6"/></svg>"##;
+
+const SVG_REPLY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>"##;
+
+const SVG_STAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 2.8l2.92 5.92 6.53.95-4.73 4.61 1.12 6.51L12 17.72l-5.84 3.07 1.12-6.51-4.73-4.61 6.53-.95L12 2.8z"/></svg>"##;
+
+const SVG_EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>"##;
+
+const SVG_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>"##;
+
+const SVG_FORWARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>"##;
+
+const SVG_PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M7 5.2v13.6a1 1 0 0 0 1.52.85l10.8-6.8a1 1 0 0 0 0-1.7L8.52 4.35A1 1 0 0 0 7 5.2z"/></svg>"##;
+
+const SVG_PAUSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2"/></svg>"##;
+
+const SVG_PHONE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>"##;
+
+const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v6h-6"/><path d="M3 20v-6h6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L3 8"/><path d="M3.51 15a9 9 0 0 0 14.85 3.36L21 16"/></svg>"##;
+
+const SVG_LOGOUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>"##;
+
+const SVG_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>"##;
+
+const SVG_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
+
+const SVG_BLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5.64 5.64l12.72 12.72"/></svg>"##;
+
+const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>"##;
+
+const SVG_VERIFIED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 2l2.4 2.1 3.2-.3.9 3.1 2.8 1.6-1 3 1 3-2.8 1.6-.9 3.1-3.2-.3L12 22l-2.4-2.1-3.2.3-.9-3.1-2.8-1.6 1-3-1-3 2.8-1.6.9-3.1 3.2.3L12 2zm-1.2 13.4l5.2-5.2-1.4-1.4-3.8 3.8-1.8-1.8-1.4 1.4 3.2 3.2z"/></svg>"##;
+
+const SVG_POLL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M5 7h8"/><path d="M5 12h14"/><path d="M5 17h10"/></svg>"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_icons_have_valid_unique_svg_handles() {
+        let mut seen = HashSet::new();
+        for (idx, &kind) in Icon::ALL.iter().enumerate() {
+            assert_eq!(kind as usize, idx, "Icon::ALL order must match enum repr");
+            let bytes = kind.svg_bytes();
+            let text = std::str::from_utf8(bytes).expect("SVG must be valid UTF-8");
+            assert!(
+                text.starts_with("<svg "),
+                "{kind:?} SVG must start with <svg"
+            );
+            assert!(
+                text.ends_with("</svg>"),
+                "{kind:?} SVG must end with </svg>"
+            );
+            assert!(
+                text.contains(r#"xmlns="http://www.w3.org/2000/svg""#),
+                "{kind:?} SVG missing xmlns"
+            );
+            assert!(
+                text.contains(r#"viewBox="0 0 24 24""#),
+                "{kind:?} SVG missing standard 24x24 viewBox"
+            );
+            assert!(seen.insert(text), "{kind:?} duplicates another icon's SVG");
+
+            let h1 = handle(kind);
+            let h2 = kind.handle();
+            assert_eq!(h1, h2);
+        }
+    }
+
+    #[test]
+    fn icon_helper_builds_widget_for_every_variant() {
+        for &kind in Icon::ALL {
+            let _widget = icon(kind, 20.0, Color::from_rgba(1.0, 1.0, 1.0, 0.6));
+        }
+    }
+}
