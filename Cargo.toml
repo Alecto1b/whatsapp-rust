@@ -21,6 +21,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [workspace]
 members = [
     ".",
+    "apps/wa-desktop",
     "examples/voip-cli",
     "http_clients/ureq-client",
     "plugins/metrics",

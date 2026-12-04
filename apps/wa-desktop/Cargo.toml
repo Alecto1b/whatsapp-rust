@@ -1,0 +1,58 @@
+[package]
+name = "wa-desktop"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "RAM-efficient pure-Rust WhatsApp Web desktop client built on whatsapp-rust"
+
+[features]
+default = []
+gpu = ["iced/wgpu"]
+
+[dependencies]
+async-channel = { workspace = true }
+bytes = { workspace = true }
+clap = { workspace = true }
+diesel = { workspace = true }
+env_logger = { workspace = true }
+futures = { workspace = true, features = ["std"] }
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "wayland",
+    "x11",
+    "tokio",
+    "svg",
+    "image-without-codecs",
+    "qr_code",
+    "canvas",
+    "advanced",
+    "advanced-shaping",
+] }
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+] }
+log = { workspace = true }
+portable-atomic = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
+wacore = { workspace = true }
+wacore-binary = { workspace = true }
+waproto = { workspace = true }
+whatsapp-rust = { path = "../..", default-features = false, features = [
+    "sqlite-storage-bundled",
+    "tokio-transport",
+    "ureq-client",
+    "tokio-native",
+] }
+
+[lints]
+workspace = true

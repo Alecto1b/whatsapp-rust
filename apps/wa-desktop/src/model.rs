@@ -1,0 +1,651 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use thiserror::Error;
+
+pub const ACTIVE_MESSAGE_WINDOW_LIMIT: usize = 120;
+pub const CHAT_PAGE_SIZE: usize = 60;
+pub const MEDIA_LRU_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DemoMode {
+    #[default]
+    Live,
+    DemoChats,
+    DemoPairing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub demo_mode: DemoMode,
+    pub initial_theme: ThemeMode,
+    pub phone_pair: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum NavTab {
+    #[default]
+    Chats,
+    Status,
+    Channels,
+    Communities,
+    Archived,
+    Starred,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ChatFilter {
+    #[default]
+    All,
+    Unread,
+    Favorites,
+    Groups,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PairingTab {
+    #[default]
+    QrCode,
+    PhoneNumber,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightDrawerMode {
+    #[default]
+    Closed,
+    ChatInfo,
+    SearchInChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AuthState {
+    #[default]
+    Initializing,
+    NeedsPairing {
+        qr_code: Option<String>,
+        qr_expires_in_secs: Option<u64>,
+        qr_exhausted: bool,
+        pairing_code: Option<String>,
+        pairing_code_expires_in_secs: Option<u64>,
+        phone_error: Option<String>,
+        stay_logged_in: bool,
+    },
+    Connecting,
+    Syncing {
+        progress: u8,
+        label: String,
+    },
+    Connected {
+        self_jid: Arc<str>,
+        self_name: String,
+        self_about: String,
+    },
+    Disconnected {
+        reason: String,
+    },
+    LoggedOut {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChatId(pub Arc<str>);
+
+impl ChatId {
+    pub fn new(raw: impl Into<Arc<str>>) -> Self {
+        Self(raw.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.0.ends_with("@g.us")
+    }
+
+    pub fn is_newsletter(&self) -> bool {
+        self.0.ends_with("@newsletter")
+    }
+
+    pub fn avatar_color_index(&self) -> usize {
+        avatar_color_index_for(&self.0)
+    }
+}
+
+impl fmt::Display for ChatId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for ChatId {
+    fn from(value: &str) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl From<String> for ChatId {
+    fn from(value: String) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+pub fn avatar_color_index_for(key: &str) -> usize {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in key.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    (hash as usize) % 11
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PresenceState {
+    #[default]
+    Unknown,
+    Online,
+    LastSeen(i64),
+    Typing {
+        sender: Option<Arc<str>>,
+    },
+    RecordingAudio {
+        sender: Option<Arc<str>>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ReceiptStatus {
+    #[default]
+    Pending,
+    Sent,
+    Delivered,
+    Read,
+    Played,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    VoiceNote,
+    Document,
+    Sticker,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaBadge {
+    Image,
+    Video,
+    Audio,
+    VoiceNote,
+    Document,
+    Sticker,
+    Poll,
+    Location,
+    Contact,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MediaDownloadState {
+    #[default]
+    RemoteAvailable,
+    Downloading,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaAttachment {
+    pub kind: MediaKind,
+    pub mime_type: String,
+    pub file_name: Option<String>,
+    pub file_size_bytes: Option<u64>,
+    pub duration_secs: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub waveform: Vec<u8>,
+    pub local_path: Option<PathBuf>,
+    pub thumb_path: Option<PathBuf>,
+    pub download_state: MediaDownloadState,
+    pub direct_path: Option<String>,
+    pub media_key: Option<Vec<u8>>,
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_enc_sha256: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSummary {
+    pub id: ChatId,
+    pub title: Arc<str>,
+    pub is_group: bool,
+    pub is_archived: bool,
+    pub is_pinned: bool,
+    pub is_muted: bool,
+    pub mute_until_ts: Option<i64>,
+    pub is_favorite: bool,
+    pub is_locked: bool,
+    pub unread_count: u32,
+    pub last_message_preview: String,
+    pub last_message_ts: i64,
+    pub last_message_from_me: bool,
+    pub last_message_receipt: Option<ReceiptStatus>,
+    pub last_message_media_tag: Option<MediaBadge>,
+    pub presence: PresenceState,
+    pub avatar_path: Option<PathBuf>,
+    pub avatar_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotedMessage {
+    pub message_id: Arc<str>,
+    pub sender_name: Arc<str>,
+    pub sender_color_idx: usize,
+    pub preview: String,
+    pub media_badge: Option<MediaBadge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionSummary {
+    pub emoji: String,
+    pub count: u32,
+    pub from_me: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOptionView {
+    pub name: String,
+    pub votes: u32,
+    pub selected_by_me: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageContent {
+    Text(String),
+    Media {
+        attachment: Box<MediaAttachment>,
+        caption: Option<String>,
+    },
+    Poll {
+        question: String,
+        options: Vec<PollOptionView>,
+        total_votes: u32,
+    },
+    System(String),
+    Revoked,
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiMessage {
+    pub id: Arc<str>,
+    pub chat_id: ChatId,
+    pub sender_jid: Arc<str>,
+    pub sender_name: Arc<str>,
+    pub sender_color_idx: usize,
+    pub from_me: bool,
+    pub timestamp: i64,
+    pub content: MessageContent,
+    pub receipt: ReceiptStatus,
+    pub is_edited: bool,
+    pub is_starred: bool,
+    pub is_forwarded: bool,
+    pub quoted: Option<QuotedMessage>,
+    pub reactions: Vec<ReactionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ComposerMode {
+    #[default]
+    Normal,
+    ReplyingTo(QuotedMessage),
+    Editing {
+        message_id: Arc<str>,
+        original_text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupParticipantInfo {
+    pub jid: Arc<str>,
+    pub display_name: Arc<str>,
+    pub phone_display: Option<String>,
+    pub is_admin: bool,
+    pub is_super_admin: bool,
+    pub avatar_color_idx: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaThumbItem {
+    pub message_id: Arc<str>,
+    pub thumb_path: Option<PathBuf>,
+    pub kind: MediaKind,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatDetails {
+    pub chat_id: ChatId,
+    pub title: Arc<str>,
+    pub subtitle: String,
+    pub about_or_description: Option<String>,
+    pub is_group: bool,
+    pub is_blocked: bool,
+    pub is_muted: bool,
+    pub is_archived: bool,
+    pub is_pinned: bool,
+    pub ephemeral_secs: Option<u32>,
+    pub starred_count: u32,
+    pub participants: Vec<GroupParticipantInfo>,
+    pub shared_media_thumbs: Vec<MediaThumbItem>,
+    pub shared_media_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StarredMessageItem {
+    pub chat_id: ChatId,
+    pub chat_title: Arc<str>,
+    pub message: UiMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusItem {
+    pub id: Arc<str>,
+    pub author_jid: Arc<str>,
+    pub author_name: Arc<str>,
+    pub timestamp: i64,
+    pub text_preview: String,
+    pub bg_color_hex: u32,
+    pub seen: bool,
+    pub avatar_color_idx: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSummary {
+    pub id: ChatId,
+    pub name: Arc<str>,
+    pub description: String,
+    pub subscribers: u64,
+    pub verified: bool,
+    pub unread_count: u32,
+    pub last_post_preview: String,
+    pub last_post_ts: i64,
+    pub avatar_color_idx: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunitySummary {
+    pub id: ChatId,
+    pub name: Arc<str>,
+    pub description: String,
+    pub subgroup_count: u32,
+    pub subgroups: Vec<ChatSummary>,
+    pub avatar_color_idx: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MemoryStats {
+    pub vm_rss_kib: u64,
+    pub rss_anon_kib: u64,
+    pub rss_file_kib: u64,
+    pub sdk_estimated_bytes: u64,
+    pub ui_cached_messages: usize,
+    pub ui_cached_chats: usize,
+    pub media_lru_bytes: usize,
+    pub media_lru_budget_bytes: usize,
+    pub media_lru_entries: usize,
+    pub db_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+pub enum AppError {
+    #[error("backend error: {0}")]
+    Backend(String),
+    #[error("database error: {0}")]
+    Database(String),
+    #[error("media error: {0}")]
+    Media(String),
+    #[error("send failed: {0}")]
+    Send(String),
+    #[error("pairing failed: {0}")]
+    Pairing(String),
+    #[error("io error: {0}")]
+    Io(String),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum BackendCommand {
+    StartSession,
+    RequestPairCode {
+        phone_number: String,
+    },
+    CancelPairCode,
+    LoadChats {
+        filter: ChatFilter,
+        search: String,
+        include_archived: bool,
+        limit: usize,
+        offset: usize,
+    },
+    LoadMessages {
+        chat_id: ChatId,
+        before_ts: Option<i64>,
+        limit: usize,
+    },
+    FetchOlderHistory {
+        chat_id: ChatId,
+        oldest_msg_id: Arc<str>,
+        oldest_ts: i64,
+        count: u32,
+    },
+    SearchMessagesInChat {
+        chat_id: ChatId,
+        query: String,
+        limit: usize,
+    },
+    LoadChatDetails {
+        chat_id: ChatId,
+    },
+    LoadStarredMessages,
+    LoadChannels,
+    LoadCommunities,
+    SendText {
+        chat_id: ChatId,
+        text: String,
+        reply_to: Option<QuotedMessage>,
+        temp_id: Arc<str>,
+    },
+    EditMessage {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        new_text: String,
+    },
+    RevokeMessage {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        sender_jid: Arc<str>,
+        from_me: bool,
+    },
+    DeleteMessageForMe {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        from_me: bool,
+    },
+    SendReaction {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        sender_jid: Arc<str>,
+        from_me: bool,
+        emoji: String,
+    },
+    SendMediaFile {
+        chat_id: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    DownloadMedia {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    },
+    MarkChatRead {
+        chat_id: ChatId,
+        message_ids: Vec<Arc<str>>,
+    },
+    SendChatState {
+        chat_id: ChatId,
+        composing: bool,
+    },
+    SubscribePresence {
+        chat_id: ChatId,
+    },
+    TogglePin {
+        chat_id: ChatId,
+        pinned: bool,
+    },
+    ToggleMute {
+        chat_id: ChatId,
+        muted: bool,
+    },
+    ToggleArchive {
+        chat_id: ChatId,
+        archived: bool,
+    },
+    ToggleStar {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        sender_jid: Arc<str>,
+        from_me: bool,
+        starred: bool,
+    },
+    ToggleBlock {
+        chat_id: ChatId,
+        blocked: bool,
+    },
+    ClearChat {
+        chat_id: ChatId,
+    },
+    DeleteChat {
+        chat_id: ChatId,
+    },
+    LeaveGroup {
+        chat_id: ChatId,
+    },
+    UpdatePushName {
+        name: String,
+    },
+    UpdateAboutText {
+        text: String,
+    },
+    RequestMemoryStats,
+    Logout,
+    Shutdown,
+}
+
+#[derive(Debug, Clone)]
+pub enum BackendEvent {
+    AuthChanged(AuthState),
+    ChatsLoaded {
+        chats: Vec<ChatSummary>,
+        archived_count: u32,
+        total_unread: u32,
+    },
+    ChatUpserted(Box<ChatSummary>),
+    ChatRemoved(ChatId),
+    MessagesLoaded {
+        chat_id: ChatId,
+        messages: Vec<UiMessage>,
+        has_more_local: bool,
+        prepend: bool,
+    },
+    MessageUpserted(Box<UiMessage>),
+    MessageSentConfirmed {
+        chat_id: ChatId,
+        temp_id: Arc<str>,
+        server_id: Arc<str>,
+        receipt: ReceiptStatus,
+    },
+    MessageSendFailed {
+        chat_id: ChatId,
+        temp_id: Arc<str>,
+        error: String,
+    },
+    MessageReceiptUpdated {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        receipt: ReceiptStatus,
+    },
+    MessageReactionUpdated {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        reactions: Vec<ReactionSummary>,
+    },
+    MessageEdited {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        new_text: String,
+    },
+    MessageRevoked {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    },
+    MessageStarred {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        starred: bool,
+    },
+    SearchResults {
+        chat_id: ChatId,
+        query: String,
+        results: Vec<UiMessage>,
+    },
+    ChatDetailsLoaded(Box<ChatDetails>),
+    StarredMessagesLoaded(Vec<StarredMessageItem>),
+    ChannelsLoaded(Vec<ChannelSummary>),
+    CommunitiesLoaded(Vec<CommunitySummary>),
+    PresenceUpdated {
+        chat_id: ChatId,
+        presence: PresenceState,
+    },
+    MediaReady {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        local_path: PathBuf,
+        thumb_path: Option<PathBuf>,
+    },
+    MediaFailed {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        error: String,
+    },
+    AvatarReady {
+        chat_id: ChatId,
+        path: PathBuf,
+    },
+    MemoryStatsUpdated(MemoryStats),
+    ToastError(AppError),
+}
