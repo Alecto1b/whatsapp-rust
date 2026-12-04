@@ -1,5 +1,13 @@
+pub mod client_bridge;
+pub mod media_cache;
+pub mod store;
+
+use crate::backend::media_cache::MediaCache;
+use crate::backend::store::UiCacheStore;
 use crate::model::{AppConfig, AppError, BackendCommand, BackendEvent, MemoryStats};
 use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use whatsapp_rust::{AppStateDownloadConfig, CacheConfig, CacheEntryConfig};
 
@@ -20,17 +28,76 @@ pub fn bounded_cache_config() -> CacheConfig {
     cfg
 }
 
+struct RuntimeGuard {
+    cmd_tx: async_channel::Sender<BackendCommand>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for RuntimeGuard {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.try_send(BackendCommand::Shutdown);
+        self.cmd_tx.close();
+        if let Ok(mut guard) = self.worker.lock()
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct BackendHandle {
     cmd_tx: async_channel::Sender<BackendCommand>,
     evt_rx: async_channel::Receiver<BackendEvent>,
+    media_cache: MediaCache,
+    _guard: Arc<RuntimeGuard>,
 }
 
 impl BackendHandle {
-    pub fn spawn(_config: AppConfig) -> Result<Self, AppError> {
-        let (cmd_tx, _cmd_rx) = async_channel::bounded(256);
-        let (_evt_tx, evt_rx) = async_channel::bounded(512);
-        Ok(Self { cmd_tx, evt_rx })
+    pub fn spawn(config: AppConfig) -> Result<Self, AppError> {
+        std::fs::create_dir_all(&config.data_dir)
+            .map_err(|e| AppError::Io(format!("create data_dir: {e}")))?;
+
+        let ui_db_path = config.data_dir.join("ui_cache.db");
+        let store = UiCacheStore::open(&ui_db_path)?;
+        let media_cache = MediaCache::new(&config.data_dir)?;
+
+        let (cmd_tx, cmd_rx) = async_channel::bounded(256);
+        let (evt_tx, evt_rx) = async_channel::bounded(512);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("wa-backend")
+            .enable_all()
+            .build()
+            .map_err(|e| AppError::Backend(format!("build tokio runtime: {e}")))?;
+
+        let media_for_bridge = media_cache.clone();
+        let worker = std::thread::Builder::new()
+            .name("wa-backend-driver".to_string())
+            .spawn(move || {
+                rt.block_on(client_bridge::run_bridge(
+                    config,
+                    store,
+                    media_for_bridge,
+                    cmd_rx,
+                    evt_tx,
+                ));
+                rt.shutdown_timeout(Duration::from_secs(2));
+            })
+            .map_err(|e| AppError::Backend(format!("spawn backend driver thread: {e}")))?;
+
+        let guard = Arc::new(RuntimeGuard {
+            cmd_tx: cmd_tx.clone(),
+            worker: Mutex::new(Some(worker)),
+        });
+
+        Ok(Self {
+            cmd_tx,
+            evt_rx,
+            media_cache,
+            _guard: guard,
+        })
     }
 
     pub fn send(&self, cmd: BackendCommand) {
@@ -41,6 +108,15 @@ impl BackendHandle {
 
     pub fn event_receiver(&self) -> async_channel::Receiver<BackendEvent> {
         self.evt_rx.clone()
+    }
+
+    pub fn media_cache(&self) -> &MediaCache {
+        &self.media_cache
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.cmd_tx.try_send(BackendCommand::Shutdown);
+        self.cmd_tx.close();
     }
 }
 
@@ -82,5 +158,46 @@ pub fn baseline_memory_stats(ui_cached_messages: usize, ui_cached_chats: usize) 
         media_lru_budget_bytes: crate::model::MEDIA_LRU_BUDGET_BYTES,
         media_lru_entries: 0,
         db_size_bytes: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DemoMode, ThemeMode};
+
+    #[test]
+    fn backend_handle_spawns_samples_memory_and_shuts_down_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "wa_desktop_backend_test_{}_{}",
+            std::process::id(),
+            wacore::time::now_millis()
+        ));
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            cache_dir: dir.join("cache"),
+            demo_mode: DemoMode::Live,
+            initial_theme: ThemeMode::Dark,
+            phone_pair: None,
+        };
+        let handle = BackendHandle::spawn(cfg).unwrap();
+        handle.send(BackendCommand::RequestMemoryStats);
+
+        let evt = handle.event_receiver().recv_blocking().unwrap();
+        match evt {
+            BackendEvent::MemoryStatsUpdated(stats) => {
+                assert_eq!(
+                    stats.media_lru_budget_bytes,
+                    crate::model::MEDIA_LRU_BUDGET_BYTES
+                );
+                #[cfg(target_os = "linux")]
+                assert!(stats.vm_rss_kib > 0);
+            }
+            other => panic!("unexpected backend event: {other:?}"),
+        }
+
+        handle.shutdown();
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
