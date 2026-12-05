@@ -1366,7 +1366,39 @@ fn build_maya_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Vec<U
         media_badge: None,
     });
 
-    vec![
+    let earlier = [
+        (false, "Morning! Did the nightly build finish?"),
+        (true, "Yes, it went green a bit after midnight."),
+        (false, "Great. I will pull it and try the new sidebar."),
+        (
+            true,
+            "Tell me if the unread badge looks off on your screen.",
+        ),
+        (false, "It looks fine on both of my monitors."),
+        (true, "Perfect, then I will move on to the layout work."),
+    ];
+    let history = earlier
+        .into_iter()
+        .zip(0_i64..)
+        .map(|((from_me, body), index)| {
+            let (jid, name) = if from_me {
+                (DEMO_SELF_JID, DEMO_SELF_NAME)
+            } else {
+                (maya_jid, "Maya Lin")
+            };
+            text_msg(
+                chat_id,
+                &format!("my-early-{index}"),
+                jid,
+                name,
+                from_me,
+                yesterday_base + 2_700 + index * 60,
+                body,
+                ReceiptStatus::Read,
+            )
+        });
+
+    let recent = vec![
         text_msg(
             chat_id,
             "my-1",
@@ -1399,7 +1431,9 @@ fn build_maya_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Vec<U
             "Are we still testing the light theme contrast pass after standup?",
             ReceiptStatus::Delivered,
         ),
-    ]
+    ];
+
+    history.chain(recent).collect()
 }
 
 fn build_cycling_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Vec<UiMessage> {

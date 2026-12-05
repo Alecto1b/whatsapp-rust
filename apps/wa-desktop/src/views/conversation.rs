@@ -540,7 +540,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
     let scroll = scrollable(container(content).center_x(Length::Fill))
         .id(TIMELINE_ID)
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(Length::Shrink)
         .direction(styles::thin_scrollbar())
         .anchor_bottom()
         .on_scroll(|viewport| Message::TimelineScrolled(viewport.absolute_offset().y))
@@ -548,7 +548,10 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
     with_jump_button(
         mode,
-        scroll.into(),
+        container(scroll)
+            .width(Length::Fill)
+            .align_bottom(Length::Fill)
+            .into(),
         state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD,
     )
 }
@@ -1464,6 +1467,24 @@ mod tests {
         });
         state.active_chat_id = Some(chat_id);
         state
+    }
+
+    #[test]
+    fn a_short_chat_sits_just_above_the_composer() {
+        let mut state = crate::views::test_support::demo_state("short_chat_bottom");
+        let notice = "Maya turned off disappearing messages";
+        state.messages.truncate(1);
+        state.messages[0].content = MessageContent::System(notice.to_string());
+        let composer = iced::widget::Id::new(crate::state::COMPOSER_ID);
+
+        let mut gap = f32::MAX;
+        crate::views::test_support::interact(&mut state, view, |ui| {
+            let last = ui.find(notice).expect("last message").bounds();
+            let input = ui.find(composer).expect("composer").bounds();
+            gap = input.y - (last.y + last.height);
+        });
+
+        assert!((0.0..80.0).contains(&gap), "gap above composer was {gap}");
     }
 
     #[test]
