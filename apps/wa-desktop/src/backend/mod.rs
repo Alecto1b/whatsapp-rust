@@ -5,6 +5,7 @@ pub mod client_bridge;
 pub mod media_cache;
 pub mod media_prep;
 pub mod outbound;
+pub mod playback;
 pub mod store;
 
 #[cfg(test)]

@@ -1,12 +1,16 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
-use crate::model::{AuthState, NavTab, ThemeMode};
+use crate::model::{AuthState, ChatId, NavTab, ThemeMode};
+use crate::state::demo_seed::CHAT_RUST_CORE;
+use crate::state::playback::PlaybackState;
 use crate::state::{AppState, Message};
 use crate::theme::UI_FONT;
 use iced_test::Simulator;
 use image::imageops::{self, FilterType};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 enum ParityError {
@@ -88,7 +92,7 @@ fn render_parity_snapshots() {
         eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
         return;
     };
-    let dir = std::path::PathBuf::from(dir);
+    let dir = PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("create output dir");
     let size = (1440, 900);
     let cases = [
@@ -114,6 +118,26 @@ fn render_parity_snapshots() {
     let _ = status_state.update(Message::SelectNavTab(NavTab::Status));
     let path = dir.join(format!("status_{}x{}_dark.png", size.0, size.1));
     render_png(&status_state, size, &path).expect("render");
+
+    let mut voice_state = sized_demo_state("parity_voice", ThemeMode::Dark, false, size);
+    let _ = voice_state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+    if let Some(note) = voice_state
+        .messages
+        .iter_mut()
+        .find(|m| m.id.as_ref() == "rc-t-04")
+    {
+        note.from_me = true;
+    }
+    voice_state.playback = Some(PlaybackState {
+        message_id: Arc::from("rc-t-04"),
+        path: PathBuf::from("/tmp/wa-parity-voice.ogg"),
+        position_ms: 16_000,
+        duration_ms: 42_000,
+        speed: PlaybackSpeed::X1_5,
+        playing: true,
+    });
+    let path = dir.join(format!("voice_playing_{}x{}_dark.png", size.0, size.1));
+    render_png(&voice_state, size, &path).expect("render");
 
     let offline_cases = [
         (

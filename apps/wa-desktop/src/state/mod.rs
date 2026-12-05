@@ -7,6 +7,7 @@ mod demo_actions;
 pub mod demo_seed;
 pub mod edit_draft;
 mod feature_events;
+pub mod playback;
 pub mod preferences;
 mod preload;
 pub mod recording;
@@ -23,6 +24,7 @@ use crate::backend::api::{
 };
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
 use crate::backend::client_bridge::local_file_kind;
+use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
@@ -39,6 +41,7 @@ use crate::state::chats::{ChatsAction, LibraryDialog, MediaTab};
 use crate::state::compose::{ComposeAction, Drafts, ExpressionTab};
 use crate::state::demo_seed::{DemoStore, demo_pair_code_for_phone, demo_pairing_auth};
 use crate::state::edit_draft::{EditAction, EditDraft};
+use crate::state::playback::PlaybackState;
 use crate::state::preferences::Preferences;
 use crate::state::recording::{CameraState, CaptureAction, VoiceState};
 use crate::state::selection::{ForwardAction, ForwardDraft, Selection, SelectionAction};
@@ -177,6 +180,11 @@ pub enum Message {
     DeleteMessageForMe(Arc<str>),
     ToggleStarMessage(Arc<str>),
     DownloadMedia(Arc<str>),
+    TogglePlayback(Arc<str>),
+    CyclePlaybackSpeed,
+    PlaybackProgress { session: u64, position_ms: u64 },
+    PlaybackFinished { session: u64 },
+    PlaybackFailed { session: u64, error: PlaybackError },
     OpenLightbox(PathBuf),
     CloseLightbox,
     ToggleRightDrawer(RightDrawerMode),
@@ -282,6 +290,8 @@ pub struct AppState {
     pub library: Library,
     pub account: AccountState,
     pub calls: CallsModel,
+    pub playback: Option<PlaybackState>,
+    playback_engine: PlaybackEngine,
     launcher: Arc<dyn ProcessLauncher>,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
@@ -308,6 +318,33 @@ fn backend_event_stream(
     futures::stream::unfold(rx, |rx| async move {
         let event = rx.recv().await.ok()?;
         Some((Message::BackendEvent(Box::new(event)), rx))
+    })
+}
+
+struct PlaybackFeed(async_channel::Receiver<PlaybackEvent>);
+
+impl Hash for PlaybackFeed {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "playback".hash(state);
+    }
+}
+
+fn playback_event_stream(
+    feed: &PlaybackFeed,
+) -> impl futures::Stream<Item = Message> + Send + use<> {
+    futures::stream::unfold(feed.0.clone(), |rx| async move {
+        let message = match rx.recv().await.ok()? {
+            PlaybackEvent::Progress {
+                session,
+                position_ms,
+            } => Message::PlaybackProgress {
+                session,
+                position_ms,
+            },
+            PlaybackEvent::Finished { session } => Message::PlaybackFinished { session },
+            PlaybackEvent::Failed { session, error } => Message::PlaybackFailed { session, error },
+        };
+        Some((message, rx))
     })
 }
 
@@ -360,6 +397,8 @@ impl AppState {
                 DemoMode::Live => CallsMode::Live,
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
             }),
+            playback: None,
+            playback_engine: PlaybackEngine::system(),
             launcher: Arc::new(SystemLauncher),
             config,
             backend,
@@ -773,6 +812,16 @@ impl AppState {
             }
             Message::ToggleStarMessage(message_id) => self.handle_toggle_star_message(message_id),
             Message::DownloadMedia(message_id) => self.handle_download_media(message_id),
+            Message::TogglePlayback(message_id) => self.handle_toggle_playback(message_id),
+            Message::CyclePlaybackSpeed => self.handle_cycle_playback_speed(),
+            Message::PlaybackProgress {
+                session,
+                position_ms,
+            } => self.handle_playback_progress(session, position_ms),
+            Message::PlaybackFinished { session } => self.handle_playback_finished(session),
+            Message::PlaybackFailed { session, error } => {
+                self.handle_playback_failed(session, error);
+            }
             Message::OpenLightbox(path) => {
                 self.lightbox_image = Some(path);
             }
@@ -900,6 +949,12 @@ impl AppState {
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
                     .map(|_| Message::SpinnerTick),
             );
+        }
+        if self.playback.is_some() {
+            subs.push(Subscription::run_with(
+                PlaybackFeed(self.playback_engine.events()),
+                playback_event_stream,
+            ));
         }
         if let Some(backend) = &self.backend {
             let feed = BackendEventFeed {
@@ -2056,6 +2111,7 @@ impl AppState {
 
     fn handle_logout(&mut self) {
         self.handle_close_active_chat();
+        self.stop_playback();
         self.warm.clear();
         self.reset_calls();
         if let Some(store) = &mut self.demo_store {

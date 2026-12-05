@@ -89,6 +89,22 @@ pub mod layout {
     pub const BREAKPOINT_NARROW: f32 = 748.0;
     pub const BREAKPOINT_COMPACT: f32 = 900.0;
     pub const BREAKPOINT_WIDE: f32 = 1301.0;
+    pub const PTT_PADDING: f32 = 6.0;
+    pub const PTT_AVATAR: f32 = 55.0;
+    pub const PTT_AVATAR_GAP: f32 = 8.0;
+    pub const PTT_BADGE: f32 = 20.0;
+    pub const PTT_BADGE_ICON: f32 = 16.0;
+    pub const PTT_PLAY_BUTTON: f32 = 34.0;
+    pub const PTT_PLAY_MARGIN: f32 = 12.0;
+    pub const PTT_WAVEFORM_WIDTH: f32 = 181.0;
+    pub const PTT_WAVEFORM_HEIGHT: f32 = 24.0;
+    pub const PTT_WAVEFORM_MARGIN_START: f32 = 11.0;
+    pub const PTT_WAVEFORM_MARGIN_END: f32 = 19.0;
+    pub const PTT_BAR_WIDTH: f32 = 2.5;
+    pub const PTT_BAR_GAP: f32 = 1.8;
+    pub const PTT_THUMB: f32 = 12.0;
+    pub const PTT_SPEED_PILL_MIN_WIDTH: f32 = 48.0;
+    pub const PTT_SPEED_PILL_TEXT: f32 = 13.0;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -128,6 +144,8 @@ pub struct WaPalette {
     pub online_dot: Color,
     pub ptt_wave_played: Color,
     pub ptt_wave_unplayed: Color,
+    pub ptt_speed_pill_bg: Color,
+    pub ptt_speed_pill_text: Color,
     pub quote_bg_outgoing: Color,
     pub quote_bg_incoming: Color,
     pub card_inset_outgoing: Color,
@@ -198,6 +216,8 @@ pub const DARK_PALETTE: WaPalette = WaPalette {
     online_dot: rgb(0x25D366),
     ptt_wave_played: rgb(0x99BEB7),
     ptt_wave_unplayed: rgb(0x4D8D81),
+    ptt_speed_pill_bg: rgba(0x000000, 0.50),
+    ptt_speed_pill_text: rgb(0xFFFFFF),
     quote_bg_outgoing: rgba(0x000000, 0.22),
     quote_bg_incoming: rgba(0x000000, 0.25),
     card_inset_outgoing: rgba(0x000000, 0.20),
@@ -251,6 +271,8 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     online_dot: rgb(0x25D366),
     ptt_wave_played: rgb(0x728977),
     ptt_wave_unplayed: rgb(0xB0CEAE),
+    ptt_speed_pill_bg: rgba(0x000000, 0.50),
+    ptt_speed_pill_text: rgb(0xFFFFFF),
     quote_bg_outgoing: rgba(0x000000, 0.06),
     quote_bg_incoming: rgba(0x000000, 0.05),
     card_inset_outgoing: rgba(0x000000, 0.05),

@@ -1,0 +1,766 @@
+use crate::backend::calls::cpal_audio::output_stream;
+use cpal::StreamConfig;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use portable_atomic::{AtomicU64, Ordering};
+use ringbuf::traits::{Observer, Producer, Split};
+use ringbuf::{HeapProd, HeapRb};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+use wacore::time::Instant;
+
+const PUMP_INTERVAL: Duration = Duration::from_millis(10);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const DECODED_CHUNK_BYTES: usize = 8_192;
+const DECODED_CHUNK_QUEUE: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaybackSpeed {
+    #[default]
+    X1,
+    X1_5,
+    X2,
+}
+
+impl PlaybackSpeed {
+    pub fn next(self) -> Self {
+        match self {
+            Self::X1 => Self::X1_5,
+            Self::X1_5 => Self::X2,
+            Self::X2 => Self::X1,
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::X1 => 1.0,
+            Self::X1_5 => 1.5,
+            Self::X2 => 2.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::X1 => "1×",
+            Self::X1_5 => "1.5×",
+            Self::X2 => "2×",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaybackError {
+    #[error("Could not play the audio. Check that ffmpeg is installed")]
+    MissingFfmpeg,
+    #[error("Could not play the audio: {0}")]
+    Decode(String),
+    #[error("No audio output is available: {0}")]
+    Device(String),
+    #[error("Audio playback is unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaybackEvent {
+    Progress { session: u64, position_ms: u64 },
+    Finished { session: u64 },
+    Failed { session: u64, error: PlaybackError },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DecodeRequest<'a> {
+    pub path: &'a Path,
+    pub start_ms: u64,
+    pub speed: PlaybackSpeed,
+    pub sample_rate: u32,
+}
+
+pub enum Pull {
+    Samples(Vec<i16>),
+    Pending,
+    Finished,
+    Failed(PlaybackError),
+}
+
+/// Mono PCM produced by a decoder; dropping it must end the decoding.
+pub trait PcmStream {
+    fn pull(&mut self) -> Pull;
+}
+
+pub trait Decoder: Send {
+    fn open(&self, request: DecodeRequest<'_>) -> Result<Box<dyn PcmStream>, PlaybackError>;
+}
+
+pub trait AudioSink {
+    fn sample_rate(&self) -> u32;
+    /// Queues as many samples as fit and returns how many were taken.
+    fn write(&mut self, samples: &[i16]) -> usize;
+    /// Samples written but not yet played.
+    fn queued(&self) -> usize;
+}
+
+pub trait AudioOutput: Send {
+    fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError>;
+}
+
+pub fn position_ms(
+    start_ms: u64,
+    played_samples: u64,
+    sample_rate: u32,
+    speed: PlaybackSpeed,
+) -> u64 {
+    let played_ms =
+        played_samples as f64 * 1_000.0 * f64::from(speed.factor()) / f64::from(sample_rate.max(1));
+    start_ms.saturating_add(played_ms as u64)
+}
+
+enum EngineCommand {
+    Play {
+        session: u64,
+        path: PathBuf,
+        start_ms: u64,
+        speed: PlaybackSpeed,
+    },
+    Pause,
+    Stop,
+}
+
+/// One playback at a time, decoded and played on a dedicated thread.
+pub struct PlaybackEngine {
+    commands: mpsc::Sender<EngineCommand>,
+    events: async_channel::Receiver<PlaybackEvent>,
+    session: AtomicU64,
+}
+
+impl PlaybackEngine {
+    pub fn new(decoder: Box<dyn Decoder>, output: Box<dyn AudioOutput>) -> Self {
+        let (commands, command_rx) = mpsc::channel();
+        let (event_tx, events) = async_channel::unbounded();
+        let spawned = std::thread::Builder::new()
+            .name("wa-playback".to_string())
+            .spawn(move || run(command_rx, event_tx, decoder.as_ref(), output.as_ref()));
+        if let Err(err) = spawned {
+            log::error!("could not start the playback thread: {err}");
+        }
+        Self {
+            commands,
+            events,
+            session: AtomicU64::new(0),
+        }
+    }
+
+    pub fn system() -> Self {
+        Self::new(Box::new(FfmpegDecoder::default()), Box::new(CpalOutput))
+    }
+
+    pub fn play(
+        &self,
+        path: &Path,
+        start_ms: u64,
+        speed: PlaybackSpeed,
+    ) -> Result<(), PlaybackError> {
+        let session = self.session.fetch_add(1, Ordering::Relaxed) + 1;
+        self.commands
+            .send(EngineCommand::Play {
+                session,
+                path: path.to_path_buf(),
+                start_ms,
+                speed,
+            })
+            .map_err(|_| PlaybackError::Unavailable)
+    }
+
+    pub fn pause(&self) {
+        let _ = self.commands.send(EngineCommand::Pause);
+    }
+
+    pub fn stop(&self) {
+        let _ = self.commands.send(EngineCommand::Stop);
+    }
+
+    pub fn session(&self) -> u64 {
+        self.session.load(Ordering::Relaxed)
+    }
+
+    pub fn events(&self) -> async_channel::Receiver<PlaybackEvent> {
+        self.events.clone()
+    }
+}
+
+fn run(
+    commands: mpsc::Receiver<EngineCommand>,
+    events: async_channel::Sender<PlaybackEvent>,
+    decoder: &dyn Decoder,
+    output: &dyn AudioOutput,
+) {
+    let emit = |event: PlaybackEvent| {
+        let _ = events.try_send(event);
+    };
+    let mut current: Option<Active> = None;
+    loop {
+        let command = if current.is_some() {
+            match commands.recv_timeout(PUMP_INTERVAL) {
+                Ok(command) => Some(command),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match commands.recv() {
+                Ok(command) => Some(command),
+                Err(mpsc::RecvError) => return,
+            }
+        };
+        match command {
+            Some(EngineCommand::Play {
+                session,
+                path,
+                start_ms,
+                speed,
+            }) => {
+                drop(current.take());
+                match Active::start(decoder, output, session, &path, start_ms, speed) {
+                    Ok(active) => current = Some(active),
+                    Err(error) => emit(PlaybackEvent::Failed { session, error }),
+                }
+            }
+            Some(EngineCommand::Pause) => {
+                if let Some(active) = current.take() {
+                    emit(active.progress());
+                }
+            }
+            Some(EngineCommand::Stop) => current = None,
+            None => {}
+        }
+        let Some(active) = current.as_mut() else {
+            continue;
+        };
+        match active.pump() {
+            Ok(false) => {
+                if active.reported_at.elapsed() >= PROGRESS_INTERVAL {
+                    active.reported_at = Instant::now();
+                    emit(active.progress());
+                }
+            }
+            Ok(true) => {
+                let session = active.session;
+                current = None;
+                emit(PlaybackEvent::Finished { session });
+            }
+            Err(error) => {
+                let session = active.session;
+                current = None;
+                emit(PlaybackEvent::Failed { session, error });
+            }
+        }
+    }
+}
+
+/// Field order matters: the decoder is dropped, and its process killed, before the device closes.
+struct Active {
+    stream: Box<dyn PcmStream>,
+    sink: Box<dyn AudioSink>,
+    session: u64,
+    start_ms: u64,
+    speed: PlaybackSpeed,
+    pending: Vec<i16>,
+    offset: usize,
+    written: u64,
+    decoded: bool,
+    reported_at: Instant,
+}
+
+impl Active {
+    fn start(
+        decoder: &dyn Decoder,
+        output: &dyn AudioOutput,
+        session: u64,
+        path: &Path,
+        start_ms: u64,
+        speed: PlaybackSpeed,
+    ) -> Result<Self, PlaybackError> {
+        let sink = output.open()?;
+        let stream = decoder.open(DecodeRequest {
+            path,
+            start_ms,
+            speed,
+            sample_rate: sink.sample_rate(),
+        })?;
+        Ok(Self {
+            stream,
+            sink,
+            session,
+            start_ms,
+            speed,
+            pending: Vec::new(),
+            offset: 0,
+            written: 0,
+            decoded: false,
+            reported_at: Instant::now(),
+        })
+    }
+
+    fn progress(&self) -> PlaybackEvent {
+        let played = self.written.saturating_sub(self.sink.queued() as u64);
+        PlaybackEvent::Progress {
+            session: self.session,
+            position_ms: position_ms(self.start_ms, played, self.sink.sample_rate(), self.speed),
+        }
+    }
+
+    /// Moves decoded audio into the device; `Ok(true)` once everything has been played.
+    fn pump(&mut self) -> Result<bool, PlaybackError> {
+        loop {
+            if let Some(rest) = self.pending.get(self.offset..)
+                && !rest.is_empty()
+            {
+                let taken = self.sink.write(rest);
+                self.offset += taken;
+                self.written += taken as u64;
+                if taken == 0 {
+                    break;
+                }
+                continue;
+            }
+            if self.decoded {
+                break;
+            }
+            match self.stream.pull() {
+                Pull::Samples(samples) => {
+                    self.pending = samples;
+                    self.offset = 0;
+                }
+                Pull::Pending => break,
+                Pull::Finished => self.decoded = true,
+                Pull::Failed(error) => return Err(error),
+            }
+        }
+        Ok(self.decoded && self.offset >= self.pending.len() && self.sink.queued() == 0)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FfmpegDecoder {
+    program: &'static str,
+}
+
+impl Default for FfmpegDecoder {
+    fn default() -> Self {
+        Self { program: "ffmpeg" }
+    }
+}
+
+impl FfmpegDecoder {
+    fn spawn(&self, request: DecodeRequest<'_>) -> Result<FfmpegStream, PlaybackError> {
+        let seconds = format!("{:.3}", request.start_ms as f64 / 1_000.0);
+        let tempo = format!("atempo={}", request.speed.factor());
+        let rate = request.sample_rate.to_string();
+        let mut child = Command::new(self.program)
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                &seconds,
+                "-i",
+            ])
+            .arg(request.path)
+            .args([
+                "-filter:a",
+                &tempo,
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "-ar",
+                &rate,
+                "-",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => PlaybackError::MissingFfmpeg,
+                _ => PlaybackError::Decode(err.to_string()),
+            })?;
+        let stdout = child.stdout.take();
+        let (sender, chunks) = mpsc::sync_channel(DECODED_CHUNK_QUEUE);
+        let stream = FfmpegStream { child, chunks };
+        let stdout =
+            stdout.ok_or_else(|| PlaybackError::Decode("ffmpeg has no output".to_string()))?;
+        std::thread::Builder::new()
+            .name("wa-playback-decode".to_string())
+            .spawn(move || read_pcm(stdout, &sender))
+            .map_err(|err| PlaybackError::Decode(err.to_string()))?;
+        Ok(stream)
+    }
+}
+
+impl Decoder for FfmpegDecoder {
+    fn open(&self, request: DecodeRequest<'_>) -> Result<Box<dyn PcmStream>, PlaybackError> {
+        Ok(Box::new(self.spawn(request)?))
+    }
+}
+
+struct FfmpegStream {
+    child: Child,
+    chunks: mpsc::Receiver<Vec<i16>>,
+}
+
+impl FfmpegStream {
+    #[cfg(test)]
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl PcmStream for FfmpegStream {
+    fn pull(&mut self) -> Pull {
+        match self.chunks.try_recv() {
+            Ok(samples) => Pull::Samples(samples),
+            Err(mpsc::TryRecvError::Empty) => Pull::Pending,
+            Err(mpsc::TryRecvError::Disconnected) => match self.child.wait() {
+                Ok(status) if status.success() => Pull::Finished,
+                Ok(status) => Pull::Failed(PlaybackError::Decode(format!("ffmpeg {status}"))),
+                Err(err) => Pull::Failed(PlaybackError::Decode(err.to_string())),
+            },
+        }
+    }
+}
+
+impl Drop for FfmpegStream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_pcm(mut stdout: ChildStdout, chunks: &mpsc::SyncSender<Vec<i16>>) {
+    let mut buf = vec![0u8; DECODED_CHUNK_BYTES];
+    let mut filled = 0;
+    loop {
+        let read = match stdout.read(&mut buf[filled..]) {
+            Ok(0) => return,
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        let total = filled + read;
+        let (pairs, rest) = buf[..total].as_chunks::<2>();
+        let samples: Vec<i16> = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+        filled = rest.len();
+        buf.copy_within(total - filled..total, 0);
+        if !samples.is_empty() && chunks.send(samples).is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CpalOutput;
+
+impl AudioOutput for CpalOutput {
+    fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError> {
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or_else(|| PlaybackError::Device("no speaker was found".to_string()))?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| PlaybackError::Device(e.to_string()))?;
+        let format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let sample_rate = config.sample_rate;
+        let (producer, consumer) = HeapRb::<i16>::new((sample_rate as usize / 2).max(1)).split();
+        let stream = output_stream(&device, config, format, consumer)
+            .map_err(|e| PlaybackError::Device(e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| PlaybackError::Device(e.to_string()))?;
+        Ok(Box::new(CpalSink {
+            producer,
+            sample_rate,
+            _stream: stream,
+        }))
+    }
+}
+
+struct CpalSink {
+    producer: HeapProd<i16>,
+    sample_rate: u32,
+    _stream: cpal::Stream,
+}
+
+impl AudioSink for CpalSink {
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn write(&mut self, samples: &[i16]) -> usize {
+        self.producer.push_slice(samples)
+    }
+
+    fn queued(&self) -> usize {
+        self.producer.occupied_len()
+    }
+}
+
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    pub const FAKE_RATE: u32 = 48_000;
+
+    /// Endless streams stay open until dropped, finite ones end after `samples`.
+    #[derive(Debug, Clone, Default)]
+    pub struct FakeDecoder {
+        pub samples: Option<usize>,
+        pub opened: Arc<Mutex<Vec<(PathBuf, u64, PlaybackSpeed)>>>,
+        pub live: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl FakeDecoder {
+        pub fn live_paths(&self) -> Vec<PathBuf> {
+            self.live
+                .lock()
+                .map(|live| live.clone())
+                .unwrap_or_default()
+        }
+
+        pub fn opened(&self) -> Vec<(PathBuf, u64, PlaybackSpeed)> {
+            self.opened.lock().map(|o| o.clone()).unwrap_or_default()
+        }
+    }
+
+    struct FakeStream {
+        path: PathBuf,
+        remaining: Option<usize>,
+        live: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl PcmStream for FakeStream {
+        fn pull(&mut self) -> Pull {
+            match self.remaining {
+                None => Pull::Pending,
+                Some(0) => Pull::Finished,
+                Some(left) => {
+                    let take = left.min(4_800);
+                    self.remaining = Some(left - take);
+                    Pull::Samples(vec![0; take])
+                }
+            }
+        }
+    }
+
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            if let Ok(mut live) = self.live.lock()
+                && let Some(index) = live.iter().position(|p| *p == self.path)
+            {
+                live.remove(index);
+            }
+        }
+    }
+
+    impl Decoder for FakeDecoder {
+        fn open(&self, request: DecodeRequest<'_>) -> Result<Box<dyn PcmStream>, PlaybackError> {
+            let path = request.path.to_path_buf();
+            if let Ok(mut opened) = self.opened.lock() {
+                opened.push((path.clone(), request.start_ms, request.speed));
+            }
+            if let Ok(mut live) = self.live.lock() {
+                live.push(path.clone());
+            }
+            Ok(Box::new(FakeStream {
+                path,
+                remaining: self.samples,
+                live: Arc::clone(&self.live),
+            }))
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct FakeOutput;
+
+    struct FakeSink;
+
+    impl AudioSink for FakeSink {
+        fn sample_rate(&self) -> u32 {
+            FAKE_RATE
+        }
+
+        fn write(&mut self, samples: &[i16]) -> usize {
+            samples.len()
+        }
+
+        fn queued(&self) -> usize {
+            0
+        }
+    }
+
+    impl AudioOutput for FakeOutput {
+        fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError> {
+            Ok(Box::new(FakeSink))
+        }
+    }
+
+    pub fn engine(decoder: &FakeDecoder) -> PlaybackEngine {
+        PlaybackEngine::new(Box::new(decoder.clone()), Box::new(FakeOutput))
+    }
+
+    pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if condition() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        condition()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::{FAKE_RATE, FakeDecoder, FakeOutput, engine, wait_until};
+    use super::*;
+
+    fn next_event(engine: &PlaybackEngine) -> Option<PlaybackEvent> {
+        let events = engine.events();
+        let mut found = None;
+        wait_until(|| {
+            found = events.try_recv().ok();
+            found.is_some()
+        });
+        found
+    }
+
+    fn events_until_end(engine: &PlaybackEngine) -> Vec<PlaybackEvent> {
+        std::iter::from_fn(|| next_event(engine))
+            .scan(false, |done, event| {
+                if *done {
+                    return None;
+                }
+                *done = !matches!(event, PlaybackEvent::Progress { .. });
+                Some(event)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn speed_cycles_one_one_and_a_half_two_and_back() {
+        assert_eq!(PlaybackSpeed::X1.next(), PlaybackSpeed::X1_5);
+        assert_eq!(PlaybackSpeed::X1_5.next(), PlaybackSpeed::X2);
+        assert_eq!(PlaybackSpeed::X2.next(), PlaybackSpeed::X1);
+        assert_eq!(
+            [PlaybackSpeed::X1, PlaybackSpeed::X1_5, PlaybackSpeed::X2].map(PlaybackSpeed::factor),
+            [1.0, 1.5, 2.0]
+        );
+    }
+
+    #[test]
+    fn position_counts_played_samples_at_the_playback_speed_from_the_start_offset() {
+        assert_eq!(position_ms(0, 48_000, 48_000, PlaybackSpeed::X1), 1_000);
+        assert_eq!(position_ms(2_000, 24_000, 48_000, PlaybackSpeed::X2), 3_000);
+        assert_eq!(position_ms(500, 44_100, 44_100, PlaybackSpeed::X1_5), 2_000);
+    }
+
+    #[test]
+    fn playing_a_second_file_ends_the_first_decoder() {
+        let decoder = FakeDecoder::default();
+        let engine = engine(&decoder);
+        let first = PathBuf::from("/tmp/first.ogg");
+        let second = PathBuf::from("/tmp/second.ogg");
+
+        engine.play(&first, 0, PlaybackSpeed::X1).expect("play");
+        assert!(wait_until(|| decoder.live_paths() == [first.clone()]));
+        engine.play(&second, 0, PlaybackSpeed::X1).expect("play");
+        assert!(wait_until(|| decoder.live_paths() == [second.clone()]));
+
+        engine.stop();
+        assert!(wait_until(|| decoder.live_paths().is_empty()));
+    }
+
+    #[test]
+    fn a_finished_file_reports_progress_then_finished_for_its_session() {
+        let decoder = FakeDecoder {
+            samples: Some(FAKE_RATE as usize * 2),
+            ..FakeDecoder::default()
+        };
+        let engine = engine(&decoder);
+        engine
+            .play(Path::new("/tmp/clip.ogg"), 1_000, PlaybackSpeed::X2)
+            .expect("play");
+        let session = engine.session();
+
+        let events = events_until_end(&engine);
+
+        assert_eq!(events.last(), Some(&PlaybackEvent::Finished { session }));
+        assert!(decoder.live_paths().is_empty());
+    }
+
+    #[test]
+    fn pausing_reports_the_reached_position_and_ends_the_decoder() {
+        let decoder = FakeDecoder::default();
+        let engine = engine(&decoder);
+        let path = PathBuf::from("/tmp/paused.ogg");
+        engine
+            .play(&path, 4_000, PlaybackSpeed::X1_5)
+            .expect("play");
+        assert!(wait_until(|| !decoder.live_paths().is_empty()));
+
+        engine.pause();
+
+        assert_eq!(
+            next_event(&engine),
+            Some(PlaybackEvent::Progress {
+                session: engine.session(),
+                position_ms: 4_000
+            })
+        );
+        assert!(wait_until(|| decoder.live_paths().is_empty()));
+        assert_eq!(decoder.opened(), [(path, 4_000, PlaybackSpeed::X1_5)]);
+    }
+
+    #[test]
+    fn a_missing_ffmpeg_is_reported_as_an_error_event() {
+        let engine = PlaybackEngine::new(
+            Box::new(FfmpegDecoder {
+                program: "wa-desktop-missing-ffmpeg",
+            }),
+            Box::new(FakeOutput),
+        );
+        engine
+            .play(Path::new("/tmp/clip.ogg"), 0, PlaybackSpeed::X1)
+            .expect("play");
+
+        assert_eq!(
+            next_event(&engine),
+            Some(PlaybackEvent::Failed {
+                session: engine.session(),
+                error: PlaybackError::MissingFfmpeg
+            })
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_a_decoder_stream_kills_and_reaps_the_process() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let (_sender, chunks) = mpsc::sync_channel(1);
+        let stream = FfmpegStream { child, chunks };
+        let proc_dir = PathBuf::from(format!("/proc/{}", stream.pid()));
+        assert!(proc_dir.exists());
+
+        drop(stream);
+
+        assert!(!proc_dir.exists());
+    }
+}

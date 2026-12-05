@@ -764,6 +764,26 @@ pub fn icon_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button
     }
 }
 
+pub fn ptt_speed_pill(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, _status| {
+        let p = palette(mode);
+        button::Style {
+            background: Some(Background::Color(p.ptt_speed_pill_bg)),
+            text_color: p.ptt_speed_pill_text,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn ptt_dot(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: border::rounded(radius::PILL),
+        ..Default::default()
+    }
+}
+
 pub fn send_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let p = palette(mode);

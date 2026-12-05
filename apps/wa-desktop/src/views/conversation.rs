@@ -3,6 +3,9 @@ mod poll;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
+mod voice;
+#[cfg(test)]
+mod voice_tests;
 
 use super::avatar::{AvatarSubject, avatar};
 use super::composer;
@@ -17,6 +20,7 @@ use crate::model::{
     ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
+use crate::state::playback::PlaybackState;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -27,11 +31,9 @@ use iced::widget::{
     tooltip,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Pixels};
-use std::path::Path;
 
 const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
-const WAVEFORM_BAR_COUNT: usize = 26;
 const GROUP_AVATAR_SIZE: f32 = 28.0;
 const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
 const JUMP_BUTTON_SIZE: f32 = 44.0;
@@ -497,6 +499,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             is_first_in_group,
             max_bubble_width,
             menu,
+            state.playback_of(&msg.id),
         );
         let row_widget = match &state.selection {
             Some(selection) => selectable::selectable(
@@ -623,8 +626,16 @@ fn message_row<'a>(
     is_first_in_group: bool,
     max_bubble_width: f32,
     menu: Option<bool>,
+    playback: Option<&'a PlaybackState>,
 ) -> Element<'a, Message> {
-    let bubble = message_bubble(mode, is_group, msg, is_first_in_group, max_bubble_width);
+    let bubble = message_bubble(
+        mode,
+        is_group,
+        msg,
+        is_first_in_group,
+        max_bubble_width,
+        playback,
+    );
     let bubble = match menu {
         Some(open) if !matches!(msg.content, MessageContent::Revoked) => {
             message_menu::with_message_menu(mode, msg, bubble, open)
@@ -698,6 +709,7 @@ fn message_bubble<'a>(
     msg: &'a UiMessage,
     is_first_in_group: bool,
     max_bubble_width: f32,
+    playback: Option<&'a PlaybackState>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let mut body = column![].spacing(spacing::XS);
@@ -732,15 +744,18 @@ fn message_bubble<'a>(
 
     if matches!(msg.content, MessageContent::Text(_)) {
         body = body.push(
-            row![message_content_view(mode, msg), metadata_row(mode, msg)]
-                .spacing(spacing::MD)
-                .align_y(Alignment::End)
-                .wrap()
-                .vertical_spacing(spacing::XXS)
-                .align_x(Alignment::End),
+            row![
+                message_content_view(mode, msg, playback),
+                metadata_row(mode, msg)
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::End)
+            .wrap()
+            .vertical_spacing(spacing::XXS)
+            .align_x(Alignment::End),
         );
     } else {
-        body = body.push(message_content_view(mode, msg));
+        body = body.push(message_content_view(mode, msg, playback));
         body = body.push(
             container(metadata_row(mode, msg))
                 .width(Length::Fill)
@@ -852,14 +867,18 @@ fn quoted_reply_box<'a>(
         .into()
 }
 
-fn message_content_view<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Message> {
+fn message_content_view<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    playback: Option<&'a PlaybackState>,
+) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
         MessageContent::Text(body) => formatted_text(mode, body),
         MessageContent::Media {
             attachment,
             caption,
-        } => media_content_view(mode, msg, attachment, caption.as_deref()),
+        } => media_content_view(mode, msg, attachment, caption.as_deref(), playback),
         MessageContent::Poll { .. } => poll::view(mode, msg).unwrap_or_else(|| space().into()),
         MessageContent::Revoked => row![
             icon(Icon::Block, 14.0, p.text_muted),
@@ -917,12 +936,15 @@ fn media_content_view<'a>(
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
+    playback: Option<&'a PlaybackState>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let card: Element<'a, Message> = match attachment.kind {
         MediaKind::Image | MediaKind::Sticker => image_media_card(mode, msg, attachment),
         MediaKind::Video => video_media_card(mode, msg, attachment),
-        MediaKind::VoiceNote | MediaKind::Audio => voice_audio_card(mode, msg, attachment),
+        MediaKind::VoiceNote | MediaKind::Audio => {
+            voice::voice_audio_card(mode, msg, attachment, playback)
+        }
         MediaKind::Document => document_media_card(mode, msg, attachment),
     };
 
@@ -1112,86 +1134,6 @@ fn video_media_card<'a>(
         .padding(spacing::MD)
         .style(styles::media_card(mode, msg.from_me))
         .into()
-}
-
-fn voice_audio_card<'a>(
-    mode: ThemeMode,
-    msg: &'a UiMessage,
-    attachment: &'a MediaAttachment,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-    let is_voice = attachment.kind == MediaKind::VoiceNote;
-    let is_ready = matches!(attachment.download_state, MediaDownloadState::Ready)
-        || attachment.local_path.as_deref().is_some_and(Path::is_file);
-    let action_icon = if is_ready { Icon::Play } else { Icon::Download };
-
-    let play_btn = button(
-        container(icon(
-            action_icon,
-            16.0,
-            if msg.from_me {
-                p.text_primary
-            } else {
-                p.accent
-            },
-        ))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(34.0))
-    .height(Length::Fixed(34.0))
-    .padding(0)
-    .style(styles::icon_button(mode))
-    .on_press(Message::DownloadMedia(msg.id.clone()));
-
-    let samples = waveform_samples(&attachment.waveform, msg.id.as_ref());
-    let mut wave_row = row![].spacing(2.5).align_y(Alignment::Center);
-    for (idx, level) in samples.into_iter().enumerate() {
-        let bar_height = 4.0 + (f32::from(level) / 100.0) * 18.0;
-        let bar_color = if idx < WAVEFORM_BAR_COUNT / 3 {
-            p.ptt_wave_played
-        } else {
-            p.ptt_wave_unplayed
-        };
-        wave_row = wave_row.push(
-            container(
-                space()
-                    .width(Length::Fixed(2.5))
-                    .height(Length::Fixed(bar_height)),
-            )
-            .width(Length::Fixed(2.5))
-            .height(Length::Fixed(bar_height))
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(bar_color)),
-                border: border::rounded(radius::PILL),
-                ..Default::default()
-            }),
-        );
-    }
-
-    let duration_label = format_duration(attachment.duration_secs.unwrap_or(0));
-    let kind_icon = if is_voice { Icon::Mic } else { Icon::Audio };
-
-    let meta_col = column![
-        text(duration_label)
-            .size(typography::BUBBLE_TIME)
-            .color(p.text_secondary),
-        icon(kind_icon, 13.0, p.accent),
-    ]
-    .spacing(2.0)
-    .align_x(Alignment::End);
-
-    container(
-        row![play_btn, wave_row, space().width(Length::Fill), meta_col]
-            .spacing(spacing::SM)
-            .align_y(Alignment::Center),
-    )
-    .width(Length::Fixed(268.0))
-    .padding(Padding::from([8.0, 10.0]))
-    .style(styles::voice_note_card(mode, msg.from_me))
-    .into()
 }
 
 fn document_media_card<'a>(
@@ -1390,31 +1332,6 @@ const fn media_badge_icon(badge: MediaBadge) -> Icon {
         MediaBadge::Deleted => Icon::Block,
         MediaBadge::Passcode => Icon::Key,
     }
-}
-
-fn waveform_samples(raw: &[u8], seed_key: &str) -> Vec<u8> {
-    if !raw.is_empty() {
-        return (0..WAVEFORM_BAR_COUNT)
-            .map(|i| {
-                let idx = (i * raw.len()) / WAVEFORM_BAR_COUNT;
-                raw[idx].min(100)
-            })
-            .collect();
-    }
-
-    let mut hash: u32 = 2_166_136_261;
-    for byte in seed_key.as_bytes() {
-        hash ^= u32::from(*byte);
-        hash = hash.wrapping_mul(16_777_619);
-    }
-
-    (0..WAVEFORM_BAR_COUNT)
-        .map(|i| {
-            let mixed = hash.wrapping_add((i as u32).wrapping_mul(265_443_576));
-            let val = ((mixed ^ (mixed >> 13)) % 82) as u8;
-            16 + val
-        })
-        .collect()
 }
 
 fn document_extension(file_name: &str, mime_type: &str) -> String {

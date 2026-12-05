@@ -217,7 +217,7 @@ where
     }
 }
 
-fn output_stream<C>(
+pub(crate) fn output_stream<C>(
     device: &cpal::Device,
     config: StreamConfig,
     format: SampleFormat,

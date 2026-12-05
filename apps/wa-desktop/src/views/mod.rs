@@ -28,7 +28,7 @@ pub mod settings;
 mod spinner;
 mod status_compose;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
