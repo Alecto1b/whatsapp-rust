@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 const GENERIC_BODY: &str = "New message";
+const LOCKED_TITLE: &str = "WhatsApp";
 const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +32,10 @@ pub fn notification_for(
     prefs: NotificationPrefs,
     view: FocusContext,
 ) -> Option<NotificationRequest> {
-    if msg.from_me || matches!(msg.content, MessageContent::System(_)) {
+    if msg.from_me
+        || matches!(msg.content, MessageContent::System(_))
+        || chat.id.as_str().ends_with("@newsletter")
+    {
         return None;
     }
     if is_muted(chat, wacore::time::now_secs()) {
@@ -49,19 +53,24 @@ pub fn notification_for(
         return None;
     }
 
-    let text = if prefs.show_previews {
-        summarize_message_content(&msg.content).0
+    let (title, body) = if chat.is_locked {
+        (LOCKED_TITLE.to_string(), GENERIC_BODY.to_string())
     } else {
-        GENERIC_BODY.to_string()
-    };
-    let body = if chat.is_group {
-        format!("{}: {text}", msg.sender_name)
-    } else {
-        text
+        let text = if prefs.show_previews {
+            summarize_message_content(&msg.content).0
+        } else {
+            GENERIC_BODY.to_string()
+        };
+        let body = if chat.is_group {
+            format!("{}: {text}", msg.sender_name)
+        } else {
+            text
+        };
+        (chat.title.to_string(), body)
     };
     Some(NotificationRequest {
         chat_id: chat.id.clone(),
-        title: chat.title.to_string(),
+        title,
         body,
         play_sound: prefs.sounds,
     })
@@ -97,7 +106,7 @@ impl super::AppState {
         }
     }
 
-    pub(super) fn notify_incoming(&self, msg: &UiMessage) {
+    pub(super) fn notify_incoming(&mut self, msg: &UiMessage) {
         let Some(chat) = self.chats.iter().find(|c| c.id == msg.chat_id) else {
             return;
         };
@@ -106,12 +115,23 @@ impl super::AppState {
             active_chat: self.active_chat_id.clone(),
         };
         if let Some(request) = notification_for(msg, chat, self.account.notifications, view) {
+            self.alerted_chats.insert(chat.id.clone(), chat.clone());
             self.notifier.show(request);
         }
     }
 
     pub(super) fn handle_notification_click(&mut self, chat_id: ChatId) -> Task<super::Message> {
+        if self.chats.iter().all(|c| c.id != chat_id)
+            && let Some(chat) = self.alerted_chats.get(&chat_id)
+        {
+            self.chats.push(chat.clone());
+            super::sort_chats(&mut self.chats);
+        }
+        let tab = self.nav_tab;
         self.handle_select_chat(chat_id);
+        if self.nav_tab != tab {
+            self.request_live_chats();
+        }
         Task::batch([
             iced::widget::operation::focus(super::COMPOSER_ID),
             iced::window::latest().and_then(iced::window::gain_focus),
@@ -120,6 +140,7 @@ impl super::AppState {
 }
 
 /// Mute end times arrive in seconds from history sync and in milliseconds from app-state sync.
+/// A negative value means the chat is muted with no end.
 fn is_muted(chat: &ChatSummary, now_secs: i64) -> bool {
     chat.is_muted
         && chat.mute_until_ts.is_none_or(|until| {
@@ -128,7 +149,7 @@ fn is_muted(chat: &ChatSummary, now_secs: i64) -> bool {
             } else {
                 until
             };
-            until_secs > now_secs
+            until < 0 || until_secs > now_secs
         })
 }
 
@@ -341,6 +362,33 @@ mod tests {
     }
 
     #[test]
+    fn an_always_muted_chat_from_history_sync_stays_silent() {
+        let mut chat = chat(CHAT_MAYA, false);
+        chat.is_muted = true;
+        chat.mute_until_ts = Some(-1);
+
+        assert_eq!(decide(&chat, &incoming(&chat, "hi")), None);
+    }
+
+    #[test]
+    fn a_locked_chat_notifies_without_naming_the_chat_or_quoting_it() {
+        let mut chat = chat(CHAT_RUST_CORE, true);
+        chat.is_locked = true;
+
+        let request = decide(&chat, &incoming(&chat, "the secret")).expect("notification");
+
+        assert_eq!(request.title, "WhatsApp");
+        assert_eq!(request.body, "New message");
+    }
+
+    #[test]
+    fn channel_posts_never_notify() {
+        let chat = chat("120363000000000009@newsletter", false);
+
+        assert_eq!(decide(&chat, &incoming(&chat, "daily digest")), None);
+    }
+
+    #[test]
     fn system_notices_never_notify() {
         let chat = chat(CHAT_RUST_CORE, true);
         let mut msg = incoming(&chat, "");
@@ -469,6 +517,46 @@ mod tests {
         let _ = state.update(Message::WindowFocusChanged(true));
 
         assert_eq!(notifier.closed(), vec![ChatId::from(CHAT_MAYA)]);
+    }
+
+    fn list_without(state: &mut AppState, hidden: &str) {
+        let chats = state
+            .chats
+            .iter()
+            .filter(|c| c.id.as_str() != hidden)
+            .cloned()
+            .collect();
+        receive(
+            state,
+            BackendEvent::ChatsLoaded {
+                chats,
+                archived_count: 0,
+                total_unread: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn clicking_a_notification_shows_a_chat_the_current_list_filtered_out() {
+        let (mut state, _notifier) = watched_state("notify_click_filtered");
+        let event = live_message(&state, CHAT_OWEN, "ping");
+        receive(&mut state, event);
+        list_without(&mut state, CHAT_OWEN);
+
+        let _ = state.update(Message::NotificationClicked(ChatId::from(CHAT_OWEN)));
+
+        let shown = state.active_chat().map(|c| c.id.clone());
+        assert_eq!(shown, Some(ChatId::from(CHAT_OWEN)));
+    }
+
+    #[test]
+    fn the_open_chat_stays_on_screen_when_the_list_is_filtered_without_it() {
+        let (mut state, _notifier) = watched_state("open_chat_filtered");
+
+        list_without(&mut state, CHAT_MAYA);
+
+        let shown = state.active_chat().map(|c| c.id.clone());
+        assert_eq!(shown, Some(ChatId::from(CHAT_MAYA)));
     }
 
     #[test]

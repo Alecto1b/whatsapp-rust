@@ -58,7 +58,7 @@ use crate::theme;
 use crate::timefmt;
 use iced::widget::text_editor;
 use iced::{Subscription, Task, Theme};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -309,6 +309,7 @@ pub struct AppState {
     launcher: Arc<dyn ProcessLauncher>,
     notifier: Arc<dyn Notifier>,
     window_focused: bool,
+    alerted_chats: HashMap<ChatId, ChatSummary>,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
     backend_session_id: u64,
@@ -444,6 +445,7 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => Arc::new(NoopNotifier),
             },
             window_focused: true,
+            alerted_chats: HashMap::new(),
             config,
             backend,
             theme_mode,
@@ -2290,6 +2292,11 @@ impl AppState {
                 archived_count,
                 total_unread,
             } => {
+                let open_chat = self
+                    .active_chat()
+                    .filter(|open| chats.iter().all(|c| c.id != open.id))
+                    .cloned();
+                chats.extend(open_chat);
                 sort_chats(&mut chats);
                 self.chats = chats;
                 self.archived_count = archived_count;
