@@ -21,6 +21,7 @@ use crate::model::{
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::playback::NotePlayback;
+use crate::state::video::VideoAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -1079,6 +1080,7 @@ fn video_media_card<'a>(
         ..Default::default()
     });
 
+    let open = Message::Video(VideoAction::Open(msg.id.clone()));
     if let Some(path) = thumb_path {
         let thumb = image(image::Handle::from_path(path))
             .width(Length::Fixed(280.0))
@@ -1102,7 +1104,7 @@ fn video_media_card<'a>(
         return button(stack![thumb, overlay, badge_layer])
             .padding(0)
             .style(styles::menu_item_button(mode))
-            .on_press(Message::DownloadMedia(msg.id.clone()))
+            .on_press(open)
             .into();
     }
 
@@ -1126,13 +1128,17 @@ fn video_media_card<'a>(
     .spacing(spacing::SM)
     .align_x(Alignment::Center);
 
-    container(content)
+    let card = container(content)
         .width(Length::Fixed(268.0))
         .height(Length::Fixed(158.0))
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .padding(spacing::MD)
-        .style(styles::media_card(mode, msg.from_me))
+        .style(styles::media_card(mode, msg.from_me));
+    button(card)
+        .padding(0)
+        .style(styles::menu_item_button(mode))
+        .on_press(open)
         .into()
 }
 
@@ -1372,7 +1378,7 @@ fn truncate_preview(input: &str, max_chars: usize) -> String {
     }
 }
 
-fn format_duration(total_secs: u32) -> String {
+pub(super) fn format_duration(total_secs: u32) -> String {
     if total_secs >= 3600 {
         format!(
             "{}:{:02}:{:02}",

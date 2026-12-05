@@ -17,7 +17,7 @@ const DIALOG_WIDTH: f32 = 420.0;
 const PROGRESS_STEPS: u16 = 1000;
 const CHECK_SIZE: f32 = 20.0;
 
-fn viewer_button<'a>(
+pub(super) fn viewer_button<'a>(
     mode: ThemeMode,
     kind: Icon,
     on_press: Option<Message>,
@@ -34,7 +34,7 @@ fn viewer_button<'a>(
         .into()
 }
 
-fn progress_bar<'a>(progress: f32) -> Element<'a, Message> {
+pub(super) fn progress_bar<'a>(progress: f32) -> Element<'a, Message> {
     let filled = (progress.clamp(0.0, 1.0) * f32::from(PROGRESS_STEPS)) as u16;
     let segment = |portion: u16, alpha: f32| {
         (portion > 0).then(|| {

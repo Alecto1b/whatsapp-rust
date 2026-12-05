@@ -7,6 +7,7 @@ pub mod media_prep;
 pub mod outbound;
 pub mod playback;
 pub mod store;
+pub mod video;
 
 #[cfg(test)]
 pub mod test_support {

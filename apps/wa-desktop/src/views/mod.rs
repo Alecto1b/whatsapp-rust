@@ -29,6 +29,7 @@ mod spinner;
 mod status_compose;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod video_viewer;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
@@ -69,6 +70,10 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
             .lightbox_image
             .as_deref()
             .map(|path| overlays::lightbox(mode, path)),
+        state
+            .video
+            .as_ref()
+            .map(|viewer| video_viewer::video_viewer(mode, viewer, state.video_bounds())),
         conversation_dialogs::view(state),
         dialogs::view(state),
         status_compose::view(state),

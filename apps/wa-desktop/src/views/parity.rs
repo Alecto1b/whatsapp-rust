@@ -2,9 +2,11 @@ use super::root;
 use super::test_support::demo_state_with;
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
+use crate::backend::video::VideoFrame;
 use crate::model::{AuthState, ChatId, NavTab, ThemeMode};
-use crate::state::demo_seed::CHAT_RUST_CORE;
+use crate::state::demo_seed::{CHAT_CLARA, CHAT_RUST_CORE};
 use crate::state::playback::PlaybackState;
+use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
 use crate::theme::UI_FONT;
 use iced_test::Simulator;
@@ -25,6 +27,27 @@ enum ParityError {
 }
 
 const SIMULATOR_SCALE: u32 = 2;
+
+fn color_bars(width: u32, height: u32) -> VideoFrame {
+    const BARS: [[u8; 4]; 7] = [
+        [192, 192, 192, 255],
+        [192, 192, 0, 255],
+        [0, 192, 192, 255],
+        [0, 192, 0, 255],
+        [192, 0, 192, 255],
+        [192, 0, 0, 255],
+        [0, 0, 192, 255],
+    ];
+    let rgba: Vec<u8> = (0..height)
+        .flat_map(|_| (0..width).flat_map(|x| BARS[(x * 7 / width) as usize]))
+        .collect();
+    VideoFrame {
+        width,
+        height,
+        rgba: rgba.into(),
+        position_ms: 11_000,
+    }
+}
 
 fn render_png(state: &AppState, pixel_size: (u32, u32), path: &Path) -> Result<(), ParityError> {
     let (width, height) = pixel_size;
@@ -140,6 +163,17 @@ fn render_parity_snapshots() {
     });
     let path = dir.join(format!("voice_playing_{}x{}_dark.png", size.0, size.1));
     render_png(&voice_state, size, &path).expect("render");
+
+    let mut video_state = sized_demo_state("parity_video", ThemeMode::Dark, false, size);
+    let _ = video_state.update(Message::SelectChat(ChatId::from(CHAT_CLARA)));
+    video_state.video = Some(VideoViewer::preview(
+        "Clara Reyes",
+        VideoPicture::from(color_bars(640, 360)),
+        11_000,
+        29_000,
+    ));
+    let path = dir.join(format!("video_viewer_{}x{}_dark.png", size.0, size.1));
+    render_png(&video_state, size, &path).expect("render");
 
     let offline_cases = [
         (

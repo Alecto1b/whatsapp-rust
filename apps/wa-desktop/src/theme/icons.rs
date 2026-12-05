@@ -20,6 +20,7 @@ pub enum Icon {
     MoreVert,
     Pin,
     Mute,
+    Volume,
     CheckSingle,
     CheckDouble,
     Clock,
@@ -89,6 +90,7 @@ impl Icon {
         Self::MoreVert,
         Self::Pin,
         Self::Mute,
+        Self::Volume,
         Self::CheckSingle,
         Self::CheckDouble,
         Self::Clock,
@@ -158,6 +160,7 @@ impl Icon {
             Self::MoreVert => SVG_MORE_VERT,
             Self::Pin => SVG_PIN,
             Self::Mute => SVG_MUTE,
+            Self::Volume => SVG_VOLUME,
             Self::CheckSingle => SVG_CHECK_SINGLE,
             Self::CheckDouble => SVG_CHECK_DOUBLE,
             Self::Clock => SVG_CLOCK,
@@ -275,6 +278,8 @@ const SVG_MORE_VERT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const SVG_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4l5 5-3.5 3.5L18 16l-2 2-4.5-4.5L6 19l-1-1 5.5-5.5L6 8l2-2 3.5 1.5L15 4z"/></svg>"##;
 
 const SVG_MUTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>"##;
+
+const SVG_VOLUME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>"##;
 
 const SVG_CHECK_SINGLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>"##;
 

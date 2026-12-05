@@ -139,6 +139,9 @@ impl AppState {
     }
 
     pub(super) fn handle_playback_progress(&mut self, session: u64, position_ms: u64) {
+        if self.video_audio_progress(session, position_ms) {
+            return;
+        }
         let Some(playback) = self.current_playback(session) else {
             return;
         };
@@ -150,6 +153,9 @@ impl AppState {
     }
 
     pub(super) fn handle_playback_finished(&mut self, session: u64) {
+        if self.video_audio_ended(session, None) {
+            return;
+        }
         let Some(playback) = self.current_playback(session) else {
             return;
         };
@@ -158,6 +164,9 @@ impl AppState {
     }
 
     pub(super) fn handle_playback_failed(&mut self, session: u64, error: PlaybackError) {
+        if self.video_audio_ended(session, Some(&error)) {
+            return;
+        }
         let Some(playback) = self.current_playback(session) else {
             return;
         };

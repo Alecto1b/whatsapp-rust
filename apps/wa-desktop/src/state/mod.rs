@@ -15,6 +15,7 @@ pub mod selection;
 pub mod shortcuts;
 pub mod text_buffer;
 pub mod updates;
+pub mod video;
 
 #[cfg(test)]
 mod feature_tests;
@@ -25,6 +26,7 @@ use crate::backend::api::{
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
 use crate::backend::client_bridge::local_file_kind;
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
+use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
@@ -48,6 +50,7 @@ use crate::state::selection::{ForwardAction, ForwardDraft, Selection, SelectionA
 use crate::state::shortcuts::Shortcut;
 use crate::state::text_buffer::TextBuffer;
 use crate::state::updates::{ChannelFeed, StatusCompose, UpdatesAction};
+use crate::state::video::{VideoAction, VideoViewer};
 use crate::theme;
 use crate::timefmt;
 use iced::widget::text_editor;
@@ -231,6 +234,7 @@ pub enum Message {
     Account(AccountAction),
     Shortcut(Shortcut),
     Calls(CallsMessage),
+    Video(VideoAction),
 }
 
 pub struct AppState {
@@ -294,6 +298,9 @@ pub struct AppState {
     pub playback: Option<PlaybackState>,
     played_notes: HashSet<Arc<str>>,
     playback_engine: PlaybackEngine,
+    pub video: Option<VideoViewer>,
+    video_decoder: VideoDecoder,
+    video_sessions: u64,
     launcher: Arc<dyn ProcessLauncher>,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
@@ -354,6 +361,21 @@ fn playback_event_stream(
     })
 }
 
+struct VideoFeed(VideoEvents);
+
+impl Hash for VideoFeed {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        ("video", self.0.session()).hash(state);
+    }
+}
+
+fn video_event_stream(feed: &VideoFeed) -> impl futures::Stream<Item = Message> + Send + use<> {
+    use futures::StreamExt;
+    feed.0
+        .stream()
+        .map(|event: VideoEvent| Message::Video(VideoAction::Event(event)))
+}
+
 impl AppState {
     pub fn boot(config: AppConfig) -> (Self, Task<Message>) {
         let theme_mode = config.initial_theme;
@@ -406,6 +428,9 @@ impl AppState {
             playback: None,
             played_notes: HashSet::new(),
             playback_engine: PlaybackEngine::system(),
+            video: None,
+            video_decoder: VideoDecoder::default(),
+            video_sessions: 0,
             launcher: Arc::new(SystemLauncher),
             config,
             backend,
@@ -839,6 +864,7 @@ impl AppState {
             Message::CloseLightbox => {
                 self.lightbox_image = None;
             }
+            Message::Video(action) => self.handle_video(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
@@ -961,10 +987,16 @@ impl AppState {
                     .map(|_| Message::SpinnerTick),
             );
         }
-        if self.playback.is_some() {
+        if self.playback.is_some() || self.video_audio_active() {
             subs.push(Subscription::run_with(
                 PlaybackFeed(self.playback_engine.events()),
                 playback_event_stream,
+            ));
+        }
+        if let Some(events) = self.video_events() {
+            subs.push(Subscription::run_with(
+                VideoFeed(events),
+                video_event_stream,
             ));
         }
         if let Some(backend) = &self.backend {
@@ -1124,6 +1156,7 @@ impl AppState {
             || self.library.dialog.is_some()
             || self.camera != CameraState::Idle
             || self.lightbox_image.is_some()
+            || self.video.is_some()
             || self.active_status_id.is_some()
     }
 
@@ -1156,6 +1189,8 @@ impl AppState {
             self.selection = None;
         } else if self.lightbox_image.is_some() {
             self.lightbox_image = None;
+        } else if self.video.is_some() {
+            self.close_video();
         } else if self.active_status_id.is_some() {
             self.show_status(None);
         } else if self.library.channel_preview.is_some() {
@@ -1182,6 +1217,7 @@ impl AppState {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }
         self.release_capture();
+        self.close_video();
     }
 
     pub fn is_peer_typing(&self) -> bool {

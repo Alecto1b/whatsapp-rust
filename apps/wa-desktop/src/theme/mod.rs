@@ -68,6 +68,14 @@ pub mod radius {
     pub const PILL: f32 = 9999.0;
 }
 
+pub mod video {
+    use iced::Color;
+
+    pub const PLAYER_BACKGROUND: Color = super::rgb(0x0b141a);
+    pub const PRIMARY: Color = super::rgb(0xffffff);
+    pub const CONTROLS_SCRIM: Color = super::rgba(0x0b141a, 0.6);
+}
+
 pub mod layout {
     pub const HISTORY_SPINNER: f32 = 24.0;
     pub const NAV_RAIL_WIDTH: f32 = 64.0;
