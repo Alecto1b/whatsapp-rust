@@ -576,6 +576,9 @@ pub enum BackendCommand {
         before_ts: Option<i64>,
         limit: usize,
     },
+    PreloadMessages {
+        chat_ids: Vec<ChatId>,
+    },
     FetchOlderHistory {
         chat_id: ChatId,
         oldest_msg_id: Arc<str>,
@@ -689,6 +692,13 @@ pub enum BackendCommand {
 }
 
 #[derive(Debug, Clone)]
+pub struct MessagePage {
+    pub chat_id: ChatId,
+    pub messages: Vec<UiMessage>,
+    pub has_more_local: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum BackendEvent {
     AuthChanged(AuthState),
     ChatsLoaded {
@@ -704,6 +714,7 @@ pub enum BackendEvent {
         has_more_local: bool,
         prepend: bool,
     },
+    MessagesPreloaded(Vec<MessagePage>),
     MessageUpserted(Box<UiMessage>),
     MessageSentConfirmed {
         chat_id: ChatId,

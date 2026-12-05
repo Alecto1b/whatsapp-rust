@@ -7,10 +7,10 @@ use crate::backend::store::{
     fallback_display_name, phone_display_from_jid,
 };
 use crate::model::{
-    AppConfig, AppError, AuthState, BackendCommand, BackendEvent, CHAT_PAGE_SIZE, ChatFilter,
-    ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo, MediaKind, MemoryStats,
-    MessageContent, PresenceState, QuotedMessage, ReceiptStatus, StatusItem, UiMessage,
-    avatar_color_index_for,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
+    CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
+    MediaKind, MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage,
+    ReceiptStatus, StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1032,6 +1032,28 @@ impl BridgeContext {
                     }
                     Ok(Err(err)) => self.emit_error(err),
                     Err(err) => self.emit_error(AppError::Backend(err.to_string())),
+                }
+            }
+            BackendCommand::PreloadMessages { chat_ids } => {
+                let pages = self
+                    .with_store(move |store| {
+                        chat_ids
+                            .into_iter()
+                            .map(|chat_id| {
+                                store
+                                    .query_messages(&chat_id, None, ACTIVE_MESSAGE_WINDOW_LIMIT)
+                                    .map(|(messages, has_more_local)| MessagePage {
+                                        chat_id,
+                                        messages,
+                                        has_more_local,
+                                    })
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .await;
+                match pages {
+                    Ok(pages) => self.emit(BackendEvent::MessagesPreloaded(pages)),
+                    Err(err) => log::warn!("messages not preloaded: {err}"),
                 }
             }
             BackendCommand::FetchOlderHistory {

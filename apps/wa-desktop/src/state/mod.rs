@@ -8,6 +8,7 @@ pub mod demo_seed;
 pub mod edit_draft;
 mod feature_events;
 pub mod preferences;
+mod preload;
 pub mod recording;
 pub mod selection;
 pub mod shortcuts;
@@ -276,6 +277,7 @@ pub struct AppState {
     pub calls: CallsModel,
     launcher: Arc<dyn ProcessLauncher>,
     demo_store: Option<DemoStore>,
+    warm: preload::WarmChats,
     backend_session_id: u64,
     next_temp_id: u64,
     typing_sent_for: Option<ChatId>,
@@ -398,6 +400,7 @@ impl AppState {
             memory_stats: baseline_memory_stats(0, 0),
             toast_error,
             demo_store: None,
+            warm: preload::WarmChats::new(),
             backend_session_id: 1,
             next_temp_id: 1,
             typing_sent_for: None,
@@ -1175,8 +1178,10 @@ impl AppState {
         self.stop_typing_if_needed();
 
         if !same_chat {
+            self.stash_open_chat();
             self.reset_chat_scoped_features();
             self.with_chat_window(|win| win.switch_chat(Some(chat_id.clone())));
+            self.show_warm_chat(&chat_id);
             self.composer.clear();
             self.composer_mode = ComposerMode::Normal;
             self.popup = Popup::None;
@@ -1230,6 +1235,7 @@ impl AppState {
 
     fn handle_close_active_chat(&mut self) {
         self.stop_typing_if_needed();
+        self.stash_open_chat();
         self.reset_chat_scoped_features();
         self.with_chat_window(|win| win.switch_chat(None));
         self.composer.clear();
@@ -1818,6 +1824,7 @@ impl AppState {
             self.handle_close_active_chat();
         }
         self.chats.retain(|c| c.id != chat_id);
+        self.warm.remove(&chat_id);
         self.recompute_chat_counters();
 
         if let Some(store) = &mut self.demo_store {
@@ -1979,6 +1986,7 @@ impl AppState {
 
     fn handle_logout(&mut self) {
         self.handle_close_active_chat();
+        self.warm.clear();
         self.reset_calls();
         if let Some(store) = &mut self.demo_store {
             store.qr_refresh_nonce = store.qr_refresh_nonce.saturating_add(1);
@@ -2060,6 +2068,7 @@ impl AppState {
                     AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
                 ) {
                     self.reset_chat_scoped_features();
+                    self.warm.clear();
                 }
                 self.auth = auth;
                 if became_connected {
@@ -2084,6 +2093,7 @@ impl AppState {
                 self.total_unread = total_unread;
                 self.refresh_local_memory_stats();
                 self.request_list_chats();
+                self.preload_listed_chats();
             }
             BackendEvent::ChatUpserted(chat) => {
                 let incoming = *chat;
@@ -2101,8 +2111,14 @@ impl AppState {
                     self.handle_close_active_chat();
                 }
                 self.chats.retain(|c| c.id != chat_id);
+                self.warm.remove(&chat_id);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
+            }
+            BackendEvent::MessagesPreloaded(pages) => {
+                for page in pages {
+                    self.keep_warm(page.chat_id, page.messages, page.has_more_local);
+                }
             }
             BackendEvent::MessagesLoaded {
                 chat_id,
@@ -2110,6 +2126,9 @@ impl AppState {
                 has_more_local,
                 prepend,
             } => {
+                if !prepend {
+                    self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
+                }
                 let loaded = self.with_chat_window(|win| {
                     win.load_page(&chat_id, messages, has_more_local, prepend)
                 });
@@ -2139,6 +2158,9 @@ impl AppState {
                 let is_active = self.active_chat_id.as_ref() == Some(&chat_id);
                 let (preview, badge) = summarize_message_content(&incoming.content);
 
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    kept.upsert_message(incoming.clone());
+                }
                 if is_active {
                     self.with_chat_window(|win| {
                         win.upsert_message(incoming.clone());
