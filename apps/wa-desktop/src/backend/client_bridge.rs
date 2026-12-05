@@ -234,12 +234,20 @@ impl BridgeContext {
         }
     }
 
+    async fn emit_statuses_loaded(&self) {
+        match self.with_store(UiCacheStore::load_statuses).await {
+            Ok(statuses) => self.emit(BackendEvent::StatusesLoaded(statuses)),
+            Err(err) => self.emit_error(err),
+        }
+    }
+
     async fn start_session(&mut self) {
         if self.bot_handle.is_some() {
             return;
         }
         self.emit(BackendEvent::AuthChanged(AuthState::Connecting));
         self.emit_current_chats_page().await;
+        self.emit_statuses_loaded().await;
 
         let wa_db_path = self.config.data_dir.join("whatsapp.db");
         let sqlite_store = match SqliteStore::open(wa_db_path.to_string_lossy().as_ref()).await {
@@ -430,6 +438,9 @@ impl BridgeContext {
                             summary.statuses_ingested
                         );
                         self.emit_current_chats_page().await;
+                        if summary.statuses_ingested > 0 {
+                            self.emit_statuses_loaded().await;
+                        }
                         if progress >= 100 {
                             self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
                         }
@@ -452,10 +463,16 @@ impl BridgeContext {
                     let chat_str = inbound.info.source.chat.to_non_ad_string();
                     if chat_str == "status@broadcast" {
                         if let Some(status) = inbound_to_status(inbound) {
-                            let store = self.store.clone();
-                            let _ =
-                                tokio::task::spawn_blocking(move || store.upsert_status(&status))
-                                    .await;
+                            let stored = status.clone();
+                            match self
+                                .with_store(move |store| store.upsert_status(&stored))
+                                .await
+                            {
+                                Ok(()) => {
+                                    self.emit(BackendEvent::StatusUpserted(Box::new(status)));
+                                }
+                                Err(err) => self.emit_error(err),
+                            }
                         }
                         continue;
                     }
@@ -1608,6 +1625,29 @@ impl BridgeContext {
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
             }
+            BackendCommand::MarkStatusSeen {
+                status_id,
+                author_jid,
+            } => {
+                if let Some(ref client) = self.client
+                    && let Ok(author) = author_jid.parse::<Jid>()
+                {
+                    let _ = client
+                        .mark_as_read(
+                            &Jid::status_broadcast(),
+                            Some(&author),
+                            &[status_id.as_ref()],
+                        )
+                        .await;
+                }
+                let persisted = status_id.clone();
+                if let Err(err) = self
+                    .with_store(move |store| store.mark_status_seen(&persisted))
+                    .await
+                {
+                    self.emit_error(err);
+                }
+            }
             BackendCommand::SendChatState { chat_id, composing } => {
                 if let Some(ref client) = self.client
                     && let Ok(jid) = chat_id.as_str().parse::<Jid>()
@@ -2206,7 +2246,7 @@ fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<
         timestamp: inbound.info.timestamp.as_secs(),
         text_preview,
         bg_color_hex,
-        seen: false,
+        seen: inbound.info.source.is_from_me,
     })
 }
 

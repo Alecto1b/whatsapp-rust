@@ -2012,6 +2012,15 @@ impl UiCacheStore {
             .map_err(|e| crate::model::AppError::Database(format!("upsert_status: {e}")))
     }
 
+    pub fn mark_status_seen(&self, status_id: &str) -> Result<(), crate::model::AppError> {
+        let mut conn = self.conn()?;
+        sql_query("UPDATE statuses SET seen = 1 WHERE id = ?1")
+            .bind::<Text, _>(status_id)
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(|e| crate::model::AppError::Database(format!("mark_status_seen: {e}")))
+    }
+
     pub fn load_statuses(&self) -> Result<Vec<StatusItem>, crate::model::AppError> {
         let mut conn = self.conn()?;
         let rows: Vec<StatusRow> = sql_query(
@@ -3483,5 +3492,29 @@ mod tests {
             .search_messages_in_chat(&chat_id, "history", 10)
             .unwrap();
         assert_eq!(search.len(), 1);
+    }
+
+    #[test]
+    fn a_status_marked_seen_stays_seen_after_reload() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let author = "15550100001@s.whatsapp.net";
+        let status = StatusItem {
+            id: Arc::from("status-a"),
+            author_jid: Arc::from(author),
+            author_name: Arc::from("Maya"),
+            timestamp: 100,
+            text_preview: "hello".to_string(),
+            bg_color_hex: 0x103529,
+            seen: false,
+            avatar_color_idx: avatar_color_index_for(author),
+        };
+        store.upsert_status(&status).unwrap();
+        assert!(!store.load_statuses().unwrap()[0].seen);
+
+        store.mark_status_seen("status-a").unwrap();
+        assert!(store.load_statuses().unwrap()[0].seen);
+
+        store.upsert_status(&status).unwrap();
+        assert!(store.load_statuses().unwrap()[0].seen);
     }
 }

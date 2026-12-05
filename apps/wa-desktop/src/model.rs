@@ -640,6 +640,10 @@ pub enum BackendCommand {
         chat_id: ChatId,
         message_ids: Vec<Arc<str>>,
     },
+    MarkStatusSeen {
+        status_id: Arc<str>,
+        author_jid: Arc<str>,
+    },
     SendChatState {
         chat_id: ChatId,
         composing: bool,
@@ -759,6 +763,8 @@ pub enum BackendEvent {
     },
     ChatDetailsLoaded(Box<ChatDetails>),
     StarredMessagesLoaded(Vec<StarredMessageItem>),
+    StatusesLoaded(Vec<StatusItem>),
+    StatusUpserted(Box<StatusItem>),
     ChannelsLoaded(Vec<ChannelSummary>),
     CommunitiesLoaded(Vec<CommunitySummary>),
     PresenceUpdated {

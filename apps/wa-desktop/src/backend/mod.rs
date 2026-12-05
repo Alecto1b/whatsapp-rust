@@ -126,6 +126,25 @@ impl BackendHandle {
         }
     }
 
+    #[cfg(test)]
+    pub fn with_command_receiver(
+        data_dir: &std::path::Path,
+    ) -> Result<(Self, async_channel::Receiver<BackendCommand>), AppError> {
+        let (cmd_tx, cmd_rx) = async_channel::bounded(256);
+        let (_evt_tx, evt_rx) = async_channel::bounded(1);
+        let guard = Arc::new(RuntimeGuard {
+            cmd_tx: cmd_tx.clone(),
+            worker: Mutex::new(None),
+        });
+        let handle = Self {
+            cmd_tx,
+            evt_rx,
+            media_cache: MediaCache::new(data_dir)?,
+            _guard: guard,
+        };
+        Ok((handle, cmd_rx))
+    }
+
     pub fn event_receiver(&self) -> async_channel::Receiver<BackendEvent> {
         self.evt_rx.clone()
     }

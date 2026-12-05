@@ -8,6 +8,7 @@ use super::selection::{ForwardAction, SelectionAction};
 use super::shortcuts::Shortcut;
 use super::updates::UpdatesAction;
 use super::{AppState, Message};
+use crate::backend::BackendHandle;
 use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::test_support::temp_dir;
@@ -15,7 +16,7 @@ use crate::model::{
     AppConfig, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
     RightDrawerMode, ThemeMode,
 };
-use crate::model::{AuthState, BackendEvent};
+use crate::model::{AuthState, BackendCommand, BackendEvent, StatusItem};
 use std::sync::{Arc, Mutex};
 
 fn demo_state(label: &str) -> AppState {
@@ -514,6 +515,89 @@ fn a_text_status_is_listed_first() {
         let _ = state.update(Message::Updates(action));
     }
     assert_eq!(state.statuses[0].text_preview, "Out for a walk");
+}
+
+fn incoming_status(id: &str, timestamp: i64, seen: bool) -> StatusItem {
+    StatusItem {
+        id: Arc::from(id),
+        author_jid: Arc::from("15550100001@s.whatsapp.net"),
+        author_name: Arc::from("Maya"),
+        timestamp,
+        text_preview: format!("status {id}"),
+        bg_color_hex: 0x103529,
+        seen,
+        avatar_color_idx: 0,
+    }
+}
+
+fn status_ids(state: &AppState) -> Vec<&str> {
+    state.statuses.iter().map(|s| s.id.as_ref()).collect()
+}
+
+#[test]
+fn loaded_statuses_replace_the_list() {
+    let mut state = demo_state("statuses_loaded");
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![
+            incoming_status("new", 200, false),
+            incoming_status("old", 100, true),
+        ]),
+    )));
+    assert_eq!(status_ids(&state), ["new", "old"]);
+}
+
+#[test]
+fn an_upserted_status_replaces_a_known_one_or_goes_first() {
+    let mut state = demo_state("statuses_upserted");
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![
+            incoming_status("b", 200, false),
+            incoming_status("a", 100, false),
+        ]),
+    )));
+
+    let mut edited = incoming_status("a", 100, false);
+    edited.text_preview = "edited".to_string();
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusUpserted(Box::new(edited)),
+    )));
+    assert_eq!(status_ids(&state), ["b", "a"]);
+    assert_eq!(state.statuses[1].text_preview, "edited");
+
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusUpserted(Box::new(incoming_status("c", 300, false))),
+    )));
+    assert_eq!(status_ids(&state), ["c", "b", "a"]);
+}
+
+#[test]
+fn opening_an_unseen_status_sends_one_seen_receipt() {
+    let mut state = demo_state("statuses_seen");
+    let dir = temp_dir("statuses_seen_backend");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![incoming_status("s1", 100, false)]),
+    )));
+    while commands.try_recv().is_ok() {}
+
+    let id: Arc<str> = Arc::from("s1");
+    let _ = state.update(Message::SelectStatus(id.clone()));
+    assert!(state.statuses[0].seen);
+    match commands.try_recv() {
+        Ok(BackendCommand::MarkStatusSeen {
+            status_id,
+            author_jid,
+        }) => {
+            assert_eq!(status_id.as_ref(), "s1");
+            assert_eq!(author_jid.as_ref(), "15550100001@s.whatsapp.net");
+        }
+        other => panic!("expected MarkStatusSeen, got {other:?}"),
+    }
+
+    let _ = state.update(Message::CloseStatusViewer);
+    let _ = state.update(Message::SelectStatus(id));
+    assert!(commands.try_recv().is_err());
 }
 
 #[test]

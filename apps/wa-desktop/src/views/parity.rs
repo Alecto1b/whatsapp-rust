@@ -1,7 +1,7 @@
 use super::root;
 use super::test_support::demo_state_with;
 use crate::backend::test_support::temp_dir;
-use crate::model::{AuthState, ThemeMode};
+use crate::model::{AuthState, NavTab, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::UI_FONT;
 use iced_test::Simulator;
@@ -102,6 +102,11 @@ fn render_parity_snapshots() {
         let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
         render_png(&state, size, &path).expect("render");
     }
+
+    let mut status_state = sized_demo_state("parity_status", ThemeMode::Dark, false, size);
+    let _ = status_state.update(Message::SelectNavTab(NavTab::Status));
+    let path = dir.join(format!("status_{}x{}_dark.png", size.0, size.1));
+    render_png(&status_state, size, &path).expect("render");
 
     let offline_cases = [
         (

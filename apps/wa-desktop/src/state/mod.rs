@@ -971,13 +971,29 @@ impl AppState {
         Arc::from(format!("local-tmp-{}", self.next_temp_id))
     }
 
+    fn upsert_status(&mut self, incoming: StatusItem) {
+        let Some(index) = self.statuses.iter().position(|s| s.id == incoming.id) else {
+            self.statuses.insert(0, incoming);
+            return;
+        };
+        let seen = self.statuses[index].seen || incoming.seen;
+        self.statuses[index] = StatusItem { seen, ..incoming };
+    }
+
     fn show_status(&mut self, status_id: Option<Arc<str>>) {
-        if let Some(status) = self
+        let newly_seen = self
             .statuses
             .iter_mut()
-            .find(|status| Some(&status.id) == status_id.as_ref())
-        {
-            status.seen = true;
+            .find(|status| Some(&status.id) == status_id.as_ref() && !status.seen)
+            .map(|status| {
+                status.seen = true;
+                (status.id.clone(), status.author_jid.clone())
+            });
+        if let Some((status_id, author_jid)) = newly_seen {
+            self.send_backend(BackendCommand::MarkStatusSeen {
+                status_id,
+                author_jid,
+            });
         }
         self.active_status_id = status_id;
         self.status_elapsed_ms = 0;
@@ -2318,6 +2334,8 @@ impl AppState {
             BackendEvent::StarredMessagesLoaded(items) => {
                 self.starred_messages = items;
             }
+            BackendEvent::StatusesLoaded(items) => self.statuses = items,
+            BackendEvent::StatusUpserted(status) => self.upsert_status(*status),
             BackendEvent::ChannelsLoaded(items) => {
                 self.channels = items;
             }
