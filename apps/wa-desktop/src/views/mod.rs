@@ -33,7 +33,7 @@ use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, UI_FONT, icon, layout, palette, spacing, styles, typography};
 use crate::timefmt;
-use connection_banner::shows_shell;
+pub(crate) use connection_banner::shows_shell;
 use geometry::{ShellBreakpoint, breakpoint_for_width};
 use iced::font::{self, Font};
 use iced::widget::{Button, button, column, container, opaque, row, space, stack, text};

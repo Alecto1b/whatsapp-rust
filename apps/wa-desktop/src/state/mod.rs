@@ -811,7 +811,11 @@ impl AppState {
             }
             Message::SubmitPhonePair => self.handle_submit_phone_pair(),
             Message::RefreshQrCode => self.handle_refresh_qr_code(),
-            Message::ReconnectSession => self.send_backend(BackendCommand::Reconnect),
+            Message::ReconnectSession => {
+                if !matches!(self.auth, AuthState::Connecting) {
+                    self.send_backend(BackendCommand::Reconnect);
+                }
+            }
             Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
             Message::CloseStatusViewer => self.show_status(None),
             Message::StatusTick => {

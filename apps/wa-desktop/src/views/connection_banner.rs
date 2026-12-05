@@ -2,12 +2,14 @@ use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{AuthState, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
+use iced::widget::text::LineHeight;
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Background, Element, Length, Padding, border};
 
 const BADGE_SIZE: f32 = 48.0;
 const BADGE_ICON_SIZE: f32 = 24.0;
 const PROGRESS_HEIGHT: f32 = 3.0;
+const LINE_HEIGHT: LineHeight = LineHeight::Relative(1.15);
 const OFFLINE_SUBTITLE: &str = "Make sure your computer has an active internet connection.";
 
 pub fn shows_shell(auth: &AuthState, has_local_chats: bool) -> bool {
@@ -39,13 +41,16 @@ pub fn connection_banner(state: &AppState) -> Option<Element<'_, Message>> {
             OFFLINE_SUBTITLE,
             BannerExtra::None,
         )),
-        AuthState::Syncing { progress, .. } => Some(banner(
-            mode,
-            Icon::Refresh,
-            "Syncing chats",
-            &format!("{}%", (*progress).min(100)),
-            BannerExtra::Progress((*progress).min(100)),
-        )),
+        AuthState::Syncing { progress, .. } => {
+            let percent = (*progress).min(100);
+            Some(banner(
+                mode,
+                Icon::Refresh,
+                "Syncing chats",
+                &format!("{percent}%"),
+                BannerExtra::Progress(percent),
+            ))
+        }
         AuthState::Initializing
         | AuthState::NeedsPairing { .. }
         | AuthState::Connected { .. }
@@ -81,9 +86,11 @@ fn banner<'a>(
     let heading = text(title)
         .size(typography::CHAT_TITLE)
         .font(FONT_BOLD)
+        .line_height(LINE_HEIGHT)
         .color(p.text_primary);
     let detail = text(subtitle.to_owned())
         .size(typography::CHAT_PREVIEW)
+        .line_height(LINE_HEIGHT)
         .color(p.text_secondary);
 
     let body = match extra {
@@ -94,6 +101,7 @@ fn banner<'a>(
             button(
                 text("Reconnect")
                     .size(typography::CHAT_PREVIEW)
+                    .line_height(LINE_HEIGHT)
                     .font(FONT_MEDIUM),
             )
             .padding(0)
@@ -112,7 +120,7 @@ fn banner<'a>(
                 .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding(Padding::from([spacing::MD, spacing::LG]))
+        .padding(Padding::from([spacing::XS, spacing::LG]))
         .style(styles::surface_elevated(mode)),
     )
     .width(Length::Fill)
@@ -127,7 +135,7 @@ fn banner<'a>(
 
 fn progress_bar<'a>(mode: ThemeMode, percent: u8) -> Element<'a, Message> {
     let p = palette(mode);
-    let filled = u16::from(percent.min(100));
+    let filled = u16::from(percent);
     let remaining = 100 - filled;
     container(row![
         container(space())

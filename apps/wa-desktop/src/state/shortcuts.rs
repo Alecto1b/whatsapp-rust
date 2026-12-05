@@ -122,7 +122,7 @@ impl AppState {
             self.dismiss_topmost();
             return Task::none();
         }
-        if !matches!(self.auth, crate::model::AuthState::Connected { .. }) {
+        if !crate::views::shows_shell(&self.auth, !self.chats.is_empty()) {
             return Task::none();
         }
         match shortcut {

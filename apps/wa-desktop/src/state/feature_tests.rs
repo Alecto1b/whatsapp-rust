@@ -527,3 +527,33 @@ fn unblocking_removes_the_contact_from_the_blocked_list() {
     let _ = state.update(Message::Account(AccountAction::LoadBlocked));
     assert!(state.account.blocked.iter().all(|c| c.jid != maya));
 }
+
+#[test]
+fn shortcuts_keep_working_while_the_shell_is_shown_offline() {
+    for auth in [
+        AuthState::Disconnected {
+            reason: String::new(),
+        },
+        AuthState::Connecting,
+        AuthState::Syncing {
+            progress: 10,
+            label: String::new(),
+        },
+    ] {
+        let mut state = demo_state("offline_shortcuts");
+        state.auth = auth;
+        assert!(!state.chats.is_empty());
+        let _ = state.update(Message::Shortcut(Shortcut::Settings));
+        assert_eq!(state.nav_tab, crate::model::NavTab::Settings);
+    }
+}
+
+#[test]
+fn shortcuts_stay_dead_without_a_shell() {
+    let mut state = demo_state("no_shell_shortcuts");
+    state.auth = AuthState::LoggedOut {
+        reason: String::new(),
+    };
+    let _ = state.update(Message::Shortcut(Shortcut::Settings));
+    assert_eq!(state.nav_tab, crate::model::NavTab::Chats);
+}
