@@ -1,7 +1,7 @@
 use super::root;
 use super::test_support::demo_state_with;
 use crate::backend::test_support::temp_dir;
-use crate::model::ThemeMode;
+use crate::model::{AuthState, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::UI_FONT;
 use iced_test::Simulator;
@@ -100,6 +100,28 @@ fn render_parity_snapshots() {
     for (name, select_chat, theme_name, theme) in cases {
         let state = sized_demo_state("parity_snapshots", theme, select_chat, size);
         let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+    }
+
+    let offline_cases = [
+        (
+            "disconnected",
+            AuthState::Disconnected {
+                reason: String::new(),
+            },
+        ),
+        (
+            "syncing",
+            AuthState::Syncing {
+                progress: 42,
+                label: String::new(),
+            },
+        ),
+    ];
+    for (name, auth) in offline_cases {
+        let mut state = sized_demo_state("parity_offline", ThemeMode::Dark, false, size);
+        state.auth = auth;
+        let path = dir.join(format!("{name}_{}x{}_dark.png", size.0, size.1));
         render_png(&state, size, &path).expect("render");
     }
 }

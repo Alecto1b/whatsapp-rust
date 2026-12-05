@@ -955,6 +955,10 @@ impl BridgeContext {
             BackendCommand::StartSession => {
                 self.start_session().await;
             }
+            BackendCommand::Reconnect => {
+                self.shutdown_bot().await;
+                self.start_session().await;
+            }
             BackendCommand::RequestPairCode { phone_number } => {
                 let Some(client) = self.client.clone() else {
                     self.emit_error(AppError::Pairing("Session not started yet".to_string()));

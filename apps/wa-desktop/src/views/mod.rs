@@ -4,6 +4,7 @@ pub mod calls;
 mod channels;
 pub mod chat_list;
 mod composer;
+mod connection_banner;
 pub mod conversation;
 mod conversation_dialogs;
 mod dialogs;
@@ -28,10 +29,11 @@ mod status_compose;
 #[cfg(test)]
 mod test_support;
 
-use crate::model::{AuthState, MessageContent, NavTab, RightDrawerMode, ThemeMode};
+use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, UI_FONT, icon, layout, palette, spacing, styles, typography};
 use crate::timefmt;
+use connection_banner::shows_shell;
 use geometry::{ShellBreakpoint, breakpoint_for_width};
 use iced::font::{self, Font};
 use iced::widget::{Button, button, column, container, opaque, row, space, stack, text};
@@ -48,8 +50,8 @@ pub(super) const FONT_BOLD: Font = Font {
 };
 
 pub fn root(state: &AppState) -> Element<'_, Message> {
-    let connected = matches!(state.auth, AuthState::Connected { .. });
-    let base: Element<'_, Message> = if connected {
+    let shell = shows_shell(&state.auth, !state.chats.is_empty());
+    let base: Element<'_, Message> = if shell {
         authenticated_shell(state)
     } else {
         pairing::view(state)
@@ -76,7 +78,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
     ]
     .into_iter()
     .flatten()
-    .filter(|_| connected);
+    .filter(|_| shell);
     let toast = state
         .toast_error
         .as_deref()
@@ -84,7 +86,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
 
     let call = calls::overlay(&state.calls, mode, &state.chats)
         .map(|card| card.map(Message::Calls))
-        .filter(|_| connected);
+        .filter(|_| shell);
 
     // The shell stays the first stack layer so opening a modal keeps its scroll positions.
     stack(std::iter::once(base).chain(modals).chain(call).chain(toast))
@@ -426,7 +428,7 @@ pub(crate) fn test_chat(id: &str, title: &str) -> crate::model::ChatSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ChatId, Confirmation, Popup, SettingsPage, StatusItem};
+    use crate::model::{AuthState, ChatId, Confirmation, Popup, SettingsPage, StatusItem};
 
     #[test]
     fn missing_timestamp_renders_no_label() {
@@ -650,6 +652,162 @@ mod tests {
             state.lightbox_image = None;
             state.popup = Popup::None;
             state.confirm = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::connection_banner::connection_banner;
+    use super::test_support::demo_state_with;
+    use super::*;
+    use crate::model::AuthState;
+    use iced_test::Simulator;
+    use std::sync::Arc;
+
+    fn all_auth_states() -> [(&'static str, AuthState); 7] {
+        [
+            ("initializing", AuthState::Initializing),
+            (
+                "needs_pairing",
+                AuthState::NeedsPairing {
+                    qr_code: None,
+                    qr_expires_in_secs: None,
+                    qr_exhausted: false,
+                    pairing_code: None,
+                    pairing_code_expires_in_secs: None,
+                    phone_error: None,
+                    stay_logged_in: true,
+                },
+            ),
+            ("connecting", AuthState::Connecting),
+            (
+                "syncing",
+                AuthState::Syncing {
+                    progress: 40,
+                    label: "Syncing".to_string(),
+                },
+            ),
+            (
+                "connected",
+                AuthState::Connected {
+                    self_jid: Arc::from("15550100001@s.whatsapp.net"),
+                    self_name: "Alex Rivera".to_string(),
+                    self_about: String::new(),
+                },
+            ),
+            (
+                "disconnected",
+                AuthState::Disconnected {
+                    reason: String::new(),
+                },
+            ),
+            (
+                "logged_out",
+                AuthState::LoggedOut {
+                    reason: String::new(),
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn shows_shell_truth_table() {
+        let expected = [
+            ("initializing", false, false),
+            ("needs_pairing", false, false),
+            ("connecting", true, false),
+            ("syncing", true, false),
+            ("connected", true, true),
+            ("disconnected", true, false),
+            ("logged_out", false, false),
+        ];
+        for (name, auth) in all_auth_states() {
+            let (_, with_chats, without_chats) = expected
+                .iter()
+                .copied()
+                .find(|(candidate, _, _)| *candidate == name)
+                .expect("expected row");
+            assert_eq!(shows_shell(&auth, true), with_chats, "{name} with chats");
+            assert_eq!(
+                shows_shell(&auth, false),
+                without_chats,
+                "{name} without chats"
+            );
+        }
+    }
+
+    #[test]
+    fn disconnected_with_local_chats_keeps_chat_list_and_shows_banner() {
+        let mut state = demo_state_with("offline_banner", ThemeMode::Dark, false);
+        state.auth = AuthState::Disconnected {
+            reason: String::new(),
+        };
+        let title = state.chats[0].title.to_string();
+
+        let mut ui = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), root(&state));
+        assert!(ui.find("Computer not connected").is_ok());
+        assert!(ui.find("Reconnect").is_ok());
+        assert!(ui.find(title.as_str()).is_ok());
+    }
+
+    #[test]
+    fn banner_variants_follow_connection_state() {
+        let mut state = demo_state_with("banner_variants", ThemeMode::Dark, false);
+
+        state.auth = AuthState::Connecting;
+        let mut ui = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), root(&state));
+        assert!(ui.find("Connecting to WhatsApp").is_ok());
+        assert!(ui.find("Reconnect").is_err());
+        drop(ui);
+
+        state.auth = AuthState::Syncing {
+            progress: 42,
+            label: "Importing".to_string(),
+        };
+        let mut ui = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), root(&state));
+        assert!(ui.find("Syncing chats").is_ok());
+        assert!(ui.find("42%").is_ok());
+        drop(ui);
+
+        state.auth = state_connected();
+        assert!(connection_banner(&state).is_none());
+    }
+
+    #[test]
+    fn reconnect_button_sends_reconnect_message() {
+        let mut state = demo_state_with("banner_reconnect", ThemeMode::Dark, false);
+        state.auth = AuthState::Disconnected {
+            reason: String::new(),
+        };
+        let mut ui = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), root(&state));
+        ui.click("Reconnect").expect("reconnect link");
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::ReconnectSession))
+        );
+    }
+
+    #[test]
+    fn fresh_install_syncing_shows_progress_screen_not_empty_shell() {
+        let mut state = demo_state_with("fresh_sync", ThemeMode::Dark, false);
+        state.chats.clear();
+        state.auth = AuthState::Syncing {
+            progress: 10,
+            label: "Device linked, syncing chats...".to_string(),
+        };
+        let mut ui = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), root(&state));
+        assert!(ui.find("Syncing your chats").is_ok());
+        assert!(ui.find("Search or start a new chat").is_err());
+    }
+
+    fn state_connected() -> AuthState {
+        AuthState::Connected {
+            self_jid: Arc::from("15550100001@s.whatsapp.net"),
+            self_name: "Alex Rivera".to_string(),
+            self_about: String::new(),
         }
     }
 }

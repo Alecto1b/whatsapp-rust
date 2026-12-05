@@ -1,4 +1,5 @@
 use super::avatar::{AvatarSubject, avatar};
+use super::connection_banner::connection_banner;
 use super::ellipsis::ellipsis;
 use super::menus;
 use super::popover::{Anchor, popover};
@@ -30,6 +31,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let search_bar = search_pill(mode, &state.search_query);
 
     let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
+    top_items.extend(connection_banner(state));
 
     if !is_archived_view {
         top_items.push(filter_chips_row(state));

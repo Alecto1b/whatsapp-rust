@@ -101,7 +101,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 reason.as_str()
             },
             None,
-            Some("Reconnect"),
+            Some(("Reconnect", Message::ReconnectSession)),
         ),
         AuthState::LoggedOut { reason } => status_card_content(
             mode,
@@ -112,7 +112,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 reason.as_str()
             },
             None,
-            Some("Link again"),
+            Some(("Link again", Message::RefreshQrCode)),
         ),
         AuthState::Connected { .. } => {
             status_card_content(mode, "Connected", "Opening your workspace...", None, None)
@@ -575,7 +575,7 @@ fn status_card_content<'a>(
     title: &'a str,
     subtitle: &'a str,
     progress: Option<u8>,
-    action_label: Option<&'a str>,
+    action: Option<(&'a str, Message)>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let mut items: Vec<Element<'a, Message>> = vec![
@@ -627,7 +627,7 @@ fn status_card_content<'a>(
         );
     }
 
-    if let Some(label) = action_label {
+    if let Some((label, message)) = action {
         items.push(space().height(Length::Fixed(spacing::SM)).into());
         items.push(
             button(
@@ -637,7 +637,7 @@ fn status_card_content<'a>(
             )
             .padding(Padding::from([10.0, 28.0]))
             .style(styles::primary_pill_button(mode))
-            .on_press(Message::RefreshQrCode)
+            .on_press(message)
             .into(),
         );
     }

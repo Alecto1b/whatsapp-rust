@@ -560,6 +560,7 @@ pub enum AppError {
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
+    Reconnect,
     RequestPairCode {
         phone_number: String,
     },
