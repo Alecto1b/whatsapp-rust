@@ -13,6 +13,7 @@ use wacore::types::events::{
     DecryptFailMode, FavoriteStickerUpdate, InboundMessage, RemoveRecentStickerUpdate,
     UnavailableType, UndecryptableMessage,
 };
+use wacore::types::message::MessageInfo;
 use wacore_binary::Jid;
 use whatsapp_rust::PollVoteCiphertext;
 
@@ -172,6 +173,10 @@ impl BridgeContext {
     }
 }
 
+pub(super) fn alerts_user(info: &MessageInfo) -> bool {
+    !info.is_offline && !info.source.is_from_me
+}
+
 fn withheld_message(event: &UndecryptableMessage) -> Option<UiMessage> {
     let info = &event.info;
     let chat = info.source.chat.to_non_ad_string();
@@ -212,7 +217,7 @@ fn withheld_message(event: &UndecryptableMessage) -> Option<UiMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wacore::types::message::{MessageInfo, MessageSource};
+    use wacore::types::message::MessageSource;
 
     fn event(chat: &str, kind: UnavailableType, mode: DecryptFailMode) -> UndecryptableMessage {
         let info = MessageInfo {
@@ -245,6 +250,22 @@ mod tests {
             message.content,
             MessageContent::Withheld(Withheld::ViewOnce)
         );
+    }
+
+    #[test]
+    fn only_a_live_message_from_someone_else_alerts_the_user() {
+        let info = |is_offline: bool, is_from_me: bool| MessageInfo {
+            source: MessageSource {
+                is_from_me,
+                ..Default::default()
+            },
+            is_offline,
+            ..Default::default()
+        };
+
+        assert!(alerts_user(&info(false, false)));
+        assert!(!alerts_user(&info(true, false)), "replayed after reconnect");
+        assert!(!alerts_user(&info(false, true)), "sent from another device");
     }
 
     #[test]

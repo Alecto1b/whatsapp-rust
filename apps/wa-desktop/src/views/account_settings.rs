@@ -345,7 +345,7 @@ pub(super) fn notifications_page<'a>(state: &AppState) -> Element<'a, Message> {
     page(vec![
         note(
             mode,
-            "These choices are saved on this computer. This app does not show desktop notifications yet.",
+            "Notifications are shown by your desktop. Choices are saved on this computer.",
         ),
         switch(
             mode,

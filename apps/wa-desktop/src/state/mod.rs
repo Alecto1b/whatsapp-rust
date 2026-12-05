@@ -7,6 +7,7 @@ mod demo_actions;
 pub mod demo_seed;
 pub mod edit_draft;
 mod feature_events;
+pub mod notifications;
 pub mod playback;
 pub mod preferences;
 mod preload;
@@ -25,6 +26,7 @@ use crate::backend::api::{
 };
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
 use crate::backend::client_bridge::local_file_kind;
+use crate::backend::notifier::{NoopNotifier, Notifier, SystemNotifier};
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
@@ -43,6 +45,7 @@ use crate::state::chats::{ChatsAction, LibraryDialog, MediaTab};
 use crate::state::compose::{ComposeAction, Drafts, ExpressionTab};
 use crate::state::demo_seed::{DemoStore, demo_pair_code_for_phone, demo_pairing_auth};
 use crate::state::edit_draft::{EditAction, EditDraft};
+use crate::state::notifications::{NotificationClicks, notification_click_stream};
 use crate::state::playback::PlaybackState;
 use crate::state::preferences::Preferences;
 use crate::state::recording::{CameraState, CaptureAction, VoiceState};
@@ -151,6 +154,8 @@ pub struct MessageGroupItem<'a> {
 pub enum Message {
     BackendEvent(Box<BackendEvent>),
     WindowResized(f32, f32),
+    WindowFocusChanged(bool),
+    NotificationClicked(ChatId),
     ToggleTheme,
     SelectNavTab(NavTab),
     SelectChatFilter(ChatFilter),
@@ -302,6 +307,8 @@ pub struct AppState {
     video_decoder: VideoDecoder,
     video_sessions: u64,
     launcher: Arc<dyn ProcessLauncher>,
+    notifier: Arc<dyn Notifier>,
+    window_focused: bool,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
     backend_session_id: u64,
@@ -432,6 +439,11 @@ impl AppState {
             video_decoder: VideoDecoder::default(),
             video_sessions: 0,
             launcher: Arc::new(SystemLauncher),
+            notifier: match config.demo_mode {
+                DemoMode::Live => Arc::new(SystemNotifier::spawn()),
+                DemoMode::DemoChats | DemoMode::DemoPairing => Arc::new(NoopNotifier),
+            },
+            window_focused: true,
             config,
             backend,
             theme_mode,
@@ -738,6 +750,10 @@ impl AppState {
                 self.window_width = width;
                 self.window_height = height;
             }
+            Message::WindowFocusChanged(focused) => self.handle_window_focus(focused),
+            Message::NotificationClicked(chat_id) => {
+                return self.handle_notification_click(chat_id);
+            }
             Message::ToggleTheme => {
                 self.theme_mode = self.theme_mode.toggled();
             }
@@ -957,6 +973,21 @@ impl AppState {
             iced::window::resize_events()
                 .map(|(_id, size)| Message::WindowResized(size.width, size.height)),
         );
+        subs.push(iced::event::listen_with(
+            |event, _status, _window| match event {
+                iced::Event::Window(iced::window::Event::Focused) => {
+                    Some(Message::WindowFocusChanged(true))
+                }
+                iced::Event::Window(iced::window::Event::Unfocused) => {
+                    Some(Message::WindowFocusChanged(false))
+                }
+                _ => None,
+            },
+        ));
+        subs.push(Subscription::run_with(
+            NotificationClicks(self.notifier.clicks()),
+            notification_click_stream,
+        ));
         subs.push(
             iced::time::every(Duration::from_secs(MEMORY_POLL_INTERVAL_SECS))
                 .map(|_| Message::RefreshMemoryStats),
@@ -1329,6 +1360,7 @@ impl AppState {
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        self.notifier.close_chat(&chat_id);
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
 
@@ -2375,6 +2407,7 @@ impl AppState {
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
             }
+            BackendEvent::LiveMessageReceived(msg) => self.notify_incoming(&msg),
             BackendEvent::MessageSentConfirmed {
                 chat_id,
                 temp_id,

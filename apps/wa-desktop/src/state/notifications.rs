@@ -1,0 +1,484 @@
+use super::preferences::NotificationPrefs;
+use super::summarize_message_content;
+#[cfg(test)]
+use crate::backend::notifier::Notifier;
+use crate::model::{ChatId, ChatSummary, MessageContent, UiMessage};
+use iced::Task;
+use std::hash::{Hash, Hasher};
+#[cfg(test)]
+use std::sync::Arc;
+
+const GENERIC_BODY: &str = "New message";
+const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationRequest {
+    pub chat_id: ChatId,
+    pub title: String,
+    pub body: String,
+    pub play_sound: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusContext {
+    pub window_focused: bool,
+    pub active_chat: Option<ChatId>,
+}
+
+pub fn notification_for(
+    msg: &UiMessage,
+    chat: &ChatSummary,
+    prefs: NotificationPrefs,
+    view: FocusContext,
+) -> Option<NotificationRequest> {
+    if msg.from_me || matches!(msg.content, MessageContent::System(_)) {
+        return None;
+    }
+    if is_muted(chat, wacore::time::now_secs()) {
+        return None;
+    }
+    let enabled = if chat.is_group {
+        prefs.groups
+    } else {
+        prefs.messages
+    };
+    if !enabled {
+        return None;
+    }
+    if view.window_focused && view.active_chat.as_ref() == Some(&chat.id) {
+        return None;
+    }
+
+    let text = if prefs.show_previews {
+        summarize_message_content(&msg.content).0
+    } else {
+        GENERIC_BODY.to_string()
+    };
+    let body = if chat.is_group {
+        format!("{}: {text}", msg.sender_name)
+    } else {
+        text
+    };
+    Some(NotificationRequest {
+        chat_id: chat.id.clone(),
+        title: chat.title.to_string(),
+        body,
+        play_sound: prefs.sounds,
+    })
+}
+
+pub(super) struct NotificationClicks(pub(super) async_channel::Receiver<ChatId>);
+
+impl Hash for NotificationClicks {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "notification-clicks".hash(state);
+    }
+}
+
+pub(super) fn notification_click_stream(
+    feed: &NotificationClicks,
+) -> impl futures::Stream<Item = super::Message> + Send + use<> {
+    futures::stream::unfold(feed.0.clone(), |rx| async move {
+        let chat_id = rx.recv().await.ok()?;
+        Some((super::Message::NotificationClicked(chat_id), rx))
+    })
+}
+
+impl super::AppState {
+    #[cfg(test)]
+    pub fn set_notifier(&mut self, notifier: Arc<dyn Notifier>) {
+        self.notifier = notifier;
+    }
+
+    pub(super) fn handle_window_focus(&mut self, focused: bool) {
+        self.window_focused = focused;
+        if focused && let Some(chat_id) = &self.active_chat_id {
+            self.notifier.close_chat(chat_id);
+        }
+    }
+
+    pub(super) fn notify_incoming(&self, msg: &UiMessage) {
+        let Some(chat) = self.chats.iter().find(|c| c.id == msg.chat_id) else {
+            return;
+        };
+        let view = FocusContext {
+            window_focused: self.window_focused,
+            active_chat: self.active_chat_id.clone(),
+        };
+        if let Some(request) = notification_for(msg, chat, self.account.notifications, view) {
+            self.notifier.show(request);
+        }
+    }
+
+    pub(super) fn handle_notification_click(&mut self, chat_id: ChatId) -> Task<super::Message> {
+        self.handle_select_chat(chat_id);
+        Task::batch([
+            iced::widget::operation::focus(super::COMPOSER_ID),
+            iced::window::latest().and_then(iced::window::gain_focus),
+        ])
+    }
+}
+
+/// Mute end times arrive in seconds from history sync and in milliseconds from app-state sync.
+fn is_muted(chat: &ChatSummary, now_secs: i64) -> bool {
+    chat.is_muted
+        && chat.mute_until_ts.is_none_or(|until| {
+            let until_secs = if until >= FIRST_MILLISECOND_TIMESTAMP {
+                until / 1000
+            } else {
+                until
+            };
+            until_secs > now_secs
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BackendEvent, ThemeMode};
+    use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
+    use crate::state::{AppState, Message};
+    use crate::views::test_support::demo_state_with;
+    use std::sync::Mutex;
+
+    const FAR_FUTURE_SECS: i64 = 4_102_444_800;
+
+    fn chat(id: &str, is_group: bool) -> ChatSummary {
+        let title = if is_group { "Rust Core" } else { "Maya Chen" };
+        ChatSummary {
+            is_group,
+            ..crate::views::test_chat(id, title)
+        }
+    }
+
+    fn incoming(chat: &ChatSummary, text: &str) -> UiMessage {
+        UiMessage {
+            id: "3EB0A1".into(),
+            chat_id: chat.id.clone(),
+            sender_jid: "15550100001@s.whatsapp.net".into(),
+            sender_name: "Maya".into(),
+            sender_color_idx: 0,
+            from_me: false,
+            timestamp: 1_700_000_000,
+            content: MessageContent::Text(text.to_string()),
+            receipt: crate::model::ReceiptStatus::Delivered,
+            is_edited: false,
+            is_starred: false,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        }
+    }
+
+    fn away() -> FocusContext {
+        FocusContext {
+            window_focused: true,
+            active_chat: None,
+        }
+    }
+
+    fn decide(chat: &ChatSummary, msg: &UiMessage) -> Option<NotificationRequest> {
+        notification_for(msg, chat, NotificationPrefs::default(), away())
+    }
+
+    #[test]
+    fn an_incoming_message_notifies_with_the_chat_title_and_its_text() {
+        let chat = chat(CHAT_MAYA, false);
+        let request = decide(&chat, &incoming(&chat, "Lunch at noon?")).expect("notification");
+
+        assert_eq!(
+            request,
+            NotificationRequest {
+                chat_id: chat.id.clone(),
+                title: "Maya Chen".to_string(),
+                body: "Lunch at noon?".to_string(),
+                play_sound: true,
+            }
+        );
+    }
+
+    #[test]
+    fn own_messages_never_notify() {
+        let chat = chat(CHAT_MAYA, false);
+        let mut msg = incoming(&chat, "sent from my phone");
+        msg.from_me = true;
+
+        assert_eq!(decide(&chat, &msg), None);
+    }
+
+    #[test]
+    fn a_chat_muted_forever_stays_silent() {
+        let mut chat = chat(CHAT_MAYA, false);
+        chat.is_muted = true;
+
+        assert_eq!(decide(&chat, &incoming(&chat, "hi")), None);
+    }
+
+    #[test]
+    fn a_chat_muted_until_a_future_time_stays_silent_in_either_unit() {
+        let mut chat = chat(CHAT_MAYA, false);
+        chat.is_muted = true;
+        for until in [FAR_FUTURE_SECS, FAR_FUTURE_SECS * 1000] {
+            chat.mute_until_ts = Some(until);
+            assert_eq!(decide(&chat, &incoming(&chat, "hi")), None, "{until}");
+        }
+    }
+
+    #[test]
+    fn an_expired_mute_notifies_again_in_either_unit() {
+        let mut chat = chat(CHAT_MAYA, false);
+        chat.is_muted = true;
+        for until in [1_600_000_000, 1_600_000_000_000] {
+            chat.mute_until_ts = Some(until);
+            assert!(decide(&chat, &incoming(&chat, "hi")).is_some(), "{until}");
+        }
+    }
+
+    #[test]
+    fn groups_off_silences_groups_but_not_direct_chats() {
+        let prefs = NotificationPrefs {
+            groups: false,
+            ..NotificationPrefs::default()
+        };
+        let group = chat(CHAT_RUST_CORE, true);
+        let direct = chat(CHAT_MAYA, false);
+
+        assert_eq!(
+            notification_for(&incoming(&group, "hi"), &group, prefs, away()),
+            None
+        );
+        assert!(notification_for(&incoming(&direct, "hi"), &direct, prefs, away()).is_some());
+    }
+
+    #[test]
+    fn messages_off_silences_direct_chats_but_not_groups() {
+        let prefs = NotificationPrefs {
+            messages: false,
+            ..NotificationPrefs::default()
+        };
+        let group = chat(CHAT_RUST_CORE, true);
+        let direct = chat(CHAT_MAYA, false);
+
+        assert_eq!(
+            notification_for(&incoming(&direct, "hi"), &direct, prefs, away()),
+            None
+        );
+        assert!(notification_for(&incoming(&group, "hi"), &group, prefs, away()).is_some());
+    }
+
+    #[test]
+    fn the_open_chat_stays_silent_only_while_the_window_is_focused() {
+        let chat = chat(CHAT_MAYA, false);
+        let msg = incoming(&chat, "hi");
+        let open_chat = |window_focused| FocusContext {
+            window_focused,
+            active_chat: Some(chat.id.clone()),
+        };
+
+        assert_eq!(
+            notification_for(&msg, &chat, NotificationPrefs::default(), open_chat(true)),
+            None
+        );
+        assert!(
+            notification_for(&msg, &chat, NotificationPrefs::default(), open_chat(false)).is_some()
+        );
+    }
+
+    #[test]
+    fn another_chat_notifies_even_while_the_window_is_focused() {
+        let chat = chat(CHAT_MAYA, false);
+        let view = FocusContext {
+            window_focused: true,
+            active_chat: Some(ChatId::from(CHAT_RUST_CORE)),
+        };
+
+        assert!(
+            notification_for(
+                &incoming(&chat, "hi"),
+                &chat,
+                NotificationPrefs::default(),
+                view
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn previews_off_replaces_the_text_with_a_generic_body() {
+        let chat = chat(CHAT_MAYA, false);
+        let prefs = NotificationPrefs {
+            show_previews: false,
+            ..NotificationPrefs::default()
+        };
+
+        let request =
+            notification_for(&incoming(&chat, "secret plans"), &chat, prefs, away()).expect("some");
+
+        assert_eq!(request.body, "New message");
+    }
+
+    #[test]
+    fn a_group_body_starts_with_the_sender_name() {
+        let chat = chat(CHAT_RUST_CORE, true);
+
+        let request = decide(&chat, &incoming(&chat, "release is out")).expect("notification");
+
+        assert_eq!(request.title, "Rust Core");
+        assert_eq!(request.body, "Maya: release is out");
+    }
+
+    #[test]
+    fn sounds_off_asks_for_a_silent_notification() {
+        let chat = chat(CHAT_MAYA, false);
+        let prefs = NotificationPrefs {
+            sounds: false,
+            ..NotificationPrefs::default()
+        };
+
+        let request = notification_for(&incoming(&chat, "hi"), &chat, prefs, away()).expect("some");
+
+        assert!(!request.play_sound);
+    }
+
+    #[test]
+    fn system_notices_never_notify() {
+        let chat = chat(CHAT_RUST_CORE, true);
+        let mut msg = incoming(&chat, "");
+        msg.content = MessageContent::System("Maya added Owen".to_string());
+
+        assert_eq!(decide(&chat, &msg), None);
+    }
+
+    #[derive(Default)]
+    struct RecordingNotifier {
+        shown: Mutex<Vec<NotificationRequest>>,
+        closed: Mutex<Vec<ChatId>>,
+    }
+
+    impl RecordingNotifier {
+        fn shown(&self) -> Vec<NotificationRequest> {
+            self.shown.lock().expect("shown").clone()
+        }
+
+        fn closed(&self) -> Vec<ChatId> {
+            self.closed.lock().expect("closed").clone()
+        }
+    }
+
+    impl Notifier for RecordingNotifier {
+        fn show(&self, request: NotificationRequest) {
+            self.shown.lock().expect("shown").push(request);
+        }
+
+        fn close_chat(&self, chat_id: &ChatId) {
+            self.closed.lock().expect("closed").push(chat_id.clone());
+        }
+
+        fn clicks(&self) -> async_channel::Receiver<ChatId> {
+            async_channel::bounded(1).1
+        }
+    }
+
+    fn watched_state(label: &str) -> (AppState, Arc<RecordingNotifier>) {
+        let mut state = demo_state_with(label, ThemeMode::Dark, true);
+        let notifier = Arc::new(RecordingNotifier::default());
+        state.set_notifier(notifier.clone());
+        (state, notifier)
+    }
+
+    fn live_message(state: &AppState, chat_id: &str, text: &str) -> BackendEvent {
+        let chat = state
+            .chats
+            .iter()
+            .find(|c| c.id.as_str() == chat_id)
+            .expect("demo chat");
+        BackendEvent::LiveMessageReceived(Box::new(incoming(chat, text)))
+    }
+
+    fn receive(state: &mut AppState, event: BackendEvent) {
+        let _ = state.update(Message::BackendEvent(Box::new(event)));
+    }
+
+    #[test]
+    fn a_live_message_in_another_chat_shows_a_notification() {
+        let (mut state, notifier) = watched_state("notify_other_chat");
+        let event = live_message(&state, CHAT_OWEN, "are you coming?");
+
+        receive(&mut state, event);
+
+        let shown = notifier.shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].chat_id, ChatId::from(CHAT_OWEN));
+        assert_eq!(shown[0].body, "are you coming?");
+    }
+
+    #[test]
+    fn a_live_message_in_the_open_chat_is_silent_until_the_window_loses_focus() {
+        let (mut state, notifier) = watched_state("notify_open_chat");
+        let event = live_message(&state, CHAT_MAYA, "hello");
+
+        receive(&mut state, event.clone());
+        assert!(notifier.shown().is_empty());
+
+        let _ = state.update(Message::WindowFocusChanged(false));
+        receive(&mut state, event);
+        assert_eq!(notifier.shown().len(), 1);
+    }
+
+    #[test]
+    fn the_notification_settings_decide_whether_a_live_message_notifies() {
+        let (mut state, notifier) = watched_state("notify_settings");
+        let event = live_message(&state, CHAT_OWEN, "hi");
+        receive(&mut state, event.clone());
+        assert_eq!(notifier.shown().len(), 1);
+
+        state.account.notifications.messages = false;
+        receive(&mut state, event);
+
+        assert_eq!(notifier.shown().len(), 1);
+    }
+
+    #[test]
+    fn stored_messages_never_notify() {
+        let (mut state, notifier) = watched_state("notify_stored");
+        let BackendEvent::LiveMessageReceived(message) = live_message(&state, CHAT_OWEN, "old")
+        else {
+            unreachable!()
+        };
+
+        receive(&mut state, BackendEvent::MessageUpserted(message));
+
+        assert!(notifier.shown().is_empty());
+    }
+
+    #[test]
+    fn opening_a_chat_closes_its_notifications() {
+        let (mut state, notifier) = watched_state("notify_open_closes");
+
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+
+        assert_eq!(notifier.closed(), vec![ChatId::from(CHAT_OWEN)]);
+    }
+
+    #[test]
+    fn focusing_the_window_closes_the_notifications_of_the_open_chat() {
+        let (mut state, notifier) = watched_state("notify_focus_closes");
+        let _ = state.update(Message::WindowFocusChanged(false));
+        assert!(notifier.closed().is_empty());
+
+        let _ = state.update(Message::WindowFocusChanged(true));
+
+        assert_eq!(notifier.closed(), vec![ChatId::from(CHAT_MAYA)]);
+    }
+
+    #[test]
+    fn clicking_a_notification_opens_its_chat() {
+        let (mut state, notifier) = watched_state("notify_click");
+        assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_MAYA)));
+
+        let _ = state.update(Message::NotificationClicked(ChatId::from(CHAT_OWEN)));
+
+        assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_OWEN)));
+        assert_eq!(notifier.closed(), vec![ChatId::from(CHAT_OWEN)]);
+    }
+}

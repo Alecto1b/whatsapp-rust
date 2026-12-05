@@ -578,8 +578,13 @@ impl BridgeContext {
                             .await
                             {
                                 let labelled = self.labelled(ui_msg).await;
+                                let alert =
+                                    inbound::alerts_user(&inbound.info).then(|| labelled.clone());
                                 self.emit(BackendEvent::MessageUpserted(labelled));
                                 self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
+                                if let Some(message) = alert {
+                                    self.emit(BackendEvent::LiveMessageReceived(message));
+                                }
                                 refreshed_chats = true;
                             }
                         }

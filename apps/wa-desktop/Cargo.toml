@@ -42,6 +42,7 @@ image = { version = "0.25", default-features = false, features = [
     "gif",
 ] }
 log = { workspace = true }
+notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 open = "5"
 portable-atomic = { workspace = true }
 rfd = "0.18"
