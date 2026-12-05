@@ -55,6 +55,21 @@ pub enum Icon {
     GroupSilhouette,
     BubbleTailIn,
     BubbleTailOut,
+    ChevronDown,
+    NewChat,
+    Heart,
+    Camera,
+    Unread,
+    EmojiNature,
+    EmojiFood,
+    EmojiActivity,
+    EmojiTravel,
+    EmojiObjects,
+    EmojiSymbols,
+    EmojiFlags,
+    Event,
+    Sticker,
+    Key,
 }
 
 impl Icon {
@@ -109,6 +124,21 @@ impl Icon {
         Self::GroupSilhouette,
         Self::BubbleTailIn,
         Self::BubbleTailOut,
+        Self::ChevronDown,
+        Self::NewChat,
+        Self::Heart,
+        Self::Camera,
+        Self::Unread,
+        Self::EmojiNature,
+        Self::EmojiFood,
+        Self::EmojiActivity,
+        Self::EmojiTravel,
+        Self::EmojiObjects,
+        Self::EmojiSymbols,
+        Self::EmojiFlags,
+        Self::Event,
+        Self::Sticker,
+        Self::Key,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -163,6 +193,21 @@ impl Icon {
             Self::GroupSilhouette => SVG_GROUP_SILHOUETTE,
             Self::BubbleTailIn => SVG_BUBBLE_TAIL_IN,
             Self::BubbleTailOut => SVG_BUBBLE_TAIL_OUT,
+            Self::ChevronDown => SVG_CHEVRON_DOWN,
+            Self::NewChat => SVG_NEW_CHAT,
+            Self::Heart => SVG_HEART,
+            Self::Camera => SVG_CAMERA,
+            Self::Unread => SVG_UNREAD,
+            Self::EmojiNature => SVG_EMOJI_NATURE,
+            Self::EmojiFood => SVG_EMOJI_FOOD,
+            Self::EmojiActivity => SVG_EMOJI_ACTIVITY,
+            Self::EmojiTravel => SVG_EMOJI_TRAVEL,
+            Self::EmojiObjects => SVG_EMOJI_OBJECTS,
+            Self::EmojiSymbols => SVG_EMOJI_SYMBOLS,
+            Self::EmojiFlags => SVG_EMOJI_FLAGS,
+            Self::Event => SVG_EVENT,
+            Self::Sticker => SVG_STICKER,
+            Self::Key => SVG_KEY,
         }
     }
 
@@ -195,15 +240,21 @@ pub fn icon<'a>(kind: Icon, size: f32, color: Color) -> Svg<'a> {
         })
 }
 
-const SVG_WHATSAPP_LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91S17.5 2 12.04 2zm0 18.14c-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.37c0-4.54 3.7-8.24 8.25-8.24 4.54 0 8.24 3.7 8.24 8.24 0 4.55-3.7 8.23-8.24 8.23zm4.52-6.17c-.25-.12-1.47-.72-1.7-.81-.22-.08-.39-.12-.55.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.12-1.05-.39-2-1.23-.74-.66-1.24-1.47-1.38-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.41.08-.17.04-.31-.02-.44-.06-.12-.55-1.34-.76-1.83-.2-.48-.4-.42-.55-.43h-.47c-.17 0-.44.06-.66.31-.23.25-.87.85-.87 2.07s.89 2.4 1.01 2.57c.12.17 1.75 2.67 4.24 3.75.59.26 1.06.41 1.42.52.6.19 1.14.16 1.57.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.08.15-1.18-.06-.1-.23-.17-.48-.29z"/></svg>"##;
+const SVG_EVENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>"##;
 
-const SVG_CHATS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-3 10H7v-2h10v2zm0-4H7V6h10v2z"/></svg>"##;
+const SVG_STICKER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13V8a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v8a4 4 0 0 0 4 4h5l7-7z"/><path d="M20 13h-4a3 3 0 0 0-3 3v4"/></svg>"##;
 
-const SVG_STATUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 0 1 8.49 6"/><path d="M20.49 15A9 9 0 0 1 12 21"/><path d="M9 20.49A9 9 0 0 1 3.51 15"/><path d="M3.51 9A9 9 0 0 1 9 3.51"/><circle cx="12" cy="12" r="2.2" fill="#FFFFFF" stroke="none"/></svg>"##;
+const SVG_KEY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="12" r="4"/><path d="M11 12h11M18 12v4M22 12v3"/></svg>"##;
 
-const SVG_CHANNELS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 4L9 8H5a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4l10 4V4z"/><path d="M7 16v4a1 1 0 0 0 1 1h2"/></svg>"##;
+const SVG_WHATSAPP_LOGO: &[u8] =br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91S17.5 2 12.04 2zm0 18.14c-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.37c0-4.54 3.7-8.24 8.25-8.24 4.54 0 8.24 3.7 8.24 8.24 0 4.55-3.7 8.23-8.24 8.23zm4.52-6.17c-.25-.12-1.47-.72-1.7-.81-.22-.08-.39-.12-.55.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.12-1.05-.39-2-1.23-.74-.66-1.24-1.47-1.38-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.41.08-.17.04-.31-.02-.44-.06-.12-.55-1.34-.76-1.83-.2-.48-.4-.42-.55-.43h-.47c-.17 0-.44.06-.66.31-.23.25-.87.85-.87 2.07s.89 2.4 1.01 2.57c.12.17 1.75 2.67 4.24 3.75.59.26 1.06.41 1.42.52.6.19 1.14.16 1.57.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.08.15-1.18-.06-.1-.23-.17-.48-.29z"/></svg>"##;
 
-const SVG_COMMUNITIES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="3"/><circle cx="5.5" cy="9.5" r="2.2"/><circle cx="18.5" cy="9.5" r="2.2"/><path d="M7 19c0-2.8 2.2-5 5-5s5 2.2 5 5"/><path d="M2 19c0-2 1.4-3.6 3.3-4"/><path d="M22 19c0-2-1.4-3.6-3.3-4"/></svg>"##;
+const SVG_CHATS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path fill-rule="evenodd" d="M2 4h18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.5L1.1 5.5C.7 4.8 1.1 4 2 4zM8 9a1 1 0 0 0 0 2h9a1 1 0 0 0 0-2zM8 13a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2z"/></svg>"##;
+
+const SVG_STATUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><path d="M3.2 14.8A9.25 9.25 0 0 1 10 3"/><path d="M14 3a9.25 9.25 0 0 1 6.8 11.8"/><path d="M18.6 18.4a9.25 9.25 0 0 1-13.2 0"/><circle cx="12" cy="12" r="5"/></svg>"##;
+
+const SVG_CHANNELS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 16.6L3 21l4.4-1.2a9 9 0 1 0-3-3.2z"/><path d="M8 9.2q-1.8 2.8 0 5.6M16 9.2q1.8 2.8 0 5.6"/><circle cx="12" cy="12" r="1.5" fill="#FFFFFF" stroke="none"/></svg>"##;
+
+const SVG_COMMUNITIES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><circle cx="12" cy="7.4" r="2.3" fill="none" stroke="#FFFFFF" stroke-width="2"/><path d="M7 18v-1.5c0-2 2.2-3 5-3s5 1 5 3V18z" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/><circle cx="4.4" cy="9.4" r="2.5"/><circle cx="19.6" cy="9.4" r="2.5"/><path d="M4.5 13.4C1.8 13.5 0 14.9 0 16.8V19h4v-2.5c0-1.2.1-2.2.5-3.1zM19.5 13.4c2.7.1 4.5 1.5 4.5 3.4V19h-4v-2.5c0-1.2-.1-2.2-.5-3.1z"/></svg>"##;
 
 const SVG_ARCHIVED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 13h4"/></svg>"##;
 
@@ -294,6 +345,30 @@ const SVG_GROUP_SILHOUETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg"
 const SVG_BUBBLE_TAIL_IN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M24 0H9C5.5 0 4.5 2.8 6.6 5.6L24 26z"/></svg>"##;
 
 const SVG_BUBBLE_TAIL_OUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M0 0h15c3.5 0 4.5 2.8 2.4 5.6L0 26z"/></svg>"##;
+
+const SVG_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>"##;
+
+const SVG_NEW_CHAT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path fill-rule="evenodd" d="M2 4h18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.5L1.1 5.5C.7 4.8 1.1 4 2 4zM12.5 8a1 1 0 0 0-1 1v2h-2a1 1 0 0 0 0 2h2v2a1 1 0 0 0 2 0v-2h2a1 1 0 0 0 0-2h-2V9a1 1 0 0 0-1-1z"/></svg>"##;
+
+const SVG_EMOJI_NATURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8"><circle cx="9" cy="8" r="2.6"/><circle cx="5.5" cy="13" r="2.6"/><circle cx="12.5" cy="13" r="2.6"/><circle cx="9" cy="18" r="2.6"/><path d="M18 3.500l.9 2.100 2.100.9-2.100.9-.9 2.100-.9-2.100-2.100-.9 2.100-.9z" stroke-linejoin="round"/></svg>"##;
+
+const SVG_EMOJI_FOOD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h11v9a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM16 7h2a2.500 2.500 0 0 1 0 5h-2M4 20h14M8 8h4v4H8z"/></svg>"##;
+
+const SVG_EMOJI_ACTIVITY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3v18M5.600 5.600c4 3.300 4 9.500 0 12.800M18.400 5.600c-4 3.300-4 9.500 0 12.800"/></svg>"##;
+
+const SVG_EMOJI_TRAVEL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17v-5l2.200-6h11.600l2.200 6v5zM4 12h16M6 17v2.500M18 17v2.500"/><path d="M7.500 14.600h.1M16.500 14.600h.1" stroke-width="2.600"/></svg>"##;
+
+const SVG_EMOJI_OBJECTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 16.500c0-2-3-3.500-3-7a6 6 0 0 1 12 0c0 3.500-3 5-3 7zM9.500 19.500h5M10.500 22h3M12 16v-5"/></svg>"##;
+
+const SVG_EMOJI_SYMBOLS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7M6.500 5v5M15 9.500V4l5-1M4 20l6-6M20 20c-2-2-5-4-5-5.500a1.500 1.500 0 0 1 3 0c0 3-4 1.500-4 4s3 2.500 6-1"/><circle cx="4.800" cy="14.800" r="1"/><circle cx="9.200" cy="19.200" r="1"/><circle cx="13.500" cy="9.500" r="1.400"/></svg>"##;
+
+const SVG_EMOJI_FLAGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21V4M6 5h7l1 2h5v8h-6l-1-2H6"/></svg>"##;
+
+const SVG_HEART: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7.5-4.6-9-9.5C2 7 4.3 4.5 7.3 4.5c2 0 3.7 1.100 4.700 2.800 1-1.700 2.700-2.800 4.700-2.800 3 0 5.300 2.500 4.300 6-1.500 4.900-9 9.500-9 9.500z"/></svg>"##;
+
+const SVG_CAMERA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>"##;
+
+const SVG_UNREAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5H5a2 2 0 0 0-2 2v13l4-3h12a2 2 0 0 0 2-2v-3"/><circle cx="19" cy="6" r="2.6" fill="#FFFFFF" stroke="none"/></svg>"##;
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,26 @@
+pub mod api;
+pub mod calls;
+pub mod capture;
 pub mod client_bridge;
 pub mod media_cache;
+pub mod media_prep;
+pub mod outbound;
 pub mod store;
+
+#[cfg(test)]
+pub mod test_support {
+    use std::path::PathBuf;
+
+    pub fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wa_desktop_{label}_{}_{}",
+            std::process::id(),
+            wacore::time::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+}
 
 use crate::backend::media_cache::MediaCache;
 use crate::backend::store::UiCacheStore;

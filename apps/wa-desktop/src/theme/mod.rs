@@ -15,6 +15,8 @@ pub const AVATAR_COLOR_COUNT: usize = 11;
 // requested family only on an exact weight match, so name a family and stick to
 // Regular, Medium and Bold: Noto Sans often ships without SemiBold.
 pub const UI_FONT: Font = Font::with_name("Noto Sans");
+// Without it, fallback picks monochrome symbol fonts for many faces.
+pub const EMOJI_FONT: Font = Font::with_name("Noto Color Emoji");
 
 pub mod typography {
     pub const PAIRING_HEADING: f32 = 28.0;
@@ -23,14 +25,17 @@ pub mod typography {
     pub const CHAT_TITLE: f32 = 16.0;
     pub const CONV_HEADER_TITLE: f32 = 16.0;
     pub const SECTION_TITLE: f32 = 15.0;
-    pub const MESSAGE_BODY: f32 = 14.5;
+    pub const MESSAGE_BODY: f32 = 14.2;
+    pub const MESSAGE_LINE_HEIGHT: f32 = 20.0;
     pub const COMPOSER: f32 = 14.5;
     pub const CHAT_PREVIEW: f32 = 13.5;
     pub const INFO_META: f32 = 13.5;
-    pub const FILTER_CHIP: f32 = 13.0;
+    pub const FILTER_CHIP: f32 = 13.33;
     pub const CONV_SUBTITLE: f32 = 12.5;
     pub const QUOTE_BODY: f32 = 12.5;
     pub const DATE_PILL: f32 = 12.0;
+    pub const DATE_SEPARATOR: f32 = 12.5;
+    pub const MENU_ITEM: f32 = 14.0;
     pub const CHAT_TIME: f32 = 12.0;
     pub const E2E_NOTICE: f32 = 12.0;
     pub const QUOTE_SENDER: f32 = 12.0;
@@ -54,10 +59,11 @@ pub mod spacing {
 pub mod radius {
     pub const XS: f32 = 4.0;
     pub const QUOTE: f32 = 6.0;
-    pub const BUBBLE: f32 = 8.0;
+    pub const BUBBLE: f32 = 7.5;
     pub const CARD: f32 = 10.0;
     pub const CHAT_ROW: f32 = 12.0;
-    pub const COMPOSER: f32 = 24.0;
+    pub const MENU: f32 = 16.0;
+    pub const COMPOSER: f32 = 26.0;
     pub const PAIRING_CARD: f32 = 25.0;
     pub const PILL: f32 = 9999.0;
 }
@@ -65,15 +71,16 @@ pub mod radius {
 pub mod layout {
     pub const NAV_RAIL_WIDTH: f32 = 64.0;
     pub const NAV_RAIL_COMPACT_WIDTH: f32 = 56.0;
-    pub const CHAT_LIST_MIN_WIDTH: f32 = 300.0;
-    pub const CHAT_LIST_DEFAULT_WIDTH: f32 = 360.0;
-    pub const CHAT_LIST_MAX_WIDTH: f32 = 420.0;
-    pub const HEADER_HEIGHT: f32 = 60.0;
+    pub const HEADER_HEIGHT: f32 = 64.0;
+    pub const HEADER_BUTTON: f32 = 40.0;
+    pub const HEADER_ICON: f32 = 24.0;
     pub const COMPOSER_TRAY_HEIGHT: f32 = 62.0;
-    pub const COMPOSER_INPUT_HEIGHT: f32 = 46.0;
+    pub const COMPOSER_MIN_HEIGHT: f32 = 52.0;
+    pub const QUOTE_BAR_WIDTH: f32 = 4.0;
     pub const SEARCH_BAR_HEIGHT: f32 = 40.0;
     pub const CHAT_ROW_HEIGHT: f32 = 72.0;
-    pub const INFO_DRAWER_WIDTH: f32 = 340.0;
+    pub const FILTER_CHIP_HEIGHT: f32 = 32.0;
+    pub const MENU_ROW_HEIGHT: f32 = 36.0;
     pub const AVATAR_SM: f32 = 30.0;
     pub const AVATAR_HEADER: f32 = 40.0;
     pub const AVATAR_ROW: f32 = 48.0;
@@ -166,7 +173,7 @@ pub const DARK_PALETTE: WaPalette = WaPalette {
     bubble_e2e_bg: rgb(0x1D1F1F),
     bubble_e2e_fg: rgb(0xFFD279),
     wallpaper_bg: rgb(0x161717),
-    wallpaper_doodle: rgba(0xFFFFFF, 0.05),
+    wallpaper_doodle: rgba(0xFFFFFF, 0.06),
     composer_tray: rgb(0x161717),
     composer_input: rgb(0x242626),
     accent: rgb(0x21C063),
@@ -371,7 +378,7 @@ mod tests {
         assert_rgb_eq(p.text_primary, 0xFAFAFA);
         assert_rgb_eq(p.tick_read, 0x53BDEB);
         assert_rgb_eq(p.danger, 0xFB5061);
-        assert!((p.wallpaper_doodle.a - 0.05).abs() < 1e-5);
+        assert!((p.wallpaper_doodle.a - 0.06).abs() < 1e-5);
         assert!((p.border_divider.a - 0.10).abs() < 1e-5);
     }
 

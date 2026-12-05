@@ -8,15 +8,17 @@ publish = false
 description = "RAM-efficient pure-Rust WhatsApp Web desktop client built on whatsapp-rust"
 
 [features]
-default = []
+default = ["gpu"]
 gpu = ["iced/wgpu"]
 
 [dependencies]
 async-channel = { workspace = true }
+base64 = { workspace = true }
 bytes = { workspace = true }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { workspace = true }
 diesel = { workspace = true }
+emojis = "0.9"
 env_logger = { workspace = true }
 futures = { workspace = true, features = ["std"] }
 iced = { version = "0.14", default-features = false, features = [
@@ -40,11 +42,15 @@ image = { version = "0.25", default-features = false, features = [
     "gif",
 ] }
 log = { workspace = true }
+open = "5"
 portable-atomic = { workspace = true }
+rfd = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
+phonenumber = "0.3.10"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
+unicode-segmentation = "1"
 wacore = { workspace = true }
 wacore-binary = { workspace = true }
 waproto = { workspace = true }
@@ -53,7 +59,17 @@ whatsapp-rust = { path = "../..", default-features = false, features = [
     "tokio-transport",
     "ureq-client",
     "tokio-native",
+    "voip",
 ] }
+cpal = "0.18"
+ringbuf = "0.6"
+rubato = "5.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+iced_test = "0.14"
 
 [lints]
 workspace = true

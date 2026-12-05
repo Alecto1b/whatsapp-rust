@@ -1,0 +1,91 @@
+use super::super::test_support::{demo_state, interact, press, send_text};
+use crate::model::{ChatId, MessageContent};
+use crate::state::compose::ComposeAction;
+use crate::state::demo_seed::CHAT_OWEN;
+use crate::state::edit_draft::{EDIT_INPUT_ID, EditAction};
+use crate::state::selection::{ForwardAction, SelectionAction};
+use crate::state::{AppState, Message};
+use iced::Element;
+use iced::keyboard::Modifiers;
+use iced::keyboard::key::Named;
+
+fn dialog(state: &AppState) -> Element<'_, Message> {
+    super::view(state).expect("an open dialog")
+}
+
+#[test]
+fn enter_in_the_edit_dialog_saves_the_message() {
+    let mut state = demo_state("dialog_edit");
+    let id = send_text(&mut state, "tpyo");
+    let _ = state.update(Message::Edit(EditAction::Open(id.clone())));
+    state.type_edit("typo");
+
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(EDIT_INPUT_ID))
+            .expect("input");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+
+    let edited = state.messages.iter().find(|m| m.id == id).expect("message");
+    assert_eq!(edited.content, MessageContent::Text("typo".into()));
+    assert!(state.edit_draft.is_none());
+}
+
+#[test]
+fn clicking_a_chat_in_the_forward_dialog_targets_it() {
+    let mut state = demo_state("dialog_forward");
+    let id = send_text(&mut state, "pass it on");
+    let owen = ChatId::from(CHAT_OWEN);
+    let title = state
+        .chats
+        .iter()
+        .find(|chat| chat.id == owen)
+        .map(|chat| chat.title.to_string())
+        .expect("chat");
+    let _ = state.update(Message::Forward(ForwardAction::Open(vec![id])));
+    let _ = state.update(Message::Forward(ForwardAction::QueryChanged(
+        title.to_lowercase(),
+    )));
+
+    interact(&mut state, dialog, |ui| {
+        ui.click(title.as_str()).expect("target");
+    });
+
+    assert_eq!(state.forward.map(|draft| draft.targets), Some(vec![owen]));
+}
+
+#[test]
+fn deleting_a_selection_asks_first() {
+    let mut state = demo_state("dialog_delete");
+    let id = send_text(&mut state, "remove me");
+    let _ = state.update(Message::Selection(SelectionAction::Start(Some(id.clone()))));
+    assert!(super::view(&state).is_none());
+    let _ = state.update(Message::Selection(SelectionAction::RequestDelete));
+    assert!(state.messages.iter().any(|m| m.id == id));
+
+    interact(&mut state, dialog, |ui| {
+        ui.click("Delete for me").expect("confirm");
+    });
+
+    assert!(!state.messages.iter().any(|m| m.id == id));
+    assert!(state.selection.is_none());
+}
+
+#[test]
+fn the_poll_dialog_adds_options_and_closes_on_cancel() {
+    let mut state = demo_state("dialog_poll");
+    let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+
+    interact(&mut state, dialog, |ui| {
+        ui.click("Add option").expect("add");
+    });
+    assert_eq!(
+        state.drafts.poll.as_ref().map(|poll| poll.options.len()),
+        Some(3)
+    );
+
+    interact(&mut state, dialog, |ui| {
+        ui.click("Cancel").expect("cancel");
+    });
+    assert!(state.drafts.poll.is_none());
+}

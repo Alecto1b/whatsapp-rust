@@ -1,0 +1,387 @@
+//! Layers drawn above the shell: status viewer, photo viewer, confirmations and toasts.
+
+use super::avatar::{AvatarSubject, avatar};
+use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp};
+use crate::model::{Confirmation, StatusItem, ThemeMode};
+use crate::state::{AppState, Message};
+use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
+use iced::alignment::{Horizontal, Vertical};
+use iced::border::{self, Border};
+use iced::widget::{Button, button, column, container, image, opaque, row, space, text};
+use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
+use std::path::Path;
+
+const VIEWER_BACKDROP: Color = Color::from_rgb(0.04, 0.04, 0.05);
+const STATUS_COLUMN_WIDTH: f32 = 460.0;
+const DIALOG_WIDTH: f32 = 420.0;
+const PROGRESS_STEPS: u16 = 1000;
+const CHECK_SIZE: f32 = 20.0;
+
+fn viewer_button<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let tint = if on_press.is_some() {
+        Color::WHITE
+    } else {
+        Color::TRANSPARENT
+    };
+    button(icon(kind, 22.0, tint))
+        .padding(spacing::SM)
+        .style(styles::icon_button(mode))
+        .on_press_maybe(on_press)
+        .into()
+}
+
+fn progress_bar<'a>(progress: f32) -> Element<'a, Message> {
+    let filled = (progress.clamp(0.0, 1.0) * f32::from(PROGRESS_STEPS)) as u16;
+    let segment = |portion: u16, alpha: f32| {
+        (portion > 0).then(|| {
+            container(space())
+                .width(Length::FillPortion(portion))
+                .height(Length::Fixed(3.0))
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha))),
+                    ..Default::default()
+                })
+        })
+    };
+    row![]
+        .push(segment(filled, 1.0))
+        .push(segment(PROGRESS_STEPS - filled, 0.3))
+        .width(Length::Fill)
+        .into()
+}
+
+pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let now_ts = wacore::time::now_secs();
+    let channel = |shift: u32| ((status.bg_color_hex >> shift) & 0xFF) as f32 / 255.0;
+    let background = Color::from_rgb(channel(16), channel(8), channel(0));
+
+    let header = row![
+        avatar(mode, AvatarSubject::Person, None, layout::AVATAR_HEADER),
+        column![
+            text(status.author_name.as_ref())
+                .size(typography::SECTION_TITLE)
+                .font(FONT_MEDIUM)
+                .color(Color::WHITE)
+                .shaping(text::Shaping::Advanced),
+            text(format_chat_timestamp(status.timestamp, now_ts))
+                .size(typography::CHAT_TIME)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
+        ]
+        .spacing(spacing::XXS),
+    ]
+    .spacing(spacing::MD)
+    .align_y(Alignment::Center);
+
+    let story = container(
+        text(&status.text_preview)
+            .size(26.0)
+            .color(Color::WHITE)
+            .align_x(Horizontal::Center)
+            .shaping(text::Shaping::Advanced),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(spacing::XXL)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(background)),
+        border: border::rounded(radius::CARD),
+        ..Default::default()
+    });
+
+    let center = column![progress_bar(state.status_progress()), header, story]
+        .spacing(spacing::MD)
+        .width(Length::Fixed(STATUS_COLUMN_WIDTH))
+        .height(Length::Fill);
+
+    let neighbour = |step: isize| state.adjacent_status(step).map(Message::SelectStatus);
+    let stage = row![
+        viewer_button(mode, Icon::Back, neighbour(-1)),
+        center,
+        viewer_button(mode, Icon::ChevronRight, neighbour(1)),
+    ]
+    .spacing(spacing::XL)
+    .align_y(Alignment::Center)
+    .height(Length::Fill);
+
+    let close = container(viewer_button(
+        mode,
+        Icon::Close,
+        Some(Message::CloseStatusViewer),
+    ))
+    .width(Length::Fill)
+    .align_x(Horizontal::Right);
+
+    full_screen(
+        column![close, stage]
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+}
+
+pub fn lightbox<'a>(mode: ThemeMode, path: &'a Path) -> Element<'a, Message> {
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Media preview");
+
+    let header = row![
+        text(label)
+            .size(typography::SECTION_TITLE)
+            .color(Color::WHITE)
+            .width(Length::Fill),
+        viewer_button(mode, Icon::Close, Some(Message::CloseLightbox)),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center);
+
+    full_screen(
+        column![
+            header,
+            image(image::Handle::from_path(path))
+                .content_fit(ContentFit::Contain)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
+fn full_screen<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    opaque(
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(spacing::LG)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(VIEWER_BACKDROP)),
+                ..Default::default()
+            }),
+    )
+}
+
+struct ConfirmCopy {
+    title: String,
+    body: &'static str,
+    action: &'static str,
+}
+
+fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
+    let title_of = |id| {
+        state
+            .chats
+            .iter()
+            .find(|chat| &chat.id == id)
+            .map_or("this chat", |chat| chat.title.as_ref())
+    };
+    match confirmation {
+        Confirmation::ClearChat(_) => ConfirmCopy {
+            title: "Clear this chat?".to_string(),
+            body: "All messages in this chat will be removed. This can't be undone.",
+            action: "Clear chat",
+        },
+        Confirmation::DeleteChat(id) => ConfirmCopy {
+            title: format!("Delete chat with {}?", title_of(id)),
+            body: "The chat and its messages will be removed. This can't be undone.",
+            action: "Delete chat",
+        },
+        Confirmation::BlockChat(id) => ConfirmCopy {
+            title: format!("Block {}?", title_of(id)),
+            body: "Blocked contacts can no longer send you messages.",
+            action: "Block",
+        },
+        Confirmation::LeaveGroup(id) => ConfirmCopy {
+            title: format!("Exit \"{}\" group?", title_of(id)),
+            body: "You will stop receiving messages from this group.",
+            action: "Exit group",
+        },
+        Confirmation::Logout => ConfirmCopy {
+            title: "Log out?".to_string(),
+            body: "You will need to link this device again to use it.",
+            action: "Log out",
+        },
+    }
+}
+
+pub fn confirm_dialog<'a>(state: &AppState, confirmation: &Confirmation) -> Element<'a, Message> {
+    let copy = confirm_copy(state, confirmation);
+    confirm_card(
+        state.theme_mode,
+        copy.title,
+        copy.body,
+        Message::CancelConfirm,
+        (copy.action, Message::Confirm),
+    )
+}
+
+pub fn confirm_card<'a>(
+    mode: ThemeMode,
+    title: String,
+    body: &'static str,
+    cancel: Message,
+    (action_label, action): (&'static str, Message),
+) -> Element<'a, Message> {
+    let p = palette(mode);
+    let buttons = row![
+        space::horizontal(),
+        pill_button("Cancel")
+            .style(styles::secondary_pill_button(mode))
+            .on_press(cancel),
+        pill_button(action_label)
+            .style(styles::primary_pill_button(mode))
+            .on_press(action),
+    ]
+    .spacing(spacing::SM)
+    .width(Length::Fill);
+
+    modal(
+        mode,
+        DIALOG_WIDTH,
+        column![
+            text(title)
+                .size(typography::PANEL_HEADER)
+                .font(FONT_BOLD)
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+            text(body)
+                .size(typography::CHAT_PREVIEW)
+                .color(p.text_secondary),
+            buttons,
+        ]
+        .spacing(spacing::LG),
+    )
+}
+
+pub fn pill_button<'a>(label: &'static str) -> Button<'a, Message> {
+    button(text(label).size(typography::CHAT_PREVIEW).font(FONT_MEDIUM))
+        .padding(Padding::from([9.0, spacing::XL]))
+}
+
+/// A card centred over a scrim that blocks the pointer from everything below.
+pub fn modal<'a>(
+    mode: ThemeMode,
+    width: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let card = container(content)
+        .width(Length::Fill)
+        .max_width(width)
+        .padding(spacing::XL)
+        .style(styles::context_menu(mode));
+
+    opaque(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(spacing::LG)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(styles::modal_scrim(mode)),
+    )
+}
+
+pub fn dialog_header<'a>(
+    mode: ThemeMode,
+    title: &'static str,
+    on_close: Message,
+) -> Element<'a, Message> {
+    row![
+        button(icon(Icon::Close, 20.0, palette(mode).text_secondary))
+            .padding(spacing::SM)
+            .style(styles::icon_button(mode))
+            .on_press(on_close),
+        text(title)
+            .size(typography::HERO_NAME)
+            .font(FONT_MEDIUM)
+            .color(palette(mode).text_primary),
+    ]
+    .spacing(spacing::MD)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+pub fn round_action<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let p = palette(mode);
+    let tint = if on_press.is_some() {
+        p.on_accent
+    } else {
+        p.text_disabled
+    };
+    button(
+        container(icon(kind, 18.0, tint))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(layout::HEADER_BUTTON))
+    .height(Length::Fixed(layout::HEADER_BUTTON))
+    .padding(0)
+    .style(styles::send_button(mode))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+pub fn check_indicator<'a>(mode: ThemeMode, checked: bool, round: bool) -> Element<'a, Message> {
+    let p = palette(mode);
+    let corner = if round { radius::PILL } else { radius::XS };
+    let mark: Element<'a, Message> = if checked {
+        icon(Icon::CheckSingle, 14.0, p.on_accent).into()
+    } else {
+        space().into()
+    };
+    container(mark)
+        .width(Length::Fixed(CHECK_SIZE))
+        .height(Length::Fixed(CHECK_SIZE))
+        .center_x(Length::Fixed(CHECK_SIZE))
+        .center_y(Length::Fixed(CHECK_SIZE))
+        .style(move |_theme| container::Style {
+            background: checked.then_some(Background::Color(p.accent)),
+            border: Border {
+                color: if checked { p.accent } else { p.text_secondary },
+                width: 1.5,
+                radius: corner.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+pub fn toast<'a>(mode: ThemeMode, message: &'a str) -> Element<'a, Message> {
+    let p = palette(mode);
+    let banner = opaque(
+        container(
+            row![
+                text(message)
+                    .size(typography::CHAT_PREVIEW)
+                    .color(p.danger)
+                    .width(Length::Shrink),
+                button(icon(Icon::Close, 14.0, p.danger))
+                    .padding(spacing::XS)
+                    .style(styles::danger_row_button(mode))
+                    .on_press(Message::DismissToast),
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([spacing::SM, spacing::MD]))
+        .style(styles::toast_error(mode)),
+    );
+
+    container(banner)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(spacing::XL)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Bottom)
+        .into()
+}

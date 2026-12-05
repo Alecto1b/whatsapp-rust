@@ -21,9 +21,20 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
         mode,
         Icon::Chats,
         "Chats",
-        matches!(state.nav_tab, NavTab::Chats | NavTab::Archived),
+        matches!(
+            state.nav_tab,
+            NavTab::Chats | NavTab::Archived | NavTab::NewChat
+        ),
         Message::SelectNavTab(NavTab::Chats),
         (state.total_unread > 0).then(|| unread_pill(mode, state.total_unread)),
+    );
+
+    let calls_btn = rail_button(
+        mode,
+        Icon::Phone,
+        "Calls",
+        state.nav_tab == NavTab::Calls,
+        Message::SelectNavTab(NavTab::Calls),
     );
 
     let status_btn = badged_rail_button(
@@ -63,18 +74,37 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
 
     let profile_btn = with_tooltip(
         mode,
-        button(avatar(mode, AvatarSubject::Person, None, layout::AVATAR_SM))
-            .padding(spacing::XS)
-            .style(styles::rail_icon_button(mode, in_settings))
-            .on_press(Message::SelectNavTab(NavTab::Settings)),
+        button(avatar(
+            mode,
+            AvatarSubject::Person,
+            state.account.profile_photo.as_deref(),
+            layout::AVATAR_SM,
+        ))
+        .padding(spacing::XS)
+        .style(styles::rail_icon_button(mode, in_settings))
+        .on_press(Message::SelectNavTab(NavTab::Settings)),
         "Profile",
     );
 
-    let top_group = column![chats_btn, status_btn, channels_btn, communities_btn]
-        .spacing(6.0)
-        .align_x(Alignment::Center);
+    let top_group = column![
+        chats_btn,
+        calls_btn,
+        status_btn,
+        channels_btn,
+        communities_btn
+    ]
+    .spacing(6.0)
+    .align_x(Alignment::Center);
 
-    let bottom_group = column![settings_btn, profile_btn]
+    let media_btn = rail_button(
+        mode,
+        Icon::Image,
+        "Media",
+        state.nav_tab == NavTab::Media,
+        Message::SelectNavTab(NavTab::Media),
+    );
+
+    let bottom_group = column![media_btn, settings_btn, profile_btn]
         .spacing(8.0)
         .align_x(Alignment::Center);
 
@@ -117,7 +147,7 @@ fn badged_rail_button<'a>(
     };
 
     let btn = button(
-        container(icon(kind, 20.0, fg))
+        container(icon(kind, layout::HEADER_ICON, fg))
             .width(Length::Fixed(40.0))
             .height(Length::Fixed(40.0))
             .center_x(Length::Fixed(40.0))

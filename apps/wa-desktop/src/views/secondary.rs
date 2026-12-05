@@ -1,11 +1,11 @@
 use super::avatar::{AvatarSubject, avatar};
+use super::ellipsis::ellipsis;
 use super::{
-    FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, format_compact_count, horizontal_divider,
-    message_preview_text, truncate_single_line,
+    FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, header_button, horizontal_divider,
+    message_preview_text,
 };
-use crate::model::{
-    ChannelSummary, CommunitySummary, NavTab, StarredMessageItem, StatusItem, ThemeMode,
-};
+use crate::model::{CommunitySummary, NavTab, StarredMessageItem, StatusItem, ThemeMode};
+use crate::state::updates::UpdatesAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, row, scrollable, space, text};
@@ -14,50 +14,46 @@ use iced::{Alignment, Element, Length, Padding};
 pub fn view(state: &AppState) -> Element<'_, Message> {
     match state.nav_tab {
         NavTab::Status => status_view(state),
-        NavTab::Channels => channels_view(state),
         NavTab::Communities => communities_view(state),
         NavTab::Starred => starred_view(state),
-        NavTab::Chats | NavTab::Archived | NavTab::Settings => status_view(state),
+        NavTab::Chats
+        | NavTab::Calls
+        | NavTab::Channels
+        | NavTab::Archived
+        | NavTab::NewChat
+        | NavTab::Media
+        | NavTab::Settings => status_view(state),
     }
 }
 
-fn panel_header<'a>(
+pub(super) fn panel_header<'a>(
     mode: ThemeMode,
     title: &'a str,
-    back_to: Option<NavTab>,
+    back: Option<Message>,
     trailing: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let mut left_items: Vec<Element<'a, Message>> = Vec::new();
-    if let Some(tab) = back_to {
-        left_items.push(
-            button(icon(Icon::Back, 20.0, p.text_primary))
-                .padding(spacing::SM)
-                .style(styles::icon_button(mode))
-                .on_press(Message::SelectNavTab(tab))
-                .into(),
-        );
-    }
-    left_items.push(
-        text(title)
-            .size(typography::PANEL_HEADER)
-            .font(FONT_BOLD)
-            .color(p.text_primary)
-            .into(),
-    );
+    let back_button = back.map(|message| {
+        header_button(Icon::Back, p.text_primary)
+            .style(styles::icon_button(mode))
+            .on_press(message)
+    });
+    let title = text(title)
+        .size(typography::PANEL_HEADER)
+        .font(FONT_BOLD)
+        .color(p.text_primary);
 
-    let mut header_row = row![
-        row(left_items)
+    let header_row = row![
+        row![]
+            .push(back_button)
+            .push(title)
             .spacing(spacing::SM)
             .align_y(Alignment::Center),
         space::horizontal(),
     ]
+    .push(trailing)
     .width(Length::Fill)
     .align_y(Alignment::Center);
-
-    if let Some(right) = trailing {
-        header_row = header_row.push(right);
-    }
 
     container(header_row)
         .width(Length::Fill)
@@ -68,30 +64,55 @@ fn panel_header<'a>(
         .into()
 }
 
+fn status_actions<'a>(mode: ThemeMode) -> Element<'a, Message> {
+    let p = palette(mode);
+    let action = |kind, message| {
+        header_button(kind, p.text_primary)
+            .style(styles::icon_button(mode))
+            .on_press(Message::Updates(message))
+    };
+    row![
+        action(Icon::Camera, UpdatesAction::PickStatusImage),
+        action(Icon::Plus, UpdatesAction::OpenStatusCompose),
+    ]
+    .spacing(spacing::XS)
+    .into()
+}
+
 fn status_view(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
     let now_ts = wacore::time::now_secs();
 
     let my_status = container(
-        row![
-            avatar(mode, AvatarSubject::Person, None, layout::AVATAR_ROW),
-            column![
-                text("My status")
-                    .size(typography::CHAT_TITLE)
-                    .font(FONT_MEDIUM)
-                    .color(p.text_primary),
-                text("No recent updates")
-                    .size(typography::CHAT_PREVIEW)
-                    .color(p.text_secondary),
+        button(
+            row![
+                avatar(
+                    mode,
+                    AvatarSubject::Person,
+                    state.account.profile_photo.as_deref(),
+                    layout::AVATAR_ROW,
+                ),
+                column![
+                    text("My status")
+                        .size(typography::CHAT_TITLE)
+                        .font(FONT_MEDIUM)
+                        .color(p.text_primary),
+                    text("Click to add a status update")
+                        .size(typography::CHAT_PREVIEW)
+                        .color(p.text_secondary),
+                ]
+                .spacing(spacing::XXS),
             ]
-            .spacing(spacing::XXS),
-        ]
-        .spacing(spacing::MD)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::SM, spacing::MD]))
+        .style(styles::chat_row(mode, false))
+        .on_press(Message::Updates(UpdatesAction::OpenStatusCompose)),
     )
-    .padding(Padding::from([spacing::MD, spacing::LG]));
+    .padding(spacing::SM);
 
     let recent: Vec<&StatusItem> = state.statuses.iter().filter(|s| !s.seen).collect();
     let viewed: Vec<&StatusItem> = state.statuses.iter().filter(|s| s.seen).collect();
@@ -122,7 +143,7 @@ fn status_view(state: &AppState) -> Element<'_, Message> {
 
     container(
         column![
-            panel_header(mode, "Status", None, None),
+            panel_header(mode, "Status", None, Some(status_actions(mode))),
             scrollable(column(items).spacing(spacing::XS).width(Length::Fill))
                 .height(Length::Fill)
                 .direction(styles::thin_scrollbar())
@@ -148,20 +169,19 @@ fn status_row<'a>(mode: ThemeMode, status: &'a StatusItem, now_ts: i64) -> Eleme
         ringed_avatar,
         column![
             row![
-                text(truncate_single_line(status.author_name.as_ref(), 24))
-                    .size(typography::CHAT_TITLE)
-                    .font(FONT_MEDIUM)
-                    .color(p.text_primary)
-                    .width(Length::Fill),
+                ellipsis(&status.author_name, typography::CHAT_TITLE, p.text_primary)
+                    .font(FONT_MEDIUM),
                 text(format_chat_timestamp(status.timestamp, now_ts))
                     .size(typography::CHAT_TIME)
                     .color(p.text_secondary),
             ]
             .spacing(spacing::SM)
             .align_y(Alignment::Center),
-            text(truncate_single_line(&status.text_preview, 34))
-                .size(typography::CHAT_PREVIEW)
-                .color(p.text_secondary),
+            ellipsis(
+                &status.text_preview,
+                typography::CHAT_PREVIEW,
+                p.text_secondary
+            ),
         ]
         .spacing(spacing::XS)
         .width(Length::Fill),
@@ -178,133 +198,6 @@ fn status_row<'a>(mode: ThemeMode, status: &'a StatusItem, now_ts: i64) -> Eleme
             .on_press(Message::SelectStatus(status.id.clone())),
     )
     .padding(Padding::from([0.0, spacing::SM]))
-    .into()
-}
-
-fn channels_view(state: &AppState) -> Element<'_, Message> {
-    let mode = state.theme_mode;
-    let now_ts = wacore::time::now_secs();
-
-    let body: Element<'_, Message> = if state.channels.is_empty() {
-        empty_pane(
-            mode,
-            Icon::Channels,
-            "No followed channels",
-            "Follow channels to stay updated on topics you care about.",
-        )
-    } else {
-        let rows: Vec<Element<'_, Message>> = state
-            .channels
-            .iter()
-            .map(|ch| {
-                let selected = state.active_chat_id.as_ref() == Some(&ch.id);
-                channel_row(mode, ch, selected, now_ts)
-            })
-            .collect();
-        scrollable(
-            column(rows)
-                .spacing(spacing::XS)
-                .padding(Padding::from([spacing::XS, spacing::SM]))
-                .width(Length::Fill),
-        )
-        .height(Length::Fill)
-        .direction(styles::thin_scrollbar())
-        .style(styles::scrollbar(mode))
-        .into()
-    };
-
-    container(
-        column![panel_header(mode, "Channels", None, None), body]
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(styles::surface_panel(mode))
-    .into()
-}
-
-fn channel_row<'a>(
-    mode: ThemeMode,
-    channel: &'a ChannelSummary,
-    selected: bool,
-    now_ts: i64,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-
-    let mut title_parts: Vec<Element<'a, Message>> = vec![
-        text(truncate_single_line(channel.name.as_ref(), 22))
-            .size(typography::CHAT_TITLE)
-            .font(FONT_MEDIUM)
-            .color(p.text_primary)
-            .into(),
-    ];
-    if channel.verified {
-        title_parts.push(icon(Icon::Verified, 15.0, p.verified).into());
-    }
-
-    let top_row = row![
-        row(title_parts)
-            .spacing(spacing::XS)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        text(format_chat_timestamp(channel.last_post_ts, now_ts))
-            .size(typography::CHAT_TIME)
-            .color(if channel.unread_count > 0 {
-                p.accent
-            } else {
-                p.text_secondary
-            }),
-    ]
-    .spacing(spacing::SM)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    let mut bottom_row = row![
-        text(truncate_single_line(&channel.last_post_preview, 30))
-            .size(typography::CHAT_PREVIEW)
-            .color(p.text_secondary)
-            .width(Length::Fill),
-    ]
-    .spacing(spacing::SM)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    if channel.unread_count > 0 {
-        bottom_row = bottom_row.push(
-            container(
-                text(channel.unread_count.to_string())
-                    .size(typography::UNREAD_BADGE)
-                    .font(FONT_BOLD)
-                    .color(p.on_accent),
-            )
-            .padding(Padding::from([2.0, 6.0]))
-            .style(styles::unread_badge(mode)),
-        );
-    }
-
-    let follower_line = text(format!(
-        "{} followers",
-        format_compact_count(channel.subscribers)
-    ))
-    .size(typography::CHAT_TIME)
-    .color(p.text_muted);
-
-    button(
-        row![
-            avatar(mode, AvatarSubject::Group, None, layout::AVATAR_ROW),
-            column![top_row, bottom_row, follower_line]
-                .spacing(spacing::XXS)
-                .width(Length::Fill),
-        ]
-        .spacing(spacing::MD)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([10.0, spacing::MD]))
-    .style(styles::chat_row(mode, selected))
-    .on_press(Message::SelectChat(channel.id.clone()))
     .into()
 }
 
@@ -359,10 +252,7 @@ fn community_card<'a>(
     let header = row![
         avatar(mode, AvatarSubject::Group, None, 44.0),
         column![
-            text(truncate_single_line(community.name.as_ref(), 26))
-                .size(typography::CHAT_TITLE)
-                .font(FONT_MEDIUM)
-                .color(p.text_primary),
+            ellipsis(&community.name, typography::CHAT_TITLE, p.text_primary).font(FONT_MEDIUM),
             text(format!("{} linked groups", community.subgroup_count))
                 .size(typography::CHAT_TIME)
                 .color(p.text_secondary),
@@ -377,10 +267,12 @@ fn community_card<'a>(
 
     if !community.description.trim().is_empty() {
         items.push(
-            text(truncate_single_line(&community.description, 88))
-                .size(typography::FILTER_CHIP)
-                .color(p.text_secondary)
-                .into(),
+            ellipsis(
+                &community.description,
+                typography::FILTER_CHIP,
+                p.text_secondary,
+            )
+            .into(),
         );
     }
 
@@ -397,20 +289,19 @@ fn community_card<'a>(
                 ),
                 column![
                     row![
-                        text(truncate_single_line(subgroup.title.as_ref(), 22))
-                            .size(typography::SECTION_TITLE)
-                            .font(FONT_MEDIUM)
-                            .color(p.text_primary)
-                            .width(Length::Fill),
+                        ellipsis(&subgroup.title, typography::SECTION_TITLE, p.text_primary)
+                            .font(FONT_MEDIUM),
                         text(format_chat_timestamp(subgroup.last_message_ts, now_ts))
                             .size(typography::CHAT_TIME)
                             .color(p.text_secondary),
                     ]
                     .spacing(spacing::SM)
                     .align_y(Alignment::Center),
-                    text(truncate_single_line(&subgroup.last_message_preview, 28))
-                        .size(typography::FILTER_CHIP)
-                        .color(p.text_secondary),
+                    ellipsis(
+                        &subgroup.last_message_preview,
+                        typography::FILTER_CHIP,
+                        p.text_secondary
+                    ),
                 ]
                 .spacing(spacing::XXS)
                 .width(Length::Fill),
@@ -498,7 +389,12 @@ fn starred_view(state: &AppState) -> Element<'_, Message> {
 
     container(
         column![
-            panel_header(mode, "Starred", Some(NavTab::Settings), count_badge),
+            panel_header(
+                mode,
+                "Starred",
+                Some(Message::SelectNavTab(NavTab::Settings)),
+                count_badge
+            ),
             body,
         ]
         .width(Length::Fill)
@@ -516,7 +412,6 @@ fn starred_message_row<'a>(
     now_ts: i64,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let snippet = truncate_single_line(&message_preview_text(&item.message.content), 90);
     let sender = if item.message.from_me {
         "You"
     } else {
@@ -525,15 +420,9 @@ fn starred_message_row<'a>(
 
     let meta_row = row![
         avatar(mode, AvatarSubject::Person, None, 24.0),
-        text(truncate_single_line(sender, 16))
-            .size(typography::FILTER_CHIP)
-            .font(FONT_MEDIUM)
-            .color(p.text_primary),
+        ellipsis(sender, typography::FILTER_CHIP, p.text_primary).font(FONT_MEDIUM),
         icon(Icon::ChevronRight, 12.0, p.text_muted),
-        text(truncate_single_line(item.chat_title.as_ref(), 16))
-            .size(typography::FILTER_CHIP)
-            .color(p.text_secondary)
-            .width(Length::Fill),
+        ellipsis(&item.chat_title, typography::FILTER_CHIP, p.text_secondary),
         text(format_chat_timestamp(item.message.timestamp, now_ts))
             .size(typography::CHAT_TIME)
             .color(p.text_muted),
@@ -544,10 +433,11 @@ fn starred_message_row<'a>(
 
     let snippet_box = container(
         row![
-            text(snippet)
-                .size(typography::CHAT_PREVIEW)
-                .color(p.text_primary)
-                .width(Length::Fill),
+            ellipsis(
+                &message_preview_text(&item.message.content),
+                typography::CHAT_PREVIEW,
+                p.text_primary
+            ),
             icon(Icon::Star, 13.0, p.warning),
         ]
         .spacing(spacing::SM)
@@ -586,7 +476,7 @@ fn section_heading<'a>(mode: ThemeMode, label: &'a str, accent: bool) -> Element
     .into()
 }
 
-fn empty_pane<'a>(
+pub(super) fn empty_pane<'a>(
     mode: ThemeMode,
     kind: Icon,
     title: &'a str,

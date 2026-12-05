@@ -1,0 +1,291 @@
+use super::ellipsis::ellipsis;
+use super::horizontal_divider;
+use crate::model::{ChatSummary, Confirmation, NavTab, RightDrawerMode, ThemeMode};
+use crate::phone::is_phone_number;
+use crate::state::Message;
+use crate::state::chats::ChatsAction;
+use crate::state::selection::SelectionAction;
+use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use iced::widget::{button, column, container, row};
+use iced::{Alignment, Color, Element, Length, Padding};
+use std::borrow::Cow;
+
+pub const MENU_WIDTH: f32 = 230.0;
+
+#[derive(Debug, Clone)]
+pub struct MenuEntry {
+    icon: Icon,
+    label: Cow<'static, str>,
+    action: Message,
+    danger: bool,
+    divided: bool,
+    tint: Option<Color>,
+}
+
+impl MenuEntry {
+    pub fn new(icon: Icon, label: impl Into<Cow<'static, str>>, action: Message) -> Self {
+        Self {
+            icon,
+            label: label.into(),
+            action,
+            danger: false,
+            divided: false,
+            tint: None,
+        }
+    }
+
+    pub fn tint(self, color: Color) -> Self {
+        Self {
+            tint: Some(color),
+            ..self
+        }
+    }
+
+    pub fn danger(self) -> Self {
+        Self {
+            danger: true,
+            ..self
+        }
+    }
+
+    /// Draws a separator above this entry.
+    pub fn divided(self) -> Self {
+        Self {
+            divided: true,
+            ..self
+        }
+    }
+}
+
+pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry) -> Element<'a, Message> {
+    let p = palette(mode);
+    let (tint, label_color) = if entry.danger {
+        (p.danger, p.danger)
+    } else {
+        (entry.tint.unwrap_or(p.text_secondary), p.text_primary)
+    };
+    button(
+        container(
+            row![
+                icon(entry.icon, 16.0, tint),
+                ellipsis(&entry.label, typography::MENU_ITEM, label_color),
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(layout::MENU_ROW_HEIGHT))
+    .padding(Padding::from([0.0, spacing::MD]))
+    .style(styles::menu_item_button(mode))
+    .on_press(Message::PopupAction(Box::new(entry.action)))
+    .into()
+}
+
+pub fn menu_panel<'a>(mode: ThemeMode, entries: Vec<MenuEntry>) -> Element<'a, Message> {
+    let items = entries.into_iter().flat_map(|entry| {
+        let divider = entry.divided.then(|| horizontal_divider(mode));
+        divider.into_iter().chain([menu_item(mode, entry)])
+    });
+    container(column(items).width(Length::Fill))
+        .width(Length::Fill)
+        .padding(spacing::XS)
+        .style(styles::menu_panel(mode))
+        .into()
+}
+
+/// `saved` is `None` while the contact list is not loaded.
+fn contact_entry(chat: &ChatSummary, saved: Option<bool>) -> Option<MenuEntry> {
+    if chat.is_group || chat.id.is_newsletter() {
+        return None;
+    }
+    let saved = saved.unwrap_or_else(|| !is_phone_number(&chat.title));
+    Some(MenuEntry::new(
+        Icon::PersonSilhouette,
+        if saved {
+            "Edit contact"
+        } else {
+            "Add to contacts"
+        },
+        Message::Chats(ChatsAction::OpenContactForm(Some(chat.id.clone()))),
+    ))
+}
+
+fn toggle_label(on: bool, undo: &'static str, apply: &'static str) -> &'static str {
+    if on { undo } else { apply }
+}
+
+fn chat_entries(chat: &ChatSummary, saved: Option<bool>) -> impl Iterator<Item = MenuEntry> {
+    let id = &chat.id;
+    let shared = [
+        MenuEntry::new(
+            Icon::Archived,
+            toggle_label(chat.is_archived, "Unarchive chat", "Archive chat"),
+            Message::ToggleArchiveChat(id.clone()),
+        ),
+        MenuEntry::new(
+            Icon::Mute,
+            toggle_label(chat.is_muted, "Unmute notifications", "Mute notifications"),
+            Message::ToggleMuteChat(id.clone()),
+        ),
+        MenuEntry::new(
+            Icon::Pin,
+            toggle_label(chat.is_pinned, "Unpin chat", "Pin chat"),
+            Message::TogglePinChat(id.clone()),
+        ),
+        MenuEntry::new(
+            Icon::Unread,
+            toggle_label(chat.unread_count > 0, "Mark as read", "Mark as unread"),
+            Message::ToggleMarkUnread(id.clone()),
+        ),
+        MenuEntry::new(
+            Icon::Heart,
+            toggle_label(
+                chat.is_favorite,
+                "Remove from favourites",
+                "Add to favourites",
+            ),
+            Message::ToggleFavoriteChat(id.clone()),
+        ),
+        MenuEntry::new(
+            Icon::Plus,
+            "Add to list",
+            Message::Chats(ChatsAction::OpenListDialog(id.clone())),
+        ),
+    ];
+    let clear = MenuEntry::new(
+        Icon::Block,
+        "Clear chat",
+        Message::RequestConfirm(Confirmation::ClearChat(id.clone())),
+    );
+    let destructive = if chat.is_group {
+        MenuEntry::new(
+            Icon::Logout,
+            "Exit group",
+            Message::RequestConfirm(Confirmation::LeaveGroup(id.clone())),
+        )
+    } else {
+        MenuEntry::new(
+            Icon::Trash,
+            "Delete chat",
+            Message::RequestConfirm(Confirmation::DeleteChat(id.clone())),
+        )
+    };
+    contact_entry(chat, saved)
+        .into_iter()
+        .chain(shared)
+        .chain([clear.divided(), destructive.danger()])
+}
+
+pub fn header_entries(chat: &ChatSummary, saved: Option<bool>) -> Vec<MenuEntry> {
+    let info = MenuEntry::new(
+        Icon::Info,
+        if chat.is_group {
+            "Group info"
+        } else {
+            "Contact info"
+        },
+        Message::ToggleRightDrawer(RightDrawerMode::ChatInfo),
+    );
+    let search = MenuEntry::new(
+        Icon::Search,
+        "Search",
+        Message::ToggleRightDrawer(RightDrawerMode::SearchInChat),
+    );
+    let select = MenuEntry::new(
+        Icon::CheckSingle,
+        "Select messages",
+        Message::Selection(SelectionAction::Start(None)),
+    );
+    let close = MenuEntry::new(Icon::Close, "Close chat", Message::CloseActiveChat);
+    [info, search, select, close]
+        .into_iter()
+        .chain(chat_entries(chat, saved))
+        .collect()
+}
+
+pub fn row_entries(chat: &ChatSummary, saved: Option<bool>) -> Vec<MenuEntry> {
+    chat_entries(chat, saved).collect()
+}
+
+pub fn list_entries() -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::new(
+            Icon::NewChat,
+            "New chat",
+            Message::SelectNavTab(NavTab::NewChat),
+        ),
+        MenuEntry::new(
+            Icon::Starred,
+            "Starred messages",
+            Message::SelectNavTab(NavTab::Starred),
+        ),
+        MenuEntry::new(Icon::CheckDouble, "Mark all as read", Message::MarkAllRead),
+        MenuEntry::new(
+            Icon::Settings,
+            "Settings",
+            Message::SelectNavTab(NavTab::Settings),
+        ),
+        MenuEntry::new(
+            Icon::Logout,
+            "Log out",
+            Message::RequestConfirm(Confirmation::Logout),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ChatId;
+    use crate::views::test_chat;
+
+    fn labels(entries: &[MenuEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.label.as_ref()).collect()
+    }
+
+    #[test]
+    fn chat_menu_follows_the_web_order_with_one_separator() {
+        let chat = test_chat("15550100301@s.whatsapp.net", "+1 555 010 0301");
+        let entries = row_entries(&chat, None);
+        assert_eq!(
+            labels(&entries),
+            [
+                "Add to contacts",
+                "Archive chat",
+                "Mute notifications",
+                "Pin chat",
+                "Mark as unread",
+                "Add to favourites",
+                "Add to list",
+                "Clear chat",
+                "Delete chat",
+            ]
+        );
+        let divided: Vec<_> = entries.iter().filter(|entry| entry.divided).collect();
+        assert_eq!(divided.len(), 1);
+        assert_eq!(divided[0].label, "Clear chat");
+    }
+
+    #[test]
+    fn contact_entry_reflects_saved_state_and_skips_groups() {
+        let chat = test_chat("15550100301@s.whatsapp.net", "Elena Lin");
+        assert_eq!(labels(&row_entries(&chat, Some(true)))[0], "Edit contact");
+        assert_eq!(
+            labels(&row_entries(&chat, Some(false)))[0],
+            "Add to contacts"
+        );
+
+        let group = ChatSummary {
+            id: ChatId::new("120363000000000001@g.us"),
+            is_group: true,
+            unread_count: 2,
+            ..chat
+        };
+        let entries = row_entries(&group, None);
+        assert_eq!(labels(&entries)[0], "Archive chat");
+        assert!(labels(&entries).contains(&"Mark as read"));
+        assert_eq!(labels(&entries).last(), Some(&"Exit group"));
+    }
+}

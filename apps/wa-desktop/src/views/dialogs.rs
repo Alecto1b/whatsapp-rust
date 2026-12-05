@@ -1,0 +1,406 @@
+//! Contact, chat list and chat picker dialogs.
+
+use super::avatar::{AvatarSubject, avatar};
+use super::ellipsis::ellipsis;
+use super::{FONT_BOLD, FONT_MEDIUM};
+use crate::model::{ChatId, ChatSummary, ThemeMode};
+use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
+use crate::state::{AppState, Message};
+use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use iced::widget::{
+    button, column, container, opaque, row, scrollable, space, text, text_input, toggler,
+};
+use iced::{Alignment, Element, Length, Padding};
+
+const DIALOG_WIDTH: f32 = 400.0;
+const LIST_HEIGHT: f32 = 280.0;
+
+pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
+    let mode = state.theme_mode;
+    if let Some(form) = &state.drafts.contact_form {
+        return Some(contact_form(state, form));
+    }
+    state.library.dialog.as_ref().map(|dialog| match dialog {
+        LibraryDialog::AssignLists(chat_id) => assign_lists(state, chat_id),
+        LibraryDialog::NewList => new_list(mode, &state.library.new_list_name),
+        LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
+    })
+}
+
+pub(super) fn modal<'a>(
+    mode: ThemeMode,
+    title: &'a str,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let card = container(
+        column![
+            text(title)
+                .size(typography::PANEL_HEADER)
+                .font(FONT_BOLD)
+                .color(palette(mode).text_primary),
+            body.into(),
+        ]
+        .spacing(spacing::LG),
+    )
+    .width(Length::Fixed(DIALOG_WIDTH))
+    .padding(spacing::XL)
+    .style(styles::context_menu(mode));
+
+    opaque(
+        container(card)
+            .center(Length::Fill)
+            .style(styles::modal_scrim(mode)),
+    )
+}
+
+pub(super) fn field<'a>(
+    mode: ThemeMode,
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Message,
+) -> Element<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .on_submit(on_submit)
+        .size(typography::CHAT_PREVIEW)
+        .padding(Padding::from([9.0, spacing::MD]))
+        .style(styles::outlined_search_input(mode))
+        .into()
+}
+
+fn pill<'a>(label: &'a str) -> iced::widget::Button<'a, Message> {
+    button(text(label).size(typography::CHAT_PREVIEW).font(FONT_MEDIUM))
+        .padding(Padding::from([9.0, spacing::LG]))
+}
+
+pub(super) fn primary<'a>(
+    mode: ThemeMode,
+    label: &'a str,
+    action: Option<Message>,
+) -> Element<'a, Message> {
+    pill(label)
+        .style(styles::primary_pill_button(mode))
+        .on_press_maybe(action)
+        .into()
+}
+
+pub(super) fn secondary<'a>(
+    mode: ThemeMode,
+    label: &'a str,
+    action: Message,
+) -> Element<'a, Message> {
+    pill(label)
+        .style(styles::secondary_pill_button(mode))
+        .on_press(action)
+        .into()
+}
+
+fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let p = palette(mode);
+    let saved = form
+        .jid
+        .as_ref()
+        .filter(|jid| state.contact_saved(jid) == Some(true));
+    let submit = Message::Chats(ChatsAction::SubmitContactForm);
+
+    let phone: Element<'a, Message> = if form.jid.is_none() {
+        field(
+            mode,
+            "Phone number with country code",
+            &form.phone,
+            |value| Message::Chats(ChatsAction::ContactPhoneChanged(value)),
+            submit.clone(),
+        )
+    } else {
+        text(&form.phone)
+            .size(typography::CHAT_PREVIEW)
+            .color(p.text_secondary)
+            .into()
+    };
+
+    let sync = row![
+        text("Sync contact to phone")
+            .size(typography::CHAT_PREVIEW)
+            .color(p.text_primary)
+            .width(Length::Fill),
+        toggler(form.sync_to_phone)
+            .size(20.0)
+            .style(styles::toggler(mode))
+            .on_toggle(|_| Message::Chats(ChatsAction::ToggleContactSync)),
+    ]
+    .align_y(Alignment::Center);
+
+    let remove = saved.map(|jid| {
+        pill("Remove contact")
+            .style(styles::danger_row_button(mode))
+            .on_press(Message::Chats(ChatsAction::RemoveContact(jid.clone())))
+    });
+    let buttons = row![]
+        .push(remove)
+        .push(space::horizontal())
+        .push(secondary(
+            mode,
+            "Cancel",
+            Message::Chats(ChatsAction::CancelContactForm),
+        ))
+        .push(primary(
+            mode,
+            "Save",
+            form.can_submit().then(|| submit.clone()),
+        ))
+        .spacing(spacing::SM);
+
+    let title = if saved.is_some() {
+        "Edit contact"
+    } else {
+        "New contact"
+    };
+    modal(
+        mode,
+        title,
+        column![
+            field(
+                mode,
+                "First name",
+                &form.first_name,
+                |value| Message::Chats(ChatsAction::ContactFirstNameChanged(value)),
+                submit.clone(),
+            ),
+            field(
+                mode,
+                "Last name",
+                &form.last_name,
+                |value| Message::Chats(ChatsAction::ContactLastNameChanged(value)),
+                submit,
+            ),
+            phone,
+            sync,
+            buttons,
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
+fn new_list_row<'a>(mode: ThemeMode, name: &'a str) -> Element<'a, Message> {
+    let create = Message::Chats(ChatsAction::CreateList);
+    row![
+        field(
+            mode,
+            "New list name",
+            name,
+            |value| Message::Chats(ChatsAction::ListNameChanged(value)),
+            create.clone(),
+        ),
+        primary(mode, "Create", (!name.trim().is_empty()).then_some(create)),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn close_row<'a>(mode: ThemeMode, label: &'a str) -> Element<'a, Message> {
+    row![
+        space::horizontal(),
+        secondary(mode, label, Message::Chats(ChatsAction::CloseDialog)),
+    ]
+    .into()
+}
+
+fn new_list<'a>(mode: ThemeMode, name: &'a str) -> Element<'a, Message> {
+    modal(
+        mode,
+        "New list",
+        column![new_list_row(mode, name), close_row(mode, "Cancel")].spacing(spacing::MD),
+    )
+}
+
+fn assign_lists<'a>(state: &'a AppState, chat_id: &'a ChatId) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let p = palette(mode);
+    let choices: Element<'a, Message> = if state.library.lists.is_empty() {
+        text("You have no lists yet")
+            .size(typography::CHAT_PREVIEW)
+            .color(p.text_secondary)
+            .into()
+    } else {
+        let rows = state.library.lists.iter().map(|list| {
+            let member = list.chats.contains(chat_id);
+            let mark: Element<'a, Message> = if member {
+                icon(Icon::CheckSingle, 18.0, p.accent).into()
+            } else {
+                space().width(18.0).into()
+            };
+            button(
+                row![
+                    mark,
+                    ellipsis(&list.name, typography::CHAT_PREVIEW, p.text_primary),
+                ]
+                .spacing(spacing::MD)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(spacing::SM)
+            .style(styles::menu_item_button(mode))
+            .on_press(Message::Chats(ChatsAction::SetListMembership {
+                list_id: list.id.clone(),
+                chat_id: chat_id.clone(),
+                member: !member,
+            }))
+            .into()
+        });
+        container(scrollable(column(rows)).style(styles::scrollbar(mode)))
+            .max_height(LIST_HEIGHT)
+            .into()
+    };
+
+    modal(
+        mode,
+        "Add to list",
+        column![
+            choices,
+            new_list_row(mode, &state.library.new_list_name),
+            close_row(mode, "Done"),
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
+fn picker_row(mode: ThemeMode, chat: &ChatSummary) -> Element<'_, Message> {
+    button(
+        row![
+            avatar(
+                mode,
+                AvatarSubject::of_summary(chat),
+                chat.avatar_path.as_deref(),
+                layout::AVATAR_HEADER,
+            ),
+            ellipsis(
+                &chat.title,
+                typography::CHAT_TITLE,
+                palette(mode).text_primary,
+            ),
+        ]
+        .spacing(spacing::MD)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(spacing::SM)
+    .style(styles::chat_row(mode, false))
+    .on_press(Message::Chats(ChatsAction::PickChat(chat.id.clone())))
+    .into()
+}
+
+fn chat_picker<'a>(
+    state: &'a AppState,
+    purpose: PickPurpose,
+    query: &'a str,
+) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let title = match purpose {
+        PickPurpose::SendDocument => "Send document to",
+        PickPurpose::Call => "New voice call",
+    };
+    let rows = state
+        .pickable_chats()
+        .into_iter()
+        .map(|chat| picker_row(mode, chat));
+    let search = text_input("Search name", query)
+        .on_input(|value| Message::Chats(ChatsAction::PickerQueryChanged(value)))
+        .size(typography::CHAT_PREVIEW)
+        .padding(Padding::from([9.0, spacing::MD]))
+        .style(styles::outlined_search_input(mode));
+
+    modal(
+        mode,
+        title,
+        column![
+            search,
+            scrollable(column(rows))
+                .height(Length::Fixed(LIST_HEIGHT))
+                .style(styles::scrollbar(mode)),
+            close_row(mode, "Cancel"),
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::{root, test_state};
+
+    fn press(state: &mut AppState, label: &str) {
+        let messages: Vec<_> = {
+            let mut ui = iced_test::simulator(root(state));
+            ui.click(label).expect(label);
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            let _ = state.update(message);
+        }
+    }
+
+    fn type_name(state: &mut AppState, name: &str) {
+        let _ = state.update(Message::Chats(ChatsAction::ContactFirstNameChanged(
+            name.into(),
+        )));
+    }
+
+    #[test]
+    fn saving_the_contact_form_renames_the_chat() {
+        let (mut state, _) = test_state("contact_dialog");
+        let chat_id = state.active_chat_id.clone().expect("demo chat");
+        let _ = state.update(Message::Chats(ChatsAction::OpenContactForm(Some(
+            chat_id.clone(),
+        ))));
+        type_name(&mut state, "Quinn");
+        let _ = state.update(Message::Chats(ChatsAction::ContactLastNameChanged(
+            "Vale".into(),
+        )));
+
+        press(&mut state, "Save");
+
+        assert!(view(&state).is_none());
+        assert_eq!(
+            state.active_chat().map(|chat| chat.title.as_ref()),
+            Some("Quinn Vale")
+        );
+    }
+
+    #[test]
+    fn a_list_made_from_the_dialog_can_take_the_chat() {
+        let (mut state, _) = test_state("list_dialog");
+        let chat_id = state.active_chat_id.clone().expect("demo chat");
+        let _ = state.update(Message::Chats(ChatsAction::OpenListDialog(chat_id.clone())));
+        let _ = state.update(Message::Chats(ChatsAction::ListNameChanged("Crew".into())));
+
+        press(&mut state, "Create");
+        press(&mut state, "Crew");
+        press(&mut state, "Done");
+
+        assert!(view(&state).is_none());
+        assert_eq!(state.library.lists[0].chats, [chat_id]);
+    }
+
+    #[test]
+    fn the_call_picker_places_a_call_to_the_chosen_person_and_hides_groups() {
+        let (mut state, _) = test_state("call_picker");
+        let _ = state.update(Message::CloseActiveChat);
+        let _ = state.update(Message::Chats(ChatsAction::OpenChatPicker(
+            PickPurpose::Call,
+        )));
+        assert!(state.pickable_chats().iter().all(|chat| !chat.is_group));
+        let target = state.pickable_chats()[0].id.clone();
+
+        let _ = state.update(Message::Chats(ChatsAction::PickChat(target.clone())));
+
+        assert!(view(&state).is_none());
+        assert_eq!(state.active_chat_id.as_ref(), Some(&target));
+        assert_eq!(
+            state.calls.state().info().map(|info| &info.peer),
+            Some(&target)
+        );
+    }
+}

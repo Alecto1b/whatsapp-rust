@@ -1,9 +1,12 @@
 use super::avatar::{AvatarSubject, avatar};
+use super::{header_button, media_panel};
+use crate::backend::store::phone_display_from_jid;
 use crate::model::{
-    ChatDetails, ChatId, ChatSummary, GroupParticipantInfo, MediaKind, MediaThumbItem,
-    MessageContent, NavTab, RightDrawerMode, ThemeMode, UiMessage,
+    ChatDetails, ChatId, ChatSummary, Confirmation, GroupParticipantInfo, MediaKind,
+    MediaThumbItem, MessageContent, NavTab, RightDrawerMode, ThemeMode, UiMessage,
 };
-use crate::state::{AppState, Message};
+use crate::state::chats::ChatsAction;
+use crate::state::{AppState, Message, SEARCH_IN_CHAT_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
 use iced::border;
@@ -41,35 +44,21 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Closed => unreachable!(),
         RightDrawerMode::SearchInChat => search_messages_view(state),
         RightDrawerMode::ChatInfo => chat_info_view(state),
+        RightDrawerMode::Media => media_panel::drawer(state),
     };
 
-    let left_border = container(space().width(Length::Fixed(1.0)).height(Length::Fill))
-        .width(Length::Fixed(1.0))
+    container(body)
+        .width(Length::Fill)
         .height(Length::Fill)
-        .style(styles::divider(mode));
-
-    let panel = container(body)
-        .width(Length::Fixed(layout::INFO_DRAWER_WIDTH))
-        .height(Length::Fill)
-        .style(styles::surface_panel(mode));
-
-    row![left_border, panel].height(Length::Fill).into()
+        .style(styles::surface_panel(mode))
+        .into()
 }
 
 fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
     let p = palette(mode);
-    let close_btn = button(
-        container(icon(Icon::Close, 20.0, p.text_secondary))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(36.0))
-    .height(Length::Fixed(36.0))
-    .padding(0)
-    .style(styles::icon_button(mode))
-    .on_press(Message::ToggleRightDrawer(RightDrawerMode::Closed));
+    let close_btn = header_button(Icon::Close, p.text_secondary)
+        .style(styles::icon_button(mode))
+        .on_press(Message::ToggleRightDrawer(RightDrawerMode::Closed));
 
     let header_row = row![
         close_btn,
@@ -119,6 +108,7 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
     let mut search_bar = row![
         icon(Icon::Search, 16.0, p.text_secondary),
         text_input("Search...", &state.search_in_chat_query)
+            .id(SEARCH_IN_CHAT_ID)
             .size(typography::CHAT_PREVIEW)
             .padding(Padding::from([6.0, 4.0]))
             .width(Length::Fill)
@@ -257,7 +247,9 @@ fn searchable_text(content: &MessageContent) -> Option<&str> {
             .or(attachment.file_name.as_deref()),
         MessageContent::Poll { question, .. } => Some(question.as_str()),
         MessageContent::System(s) => Some(s.as_str()),
-        MessageContent::Revoked | MessageContent::Unsupported(_) => None,
+        MessageContent::Revoked | MessageContent::Unsupported(_) | MessageContent::Withheld(_) => {
+            None
+        }
     }
 }
 
@@ -423,17 +415,18 @@ fn profile_hero_section<'a>(
         } else {
             "Group".to_string()
         }
-    } else if let Some(d) = details
-        && !d.subtitle.is_empty()
-    {
-        d.subtitle.clone()
     } else {
-        display_phone_or_jid(chat.id.as_str())
+        let phone = details
+            .map(|d| d.subtitle.clone())
+            .filter(|subtitle| !subtitle.is_empty())
+            .or_else(|| phone_display_from_jid(chat.id.as_str()))
+            .unwrap_or_default();
+        peer_line(chat, title, &phone).unwrap_or_default()
     };
 
     let hero_avatar = avatar(
         mode,
-        AvatarSubject::of_chat(is_group),
+        AvatarSubject::of_summary(chat),
         chat.avatar_path.as_deref(),
         layout::AVATAR_HERO,
     );
@@ -518,18 +511,24 @@ fn media_preview_section<'a>(
         }
     };
 
-    let header = row![
-        text("Media, links and docs")
-            .size(typography::INFO_META)
-            .color(p.text_secondary)
-            .width(Length::Fill),
-        text(total_count.to_string())
-            .size(typography::CONV_SUBTITLE)
-            .color(p.text_secondary),
-        icon(Icon::ChevronRight, 14.0, p.text_secondary),
-    ]
-    .spacing(spacing::XS)
-    .align_y(Alignment::Center);
+    let header = button(
+        row![
+            text("Media, links and docs")
+                .size(typography::INFO_META)
+                .color(p.text_secondary)
+                .width(Length::Fill),
+            text(total_count.to_string())
+                .size(typography::CONV_SUBTITLE)
+                .color(p.text_secondary),
+            icon(Icon::ChevronRight, 14.0, p.text_secondary),
+        ]
+        .spacing(spacing::XS)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(0)
+    .style(styles::drawer_row_button(mode))
+    .on_press(Message::Chats(ChatsAction::OpenDrawerMedia));
 
     let mut content = column![header].spacing(spacing::MD).width(Length::Fill);
 
@@ -624,14 +623,7 @@ fn derive_media_thumbs_from_messages(messages: &[UiMessage]) -> Vec<MediaThumbIt
                 .file_name
                 .clone()
                 .or_else(|| caption.clone())
-                .unwrap_or_else(|| match attachment.kind {
-                    MediaKind::Image => "Photo".to_string(),
-                    MediaKind::Video => "Video".to_string(),
-                    MediaKind::Audio => "Audio".to_string(),
-                    MediaKind::VoiceNote => "Voice".to_string(),
-                    MediaKind::Document => "Doc".to_string(),
-                    MediaKind::Sticker => "Sticker".to_string(),
-                });
+                .unwrap_or_else(|| attachment.kind.label().to_string());
             Some(MediaThumbItem {
                 message_id: msg.id.clone(),
                 thumb_path: attachment
@@ -651,10 +643,7 @@ fn quick_settings_section<'a>(
     details: Option<&'a ChatDetails>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let chat_id = chat.id.clone();
     let is_muted = details.map_or(chat.is_muted, |d| d.is_muted);
-    let is_pinned = details.map_or(chat.is_pinned, |d| d.is_pinned);
-    let is_archived = details.map_or(chat.is_archived, |d| d.is_archived);
     let starred_count = details.map_or(0, |d| d.starred_count);
     let disappearing_status = format_ephemeral_timer(details.and_then(|d| d.ephemeral_secs));
 
@@ -679,7 +668,7 @@ fn quick_settings_section<'a>(
     .style(styles::drawer_row_button(mode))
     .on_press(Message::SelectNavTab(NavTab::Starred));
 
-    let mute_chat_id = chat_id.clone();
+    let mute_chat_id = chat.id.clone();
     let mute_row = container(
         row![
             icon(Icon::Mute, 18.0, p.text_secondary),
@@ -717,18 +706,19 @@ fn quick_settings_section<'a>(
     .width(Length::Fill)
     .padding(Padding::from([10.0, spacing::SM]));
 
-    let pin_chat_id = chat_id.clone();
-    let pin_row = container(
+    let encryption_row = container(
         row![
-            icon(Icon::Pin, 18.0, p.text_secondary),
-            text("Pin chat")
-                .size(typography::MESSAGE_BODY)
-                .color(p.text_primary)
-                .width(Length::Fill),
-            toggler(is_pinned)
-                .size(20.0)
-                .style(styles::toggler(mode))
-                .on_toggle(move |_| Message::TogglePinChat(pin_chat_id.clone())),
+            icon(Icon::Lock, 18.0, p.text_secondary),
+            column![
+                text("Encryption")
+                    .size(typography::MESSAGE_BODY)
+                    .color(p.text_primary),
+                text("Messages are end-to-end encrypted.")
+                    .size(typography::CONV_SUBTITLE)
+                    .color(p.text_secondary),
+            ]
+            .spacing(spacing::XXS)
+            .width(Length::Fill),
         ]
         .spacing(spacing::MD)
         .align_y(Alignment::Center)
@@ -737,19 +727,17 @@ fn quick_settings_section<'a>(
     .width(Length::Fill)
     .padding(Padding::from([10.0, spacing::SM]));
 
-    let archive_label = if is_archived {
-        "Unarchive chat"
-    } else {
-        "Archive chat"
-    };
-    let archive_row = button(
+    let favourite_row = button(
         row![
-            icon(Icon::Archived, 18.0, p.text_secondary),
-            text(archive_label)
-                .size(typography::MESSAGE_BODY)
-                .color(p.text_primary)
-                .width(Length::Fill),
-            icon(Icon::ChevronRight, 14.0, p.text_secondary),
+            icon(Icon::Heart, 18.0, p.text_secondary),
+            text(if chat.is_favorite {
+                "Remove from favourites"
+            } else {
+                "Add to favourites"
+            })
+            .size(typography::MESSAGE_BODY)
+            .color(p.text_primary)
+            .width(Length::Fill),
         ]
         .spacing(spacing::MD)
         .align_y(Alignment::Center)
@@ -758,14 +746,14 @@ fn quick_settings_section<'a>(
     .width(Length::Fill)
     .padding(Padding::from([10.0, spacing::SM]))
     .style(styles::drawer_row_button(mode))
-    .on_press(Message::ToggleArchiveChat(chat_id));
+    .on_press(Message::ToggleFavoriteChat(chat.id.clone()));
 
     let rows = column![
         starred_row,
         mute_row,
         disappearing_row,
-        pin_row,
-        archive_row,
+        encryption_row,
+        favourite_row,
     ]
     .spacing(spacing::XXS)
     .width(Length::Fill);
@@ -892,7 +880,11 @@ fn danger_actions_section<'a>(
             mode,
             Icon::Block,
             block_label,
-            Message::ToggleBlockChat(chat_id.clone()),
+            if is_blocked {
+                Message::ToggleBlockChat(chat_id.clone())
+            } else {
+                Message::RequestConfirm(Confirmation::BlockChat(chat_id.clone()))
+            },
         ));
     }
 
@@ -900,7 +892,7 @@ fn danger_actions_section<'a>(
         mode,
         Icon::Trash,
         "Clear chat".to_string(),
-        Message::RequestClearChat(chat_id.clone()),
+        Message::RequestConfirm(Confirmation::ClearChat(chat_id.clone())),
     ));
 
     if is_group {
@@ -908,14 +900,14 @@ fn danger_actions_section<'a>(
             mode,
             Icon::Logout,
             "Exit group".to_string(),
-            Message::LeaveGroup(chat_id),
+            Message::RequestConfirm(Confirmation::LeaveGroup(chat_id)),
         ));
     } else {
         actions = actions.push(danger_action_row(
             mode,
             Icon::Trash,
             "Delete chat".to_string(),
-            Message::DeleteChat(chat_id),
+            Message::RequestConfirm(Confirmation::DeleteChat(chat_id)),
         ));
     }
 
@@ -952,13 +944,13 @@ fn danger_action_row(
     .into()
 }
 
-fn display_phone_or_jid(jid: &str) -> String {
-    let user = jid.split('@').next().unwrap_or(jid);
-    if user.len() >= 7 && user.chars().all(|c| c.is_ascii_digit()) {
-        format!("+{user}")
-    } else {
-        user.to_string()
+/// What goes under a contact's title: the `~Name` of an unsaved number, or
+/// else the number when the title is not already it.
+pub(super) fn peer_line(chat: &ChatSummary, title: &str, phone: &str) -> Option<String> {
+    if let Some(name) = chat.identity.tilde_name() {
+        return Some(format!("~ {name}"));
     }
+    (!phone.is_empty() && phone != title).then(|| phone.to_string())
 }
 
 fn format_ephemeral_timer(secs: Option<u32>) -> String {
@@ -1089,6 +1081,7 @@ mod tests {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         });
         state.active_chat_id = Some(chat_id.clone());
         state.active_details = Some(ChatDetails {
@@ -1168,10 +1161,29 @@ mod tests {
         assert_eq!(format_ephemeral_timer(Some(86_400)), "24 hours");
         assert_eq!(format_ephemeral_timer(Some(604_800)), "7 days");
         assert_eq!(format_ephemeral_timer(Some(7_776_000)), "90 days");
+    }
+
+    #[test]
+    fn unsaved_contact_shows_the_profile_name_under_the_number() {
+        let state = sample_group_state();
+        let unsaved = ChatSummary {
+            identity: crate::model::PeerIdentity::Unsaved {
+                push_name: Some("Ally".into()),
+            },
+            ..state.chats[0].clone()
+        };
+        let saved = ChatSummary {
+            identity: crate::model::PeerIdentity::Saved,
+            ..state.chats[0].clone()
+        };
+        let number = "+1 555-010-0201";
+
         assert_eq!(
-            display_phone_or_jid("15550148821@s.whatsapp.net"),
-            "+15550148821"
+            peer_line(&unsaved, number, number).as_deref(),
+            Some("~ Ally")
         );
+        assert_eq!(peer_line(&saved, "Alice", number).as_deref(), Some(number));
+        assert_eq!(peer_line(&saved, number, number), None);
     }
 
     #[test]

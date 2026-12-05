@@ -1,3 +1,5 @@
+use crate::backend::api::{FeatureCommand, FeatureEvent};
+use crate::backend::calls::{CallCommand, CallEvent};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -45,12 +47,65 @@ pub struct AppConfig {
 pub enum NavTab {
     #[default]
     Chats,
+    Calls,
     Status,
     Channels,
     Communities,
     Archived,
     Starred,
     Settings,
+    NewChat,
+    Media,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Popup {
+    #[default]
+    None,
+    ListMenu,
+    ChatMenu,
+    AttachMenu,
+    EmojiPanel,
+    MessageMenu(Arc<str>),
+    ChatRowMenu(ChatId),
+    ListFilter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmation {
+    ClearChat(ChatId),
+    DeleteChat(ChatId),
+    BlockChat(ChatId),
+    LeaveGroup(ChatId),
+    Logout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachKind {
+    Media,
+    Document,
+}
+
+impl AttachKind {
+    pub const fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Media => &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "webm"],
+            Self::Document => &["*"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    Root,
+    Profile,
+    Developer,
+    Account,
+    Privacy,
+    Blocked,
+    Notifications,
+    Shortcuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -75,6 +130,7 @@ pub enum RightDrawerMode {
     Closed,
     ChatInfo,
     SearchInChat,
+    Media,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -195,6 +251,19 @@ pub enum MediaKind {
     Sticker,
 }
 
+impl MediaKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Photo",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::VoiceNote => "Voice message",
+            Self::Document => "Document",
+            Self::Sticker => "Sticker",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaBadge {
     Image,
@@ -207,6 +276,36 @@ pub enum MediaBadge {
     Location,
     Contact,
     Deleted,
+    Passcode,
+}
+
+/// A message whose body this linked device cannot show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Withheld {
+    OneTimePasscode,
+    ViewOnce,
+    PrimaryDeviceOnly,
+    Waiting,
+}
+
+impl Withheld {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OneTimePasscode => {
+                "You received a one-time passcode. For added security, you can only see it on your primary phone."
+            }
+            Self::ViewOnce => "View once message. Open it on your phone.",
+            Self::PrimaryDeviceOnly => "This message is only available on your phone.",
+            Self::Waiting => "Waiting for this message. This may take a while.",
+        }
+    }
+
+    pub const fn badge(self) -> Option<MediaBadge> {
+        match self {
+            Self::OneTimePasscode => Some(MediaBadge::Passcode),
+            Self::ViewOnce | Self::PrimaryDeviceOnly | Self::Waiting => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -237,6 +336,28 @@ pub struct MediaAttachment {
     pub file_enc_sha256: Option<Vec<u8>>,
 }
 
+/// Who a one-to-one chat is with, as far as this device knows.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PeerIdentity {
+    #[default]
+    Unresolved,
+    Saved,
+    Business,
+    Unsaved {
+        push_name: Option<Arc<str>>,
+    },
+}
+
+impl PeerIdentity {
+    /// The profile name WhatsApp shows as `~Name` beside an unsaved number.
+    pub fn tilde_name(&self) -> Option<&str> {
+        match self {
+            Self::Unsaved { push_name } => push_name.as_deref(),
+            Self::Unresolved | Self::Saved | Self::Business => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSummary {
     pub id: ChatId,
@@ -257,6 +378,7 @@ pub struct ChatSummary {
     pub presence: PresenceState,
     pub avatar_path: Option<PathBuf>,
     pub avatar_id: Option<String>,
+    pub identity: PeerIdentity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +419,7 @@ pub enum MessageContent {
     System(String),
     Revoked,
     Unsupported(String),
+    Withheld(Withheld),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,10 +445,6 @@ pub enum ComposerMode {
     #[default]
     Normal,
     ReplyingTo(QuotedMessage),
-    Editing {
-        message_id: Arc<str>,
-        original_text: String,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -494,6 +613,7 @@ pub enum BackendCommand {
     DeleteMessageForMe {
         chat_id: ChatId,
         message_id: Arc<str>,
+        sender_jid: Arc<str>,
         from_me: bool,
     },
     SendReaction {
@@ -564,6 +684,8 @@ pub enum BackendCommand {
     RequestMemoryStats,
     Logout,
     Shutdown,
+    Feature(Box<FeatureCommand>),
+    Call(Box<CallCommand>),
 }
 
 #[derive(Debug, Clone)]
@@ -648,4 +770,6 @@ pub enum BackendEvent {
     },
     MemoryStatsUpdated(MemoryStats),
     ToastError(AppError),
+    Feature(Box<FeatureEvent>),
+    Call(Box<CallEvent>),
 }

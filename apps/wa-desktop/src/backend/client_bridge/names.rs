@@ -1,0 +1,140 @@
+use super::BridgeContext;
+use crate::model::{AppError, ChatId, UiMessage};
+use futures::StreamExt;
+use std::sync::Arc;
+use whatsapp_rust::{Client, Jid};
+
+async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String)> {
+    let jid: Jid = lid.parse().ok()?;
+    match client.get_lid_pn_entry(&jid).await {
+        Ok(entry) => entry.map(|entry| (lid, Jid::pn(entry.phone_number.as_ref()).to_string())),
+        Err(err) => {
+            log::warn!("phone number lookup failed: {err}");
+            None
+        }
+    }
+}
+
+impl BridgeContext {
+    /// Re-sends every chat a phone contact is filed under after it was renamed.
+    pub(super) async fn emit_contact_chats(&self, pn: &str) -> Result<(), AppError> {
+        let pn = pn.to_string();
+        let chats = self
+            .with_store(move |store| store.chats_of_contact(&pn))
+            .await?;
+        for chat in chats {
+            self.emit_chat_upserted(&ChatId::new(chat)).await;
+        }
+        Ok(())
+    }
+
+    /// WhatsApp keys the address book by phone number, while a chat may be
+    /// filed under a hidden identifier.
+    pub(super) async fn contact_phone_jid(&self, chat: &ChatId) -> Result<String, AppError> {
+        let key = chat.clone();
+        let stored = self
+            .with_store(move |store| store.phone_jid_of(key.as_str()))
+            .await?;
+        if let Some(pn) = stored {
+            return Ok(pn);
+        }
+        let client = self.connected()?;
+        mapping_for(client, chat.as_str().to_string())
+            .await
+            .map(|(_, pn)| pn)
+            .ok_or_else(|| {
+                AppError::Backend("the phone number of this contact is not known yet".to_string())
+            })
+    }
+
+    /// Refuses numbers WhatsApp does not know, and records the hidden
+    /// identifier of the ones it does so their messages land in one chat.
+    pub(super) async fn require_on_whatsapp(&self, pn: &Jid) -> Result<(), AppError> {
+        let found = self
+            .connected()?
+            .contacts()
+            .is_on_whatsapp(std::slice::from_ref(pn))
+            .await
+            .map_err(|err| AppError::Protocol(format!("number lookup: {err}")))?;
+        let Some(account) = found.into_iter().find(|account| account.is_registered) else {
+            return Err(AppError::Backend(
+                "this number is not on WhatsApp".to_string(),
+            ));
+        };
+        let Some(lid) = account.lid else {
+            return Ok(());
+        };
+        let pair = (lid.to_non_ad_string(), pn.to_non_ad_string());
+        self.with_store(move |store| store.save_lid_numbers(&[pair]))
+            .await
+    }
+
+    /// Names the sender of a live message the way stored history names them.
+    pub(super) async fn labelled(&self, message: Box<UiMessage>) -> Box<UiMessage> {
+        let candidate = (*message).clone();
+        match self
+            .with_store(move |store| store.label_group_sender(candidate))
+            .await
+        {
+            Ok(labelled) => Box::new(labelled),
+            Err(err) => {
+                log::warn!("could not name a group sender: {err}");
+                message
+            }
+        }
+    }
+
+    /// Copies the library's LID mappings into the UI cache so chats get names.
+    pub(super) async fn learn_lid_numbers(&self) -> Result<(), AppError> {
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        let unmapped = self.with_store(|store| store.unmapped_lid_jids()).await?;
+        let pairs: Vec<(String, String)> = futures::stream::iter(unmapped)
+            .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
+            .collect()
+            .await;
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        self.with_store(move |store| store.save_lid_numbers(&pairs))
+            .await
+    }
+
+    /// Asks WhatsApp for the verified business name of chats that have no name.
+    pub(super) async fn learn_business_names(&self) -> Result<(), AppError> {
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        if !client.is_logged_in() {
+            return Ok(());
+        }
+        let pending = self.with_store(|store| store.chats_to_look_up()).await?;
+        let jids: Vec<Jid> = pending.iter().filter_map(|jid| jid.parse().ok()).collect();
+        if jids.is_empty() {
+            return Ok(());
+        }
+        let found = client
+            .contacts()
+            .get_user_info(&jids)
+            .await
+            .map_err(|err| AppError::Protocol(format!("user info: {err}")))?;
+        let names: Vec<(String, String)> = found
+            .values()
+            .filter_map(|info| {
+                let name = info.verified_name.as_ref()?.name.as_deref()?;
+                Some(
+                    std::iter::once(&info.jid)
+                        .chain(info.lid.as_ref())
+                        .map(move |jid| (jid.to_non_ad_string(), name.to_string())),
+                )
+            })
+            .flatten()
+            .collect();
+        self.with_store(move |store| {
+            store.save_business_names(&names)?;
+            store.mark_looked_up(&pending)
+        })
+        .await
+    }
+}

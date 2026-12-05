@@ -4,7 +4,7 @@ use crate::model::{
     MediaThumbItem, MessageContent, PollOptionView, PresenceState, QuotedMessage, ReactionSummary,
     ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const DEMO_SELF_JID: &str = "15550100000@s.whatsapp.net";
@@ -36,6 +36,7 @@ pub struct DemoStore {
     pub details_by_chat: HashMap<ChatId, ChatDetails>,
     pub next_msg_seq: u64,
     pub qr_refresh_nonce: u64,
+    pub multi_select_polls: HashSet<Arc<str>>,
 }
 
 pub struct DemoDataset {
@@ -217,7 +218,7 @@ pub fn build_demo_dataset() -> DemoDataset {
                 &design_id,
                 "dg-sys-1",
                 yesterday_base - 3_600,
-                "Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them.",
+                "Sofia Alvarez changed the group description",
             ),
             text_msg(
                 &design_id,
@@ -555,6 +556,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Online,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: maya_id.clone(),
@@ -576,6 +578,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Typing { sender: None },
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: cycling_id.clone(),
@@ -597,6 +600,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: owen_id.clone(),
@@ -617,6 +621,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Online,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: design_id.clone(),
@@ -637,6 +642,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: priya_id.clone(),
@@ -658,6 +664,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::LastSeen(now - 900),
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: nora_id.clone(),
@@ -678,6 +685,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::LastSeen(now - 5_400),
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: homelab_id.clone(),
@@ -698,6 +706,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: liam_id.clone(),
@@ -720,6 +729,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::LastSeen(now - 24_000),
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: clara_id.clone(),
@@ -740,6 +750,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::LastSeen(now - 4_200),
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: book_club_id.clone(),
@@ -760,6 +771,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: devon_id.clone(),
@@ -780,6 +792,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::LastSeen(yesterday_base + 4_100),
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: old_apt_id.clone(),
@@ -801,6 +814,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
         ChatSummary {
             id: courier_id.clone(),
@@ -821,6 +835,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             presence: PresenceState::Unknown,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         },
     ];
 
@@ -969,6 +984,7 @@ pub fn build_demo_dataset() -> DemoDataset {
         details_by_chat,
         next_msg_seq: 1_000,
         qr_refresh_nonce: 1,
+        multi_select_polls: HashSet::new(),
     };
 
     let (initial_messages, initial_has_more) = store.initial_page(&rust_core_id);
@@ -1012,7 +1028,7 @@ fn build_rust_core_messages(
         chat_id,
         "rc-sys-0",
         two_days_ago,
-        "Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them.",
+        "Priya Nair added Liam O'Connor",
     ));
     for idx in 1..=9 {
         let sender_jid = if idx % 2 == 0 { priya_jid } else { liam_jid };
@@ -1346,12 +1362,6 @@ fn build_maya_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Vec<U
     });
 
     vec![
-        system_msg(
-            chat_id,
-            "my-0",
-            yesterday_base + 2_800,
-            "Messages and calls are end-to-end encrypted.",
-        ),
         text_msg(
             chat_id,
             "my-1",
@@ -1552,7 +1562,7 @@ fn populate_demo_details(
                         .file_name
                         .clone()
                         .or_else(|| caption.clone())
-                        .unwrap_or_else(|| format!("{:?}", attachment.kind)),
+                        .unwrap_or_else(|| attachment.kind.label().to_string()),
                 }),
                 _ => None,
             })
@@ -2075,6 +2085,6 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
         MessageContent::System(text) | MessageContent::Unsupported(text) => {
             text.to_lowercase().contains(needle_lower)
         }
-        MessageContent::Revoked => false,
+        MessageContent::Revoked | MessageContent::Withheld(_) => false,
     }
 }

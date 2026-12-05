@@ -1,0 +1,180 @@
+use super::super::emoji_panel;
+use super::super::test_support::{demo_state, interact, press, send_text};
+use super::{attach_menu, view};
+use crate::backend::api::StickerItem;
+use crate::backend::capture::fake::FakeLauncher;
+use crate::model::{
+    MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup, QuotedMessage,
+};
+use crate::state::compose::{ComposeAction, ExpressionTab};
+use crate::state::recording::CaptureAction;
+use crate::state::{AppState, COMPOSER_ID, Message};
+use iced::keyboard::Modifiers;
+use iced::keyboard::key::Named;
+use iced::widget::text_editor::{Action, Motion};
+use iced::{Element, Size};
+use std::sync::{Arc, Mutex};
+
+fn composer_id() -> iced::widget::Id {
+    iced::widget::Id::new(COMPOSER_ID)
+}
+
+fn key_in_composer(state: &mut AppState, named: Named, modifiers: Modifiers) {
+    interact(state, view, |ui| {
+        ui.click(composer_id()).expect("composer");
+        let _ = ui.simulate(press(named, modifiers));
+    });
+}
+
+fn input_height(state: &mut AppState, lines: usize) -> f32 {
+    state.type_draft(&vec!["line"; lines].join("\n"));
+    let mut height = 0.0;
+    interact(state, view, |ui| {
+        height = ui.find(composer_id()).expect("composer").bounds().height;
+    });
+    height
+}
+
+#[test]
+fn enter_sends_and_shift_enter_breaks_the_line() {
+    let mut state = demo_state("composer_enter");
+    let before = state.messages.len();
+    state.type_draft("hi");
+
+    key_in_composer(&mut state, Named::Enter, Modifiers::SHIFT);
+    assert_eq!(state.messages.len(), before);
+    assert_eq!(state.composer.text().matches('\n').count(), 1);
+
+    key_in_composer(&mut state, Named::Enter, Modifiers::empty());
+    assert_eq!(state.messages.len(), before + 1);
+    assert!(state.composer.is_empty());
+}
+
+#[test]
+fn arrow_up_edits_the_last_message_only_from_an_empty_composer() {
+    let mut state = demo_state("composer_arrow");
+    let id = send_text(&mut state, "mine");
+
+    state.type_draft("draft");
+    key_in_composer(&mut state, Named::ArrowUp, Modifiers::empty());
+    assert!(state.edit_draft.is_none());
+
+    state.type_draft("");
+    key_in_composer(&mut state, Named::ArrowUp, Modifiers::empty());
+    assert_eq!(state.edit_draft.map(|draft| draft.message_id), Some(id));
+}
+
+#[test]
+fn escape_cancels_a_reply_before_anything_else() {
+    let mut state = demo_state("composer_escape");
+    let id = send_text(&mut state, "quoted");
+    let _ = state.update(Message::StartReply(QuotedMessage {
+        message_id: id,
+        sender_name: "You".into(),
+        sender_color_idx: 0,
+        preview: "quoted".to_string(),
+        media_badge: None,
+    }));
+
+    key_in_composer(&mut state, Named::Escape, Modifiers::empty());
+
+    assert_eq!(state.composer_mode, crate::model::ComposerMode::Normal);
+    assert!(state.active_chat_id.is_some());
+}
+
+#[test]
+fn the_input_grows_with_its_text_and_stops_at_eight_lines() {
+    let mut state = demo_state("composer_height");
+    let one = input_height(&mut state, 1);
+    let three = input_height(&mut state, 3);
+    let eight = input_height(&mut state, 8);
+    let thirty = input_height(&mut state, 30);
+
+    assert_eq!(three - one, 2.0 * 22.0);
+    assert_eq!(eight - one, 7.0 * 22.0);
+    assert_eq!(thirty, eight);
+}
+
+#[test]
+fn an_emoji_lands_at_the_cursor() {
+    let mut state = demo_state("composer_emoji");
+    state.type_draft("ab");
+    let _ = state.update(Message::ComposerAction(Action::Move(Motion::Left)));
+    let _ = state.update(Message::InsertEmoji("🎉".to_string()));
+    assert_eq!(state.composer.text(), "a🎉b");
+}
+
+#[test]
+fn a_recording_replaces_the_input_with_a_timer() {
+    let mut state = demo_state("composer_recording");
+    state.set_process_launcher(Arc::new(FakeLauncher {
+        missing: Vec::new(),
+        pcm: vec![0; 32_000],
+        log: Arc::new(Mutex::new(Vec::new())),
+    }));
+    let _ = state.update(Message::Capture(CaptureAction::StartVoice));
+
+    interact(&mut state, view, |ui| {
+        assert!(ui.find("0:00").is_ok());
+        assert!(ui.find(composer_id()).is_err());
+    });
+}
+
+#[test]
+fn the_attach_menu_opens_the_chosen_dialog() {
+    fn menu(state: &AppState) -> Element<'_, Message> {
+        attach_menu::view(state.theme_mode)
+    }
+    let mut state = demo_state("composer_attach");
+    state.popup = Popup::AttachMenu;
+
+    interact(&mut state, menu, |ui| {
+        ui.click("Poll").expect("entry");
+    });
+
+    assert!(state.drafts.poll.is_some());
+    assert_eq!(state.popup, Popup::None);
+}
+
+#[test]
+fn a_sticker_is_picked_from_its_own_segment_and_sent() {
+    fn panel(state: &AppState) -> Element<'_, Message> {
+        emoji_panel::view(state, Size::new(1200.0, 800.0))
+    }
+    let mut state = demo_state("composer_sticker");
+    state.library.stickers = vec![StickerItem {
+        id: Arc::from("sticker-1"),
+        attachment: MediaAttachment {
+            kind: MediaKind::Sticker,
+            mime_type: "image/webp".to_string(),
+            file_name: None,
+            file_size_bytes: None,
+            duration_secs: None,
+            width: None,
+            height: None,
+            waveform: Vec::new(),
+            local_path: None,
+            thumb_path: None,
+            download_state: MediaDownloadState::RemoteAvailable,
+            direct_path: None,
+            media_key: None,
+            file_sha256: None,
+            file_enc_sha256: None,
+        },
+        is_animated: false,
+        is_favorite: false,
+        last_used_ts: 0,
+    }];
+    let _ = state.update(Message::Compose(ComposeAction::ShowExpressions(
+        ExpressionTab::Sticker,
+    )));
+
+    interact(&mut state, panel, |ui| {
+        ui.click("Sticker").expect("sticker");
+    });
+
+    assert!(matches!(
+        &state.messages.last().expect("message").content,
+        MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Sticker
+    ));
+}

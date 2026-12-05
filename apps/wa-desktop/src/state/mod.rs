@@ -1,18 +1,52 @@
+pub mod account;
+pub mod calls;
 pub mod chat_window;
+pub mod chats;
+pub mod compose;
+mod demo_actions;
 pub mod demo_seed;
+pub mod edit_draft;
+mod feature_events;
+pub mod preferences;
+pub mod recording;
+pub mod selection;
+pub mod shortcuts;
+pub mod text_buffer;
+pub mod updates;
 
+#[cfg(test)]
+mod feature_tests;
+
+use crate::backend::api::{
+    ChannelPreview, ChatList, ChatMediaIndex, ContactEntry, FeatureCommand, StickerItem,
+};
+use crate::backend::capture::{ProcessLauncher, SystemLauncher};
+use crate::backend::client_bridge::local_file_kind;
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AuthState, BackendCommand, BackendEvent,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    ComposerMode, DemoMode, MediaBadge, MediaDownloadState, MemoryStats, MessageContent, NavTab,
-    PairingTab, PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, StarredMessageItem,
-    StatusItem, ThemeMode, UiMessage, avatar_color_index_for,
+    ComposerMode, Confirmation, DemoMode, MediaAttachment, MediaBadge, MediaDownloadState,
+    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SettingsPage, StarredMessageItem, StatusItem, ThemeMode,
+    UiMessage, avatar_color_index_for,
 };
+use crate::state::account::{AccountAction, AccountState};
+use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
 use crate::state::chat_window::{ChatWindow, apply_local_reaction, upgrade_receipt};
+use crate::state::chats::{ChatsAction, LibraryDialog, MediaTab};
+use crate::state::compose::{ComposeAction, Drafts, ExpressionTab};
 use crate::state::demo_seed::{DemoStore, demo_pair_code_for_phone, demo_pairing_auth};
+use crate::state::edit_draft::{EditAction, EditDraft};
+use crate::state::preferences::Preferences;
+use crate::state::recording::{CameraState, CaptureAction, VoiceState};
+use crate::state::selection::{ForwardAction, ForwardDraft, Selection, SelectionAction};
+use crate::state::shortcuts::Shortcut;
+use crate::state::text_buffer::TextBuffer;
+use crate::state::updates::{ChannelFeed, StatusCompose, UpdatesAction};
 use crate::theme;
 use crate::timefmt;
+use iced::widget::text_editor;
 use iced::{Subscription, Task, Theme};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -22,6 +56,41 @@ use std::time::Duration;
 const GROUP_WINDOW_SECS: i64 = 300;
 const OLDER_HISTORY_PAGE_SIZE: usize = 40;
 const MEMORY_POLL_INTERVAL_SECS: u64 = 5;
+const TYPING_FRAME_MS: u64 = 300;
+const STATUS_TICK_MS: u64 = 50;
+const STATUS_DURATION_MS: u64 = 5_000;
+pub const TIMELINE_ID: &str = "timeline";
+pub const COMPOSER_ID: &str = "composer";
+pub const CHAT_SEARCH_ID: &str = "chat-search";
+pub const SEARCH_IN_CHAT_ID: &str = "search-in-chat";
+
+#[derive(Debug, Default)]
+pub struct Library {
+    pub contacts: Vec<ContactEntry>,
+    pub stickers: Vec<StickerItem>,
+    pub lists: Vec<ChatList>,
+    pub selected_list: Option<Arc<str>>,
+    pub new_list_name: String,
+    pub channel_invite: String,
+    pub channel_preview: Option<ChannelPreview>,
+    pub channel_feed: Option<ChannelFeed>,
+    pub media_index: Option<ChatMediaIndex>,
+    pub media_tab: MediaTab,
+    pub dialog: Option<LibraryDialog>,
+}
+
+async fn pick_attachment(kind: AttachKind) -> Option<PathBuf> {
+    let dialog = match kind {
+        AttachKind::Media => rfd::AsyncFileDialog::new()
+            .set_title("Photos and videos")
+            .add_filter("Photos and videos", kind.extensions()),
+        AttachKind::Document => rfd::AsyncFileDialog::new().set_title("Document"),
+    };
+    dialog
+        .pick_file()
+        .await
+        .map(|file| file.path().to_path_buf())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutBreakpoint {
@@ -78,20 +147,27 @@ pub enum Message {
     SelectChat(ChatId),
     CloseActiveChat,
     LoadOlderMessages,
-    ComposerInputChanged(String),
+    ComposerAction(text_editor::Action),
     SendComposerMessage,
     StartReply(QuotedMessage),
-    StartEdit {
-        message_id: Arc<str>,
-        original_text: String,
-    },
     CancelComposerMode,
-    ToggleEmojiPicker,
+    TogglePopup(Popup),
+    ClosePopup,
+    PopupAction(Box<Message>),
     InsertEmoji(String),
-    SendReaction {
-        message_id: Arc<str>,
-        emoji: String,
-    },
+    SelectEmojiGroup(usize),
+    EmojiQueryChanged(String),
+    CopyText(String),
+    OpenLink(String),
+    PickAttachment(AttachKind),
+    AttachmentPicked(ChatId, Option<PathBuf>),
+    TimelineScrolled(f32),
+    JumpToBottom,
+    AnimationTick,
+    MarkAllRead,
+    OpenSettingsPage(SettingsPage),
+    NewChatQueryChanged(String),
+    SendReaction { message_id: Arc<str>, emoji: String },
     RevokeMessage(Arc<str>),
     DeleteMessageForMe(Arc<str>),
     ToggleStarMessage(Arc<str>),
@@ -107,11 +183,9 @@ pub enum Message {
     ToggleBlockChat(ChatId),
     ToggleMarkUnread(ChatId),
     ToggleFavoriteChat(ChatId),
-    ToggleChatMenu,
-    ChatMenuAction(Box<Message>),
-    RequestClearChat(ChatId),
-    CancelClearChat,
-    ToggleDeveloperPanel,
+    RequestConfirm(Confirmation),
+    CancelConfirm,
+    Confirm,
     ClearChat(ChatId),
     DeleteChat(ChatId),
     LeaveGroup(ChatId),
@@ -123,6 +197,8 @@ pub enum Message {
     RefreshQrCode,
     SelectStatus(Arc<str>),
     CloseStatusViewer,
+    StatusTick,
+    EscapePressed,
     UpdateProfileNameInput(String),
     SaveProfileName,
     UpdateProfileAboutInput(String),
@@ -130,6 +206,16 @@ pub enum Message {
     RefreshMemoryStats,
     DismissToast,
     Logout,
+    Selection(SelectionAction),
+    Forward(ForwardAction),
+    Edit(EditAction),
+    Compose(ComposeAction),
+    Capture(CaptureAction),
+    Chats(ChatsAction),
+    Updates(UpdatesAction),
+    Account(AccountAction),
+    Shortcut(Shortcut),
+    Calls(CallsMessage),
 }
 
 pub struct AppState {
@@ -152,18 +238,24 @@ pub struct AppState {
     pub messages: Vec<UiMessage>,
     pub has_more_local_messages: bool,
     pub loading_older_messages: bool,
-    pub composer_text: String,
+    pub composer: TextBuffer,
     pub composer_mode: ComposerMode,
-    pub emoji_picker_open: bool,
-    pub chat_menu_open: bool,
-    pub clear_chat_prompt: Option<ChatId>,
-    pub developer_panel_open: bool,
+    pub expression_tab: ExpressionTab,
+    pub popup: Popup,
+    pub confirm: Option<Confirmation>,
+    pub settings_page: SettingsPage,
+    pub emoji_group: usize,
+    pub emoji_query: String,
+    pub scrolled_from_bottom: f32,
+    pub animation_frame: u8,
+    pub new_chat_query: String,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
     pub active_status_id: Option<Arc<str>>,
+    pub status_elapsed_ms: u64,
     pub channels: Vec<ChannelSummary>,
     pub communities: Vec<CommunitySummary>,
     pub starred_messages: Vec<StarredMessageItem>,
@@ -172,6 +264,17 @@ pub struct AppState {
     pub lightbox_image: Option<PathBuf>,
     pub memory_stats: MemoryStats,
     pub toast_error: Option<String>,
+    pub selection: Option<Selection>,
+    pub forward: Option<ForwardDraft>,
+    pub edit_draft: Option<EditDraft>,
+    pub drafts: Drafts,
+    pub status_compose: Option<StatusCompose>,
+    pub voice: VoiceState,
+    pub camera: CameraState,
+    pub library: Library,
+    pub account: AccountState,
+    pub calls: CallsModel,
+    launcher: Arc<dyn ProcessLauncher>,
     demo_store: Option<DemoStore>,
     backend_session_id: u64,
     next_temp_id: u64,
@@ -225,7 +328,30 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => None,
         };
 
+        let preferences = match config.demo_mode {
+            DemoMode::Live => Preferences::load(&config.data_dir),
+            DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
+        };
+
         let mut state = Self {
+            account: AccountState {
+                notifications: preferences.notifications,
+                default_timer: preferences.default_timer,
+                ..AccountState::default()
+            },
+            selection: None,
+            forward: None,
+            edit_draft: None,
+            drafts: Drafts::default(),
+            status_compose: None,
+            voice: VoiceState::default(),
+            camera: CameraState::default(),
+            library: Library::default(),
+            calls: CallsModel::new(match config.demo_mode {
+                DemoMode::Live => CallsMode::Live,
+                DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
+            }),
+            launcher: Arc::new(SystemLauncher),
             config,
             backend,
             theme_mode,
@@ -245,18 +371,24 @@ impl AppState {
             messages: Vec::new(),
             has_more_local_messages: false,
             loading_older_messages: false,
-            composer_text: String::new(),
+            composer: TextBuffer::default(),
             composer_mode: ComposerMode::Normal,
-            emoji_picker_open: false,
-            chat_menu_open: false,
-            clear_chat_prompt: None,
-            developer_panel_open: false,
+            expression_tab: ExpressionTab::default(),
+            popup: Popup::None,
+            confirm: None,
+            settings_page: SettingsPage::Root,
+            emoji_group: 0,
+            emoji_query: String::new(),
+            scrolled_from_bottom: 0.0,
+            animation_frame: 0,
+            new_chat_query: String::new(),
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),
             active_status_id: None,
+            status_elapsed_ms: 0,
             channels: Vec::new(),
             communities: Vec::new(),
             starred_messages: Vec::new(),
@@ -401,6 +533,7 @@ impl AppState {
         self.chats
             .iter()
             .filter(|chat| chat.is_archived == show_archived)
+            .filter(|chat| show_archived || self.is_in_selected_list(&chat.id))
             .filter(|chat| {
                 if show_archived {
                     return true;
@@ -528,42 +661,96 @@ impl AppState {
             Message::SelectNavTab(tab) => self.handle_select_nav_tab(tab),
             Message::SelectChatFilter(filter) => {
                 self.chat_filter = filter;
+                self.library.selected_list = None;
                 self.request_live_chats();
             }
             Message::SearchChatsChanged(query) => {
                 self.search_query = query;
                 self.request_live_chats();
             }
-            Message::SelectChat(chat_id) => self.handle_select_chat(chat_id),
+            Message::SelectChat(chat_id) => {
+                self.handle_select_chat(chat_id);
+                return iced::widget::operation::focus(COMPOSER_ID);
+            }
             Message::CloseActiveChat => self.handle_close_active_chat(),
             Message::LoadOlderMessages => self.handle_load_older_messages(),
-            Message::ComposerInputChanged(value) => self.handle_composer_input_changed(value),
+            Message::ComposerAction(action) => {
+                if self.composer.perform(action) {
+                    self.sync_typing_state();
+                }
+            }
             Message::SendComposerMessage => self.handle_send_composer_message(),
             Message::StartReply(quoted) => {
                 self.composer_mode = ComposerMode::ReplyingTo(quoted);
-            }
-            Message::StartEdit {
-                message_id,
-                original_text,
-            } => {
-                self.composer_text = original_text.clone();
-                self.composer_mode = ComposerMode::Editing {
-                    message_id,
-                    original_text,
-                };
+                return iced::widget::operation::focus(COMPOSER_ID);
             }
             Message::CancelComposerMode => {
-                if matches!(self.composer_mode, ComposerMode::Editing { .. }) {
-                    self.composer_text.clear();
-                }
                 self.composer_mode = ComposerMode::Normal;
+                return iced::widget::operation::focus(COMPOSER_ID);
             }
-            Message::ToggleEmojiPicker => {
-                self.emoji_picker_open = !self.emoji_picker_open;
+            Message::TogglePopup(popup) => {
+                self.popup = if self.popup == popup {
+                    Popup::None
+                } else {
+                    popup
+                };
+                self.emoji_query.clear();
+                self.on_popup_opened();
+                if self.popup == Popup::EmojiPanel {
+                    let tab = self.expression_tab;
+                    return self.handle_compose(ComposeAction::ShowExpressions(tab));
+                }
+            }
+            Message::ClosePopup => self.popup = Popup::None,
+            Message::PopupAction(action) => {
+                self.popup = Popup::None;
+                return self.update(*action);
             }
             Message::InsertEmoji(emoji) => {
-                self.composer_text.push_str(&emoji);
+                self.composer.insert(&emoji);
+                self.sync_typing_state();
             }
+            Message::SelectEmojiGroup(group) => {
+                self.emoji_group = group;
+                self.emoji_query.clear();
+            }
+            Message::EmojiQueryChanged(query) => self.emoji_query = query,
+            Message::CopyText(content) => return iced::clipboard::write(content),
+            Message::OpenLink(url) => {
+                if let Err(err) = open::that_detached(&url) {
+                    self.toast_error = Some(format!("Could not open link: {err}"));
+                }
+            }
+            Message::PickAttachment(kind) => {
+                self.popup = Popup::None;
+                if let Some(chat_id) = self.active_chat_id.clone() {
+                    return Task::perform(pick_attachment(kind), move |path| {
+                        Message::AttachmentPicked(chat_id.clone(), path)
+                    });
+                }
+            }
+            Message::AttachmentPicked(chat_id, path) => {
+                if let Some(path) = path {
+                    self.handle_send_attachment(chat_id, path, None);
+                }
+            }
+            Message::TimelineScrolled(from_bottom) => self.scrolled_from_bottom = from_bottom,
+            Message::JumpToBottom => {
+                self.scrolled_from_bottom = 0.0;
+                return iced::widget::operation::snap_to(
+                    TIMELINE_ID,
+                    iced::widget::operation::RelativeOffset::START,
+                );
+            }
+            Message::AnimationTick => {
+                self.animation_frame = self.animation_frame.wrapping_add(1);
+            }
+            Message::MarkAllRead => self.handle_mark_all_read(),
+            Message::OpenSettingsPage(page) => {
+                self.settings_page = page;
+                self.on_settings_page_opened(page);
+            }
+            Message::NewChatQueryChanged(query) => self.new_chat_query = query,
             Message::SendReaction { message_id, emoji } => {
                 self.handle_send_reaction(message_id, emoji);
             }
@@ -588,26 +775,20 @@ impl AppState {
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
             Message::ToggleMarkUnread(chat_id) => self.handle_toggle_mark_unread(chat_id),
             Message::ToggleFavoriteChat(chat_id) => self.handle_toggle_favorite_chat(chat_id),
-            Message::ToggleChatMenu => {
-                self.chat_menu_open = !self.chat_menu_open;
+            Message::RequestConfirm(confirmation) => self.confirm = Some(confirmation),
+            Message::CancelConfirm => self.confirm = None,
+            Message::Confirm => {
+                if let Some(confirmation) = self.confirm.take() {
+                    return self.update(match confirmation {
+                        Confirmation::ClearChat(chat_id) => Message::ClearChat(chat_id),
+                        Confirmation::DeleteChat(chat_id) => Message::DeleteChat(chat_id),
+                        Confirmation::BlockChat(chat_id) => Message::ToggleBlockChat(chat_id),
+                        Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
+                        Confirmation::Logout => Message::Logout,
+                    });
+                }
             }
-            Message::ChatMenuAction(action) => {
-                self.chat_menu_open = false;
-                return self.update(*action);
-            }
-            Message::RequestClearChat(chat_id) => {
-                self.clear_chat_prompt = Some(chat_id);
-            }
-            Message::CancelClearChat => {
-                self.clear_chat_prompt = None;
-            }
-            Message::ToggleDeveloperPanel => {
-                self.developer_panel_open = !self.developer_panel_open;
-            }
-            Message::ClearChat(chat_id) => {
-                self.clear_chat_prompt = None;
-                self.handle_clear_chat(chat_id);
-            }
+            Message::ClearChat(chat_id) => self.handle_clear_chat(chat_id),
             Message::DeleteChat(chat_id) => self.handle_delete_chat(chat_id),
             Message::LeaveGroup(chat_id) => self.handle_leave_group(chat_id),
             Message::SelectPairingTab(tab) => self.handle_select_pairing_tab(tab),
@@ -626,15 +807,16 @@ impl AppState {
             }
             Message::SubmitPhonePair => self.handle_submit_phone_pair(),
             Message::RefreshQrCode => self.handle_refresh_qr_code(),
-            Message::SelectStatus(status_id) => {
-                if let Some(status) = self.statuses.iter_mut().find(|s| s.id == status_id) {
-                    status.seen = true;
+            Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
+            Message::CloseStatusViewer => self.show_status(None),
+            Message::StatusTick => {
+                self.status_elapsed_ms += STATUS_TICK_MS;
+                if self.status_elapsed_ms >= STATUS_DURATION_MS {
+                    let next = self.adjacent_status(1);
+                    self.show_status(next);
                 }
-                self.active_status_id = Some(status_id);
             }
-            Message::CloseStatusViewer => {
-                self.active_status_id = None;
-            }
+            Message::EscapePressed => self.dismiss_topmost(),
             Message::UpdateProfileNameInput(name) => {
                 self.profile_name_draft = name;
             }
@@ -651,6 +833,16 @@ impl AppState {
                 self.toast_error = None;
             }
             Message::Logout => self.handle_logout(),
+            Message::Selection(action) => return self.handle_selection(action),
+            Message::Forward(action) => return self.handle_forward(action),
+            Message::Edit(action) => return self.handle_edit(action),
+            Message::Compose(action) => return self.handle_compose(action),
+            Message::Capture(action) => return self.handle_capture(action),
+            Message::Chats(action) => return self.handle_chats(action),
+            Message::Updates(action) => return self.handle_updates(action),
+            Message::Account(action) => return self.handle_account(action),
+            Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
+            Message::Calls(action) => self.handle_calls(action),
         }
         Task::none()
     }
@@ -665,6 +857,26 @@ impl AppState {
             iced::time::every(Duration::from_secs(MEMORY_POLL_INTERVAL_SECS))
                 .map(|_| Message::RefreshMemoryStats),
         );
+        if self.active_status_id.is_some() {
+            subs.push(
+                iced::time::every(Duration::from_millis(STATUS_TICK_MS))
+                    .map(|_| Message::StatusTick),
+            );
+        }
+        subs.push(iced::event::listen_with(shortcuts::from_event));
+        subs.extend(self.call_ticks());
+        if self.is_recording_voice() {
+            subs.push(
+                iced::time::every(Duration::from_secs(1))
+                    .map(|_| Message::Capture(CaptureAction::Tick)),
+            );
+        }
+        if self.is_peer_typing() {
+            subs.push(
+                iced::time::every(Duration::from_millis(TYPING_FRAME_MS))
+                    .map(|_| Message::AnimationTick),
+            );
+        }
         if let Some(backend) = &self.backend {
             let feed = BackendEventFeed {
                 session_id: self.backend_session_id,
@@ -750,9 +962,185 @@ impl AppState {
         Arc::from(format!("local-tmp-{}", self.next_temp_id))
     }
 
+    fn show_status(&mut self, status_id: Option<Arc<str>>) {
+        if let Some(status) = self
+            .statuses
+            .iter_mut()
+            .find(|status| Some(&status.id) == status_id.as_ref())
+        {
+            status.seen = true;
+        }
+        self.active_status_id = status_id;
+        self.status_elapsed_ms = 0;
+    }
+
+    /// The status `step` places away from the one on screen, if there is one.
+    pub fn adjacent_status(&self, step: isize) -> Option<Arc<str>> {
+        let current = self.active_status_id.as_ref()?;
+        let index = self.statuses.iter().position(|s| &s.id == current)?;
+        self.statuses
+            .get(index.checked_add_signed(step)?)
+            .map(|status| status.id.clone())
+    }
+
+    pub fn status_progress(&self) -> f32 {
+        self.status_elapsed_ms as f32 / STATUS_DURATION_MS as f32
+    }
+
+    /// Whether something that takes keyboard input sits above the conversation.
+    fn has_modal(&self) -> bool {
+        self.popup != Popup::None
+            || self.confirm.is_some()
+            || self.selection.is_some()
+            || self.forward.is_some()
+            || self.edit_draft.is_some()
+            || self.drafts.poll.is_some()
+            || self.drafts.event.is_some()
+            || self.drafts.contacts.is_some()
+            || self.drafts.contact_form.is_some()
+            || self.status_compose.is_some()
+            || self.library.dialog.is_some()
+            || self.camera != CameraState::Idle
+            || self.lightbox_image.is_some()
+            || self.active_status_id.is_some()
+    }
+
+    fn dismiss_topmost(&mut self) {
+        if self.popup != Popup::None {
+            self.popup = Popup::None;
+        } else if self.confirm.is_some() {
+            self.confirm = None;
+        } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
+            selection.confirm_delete = false;
+        } else if self.library.dialog.is_some() {
+            self.library.dialog = None;
+        } else if self.forward.is_some() {
+            self.forward = None;
+        } else if self.edit_draft.is_some() {
+            self.edit_draft = None;
+        } else if self.drafts.poll.is_some()
+            || self.drafts.event.is_some()
+            || self.drafts.contacts.is_some()
+            || self.drafts.contact_form.is_some()
+        {
+            self.drafts = Drafts::default();
+        } else if self.status_compose.is_some() {
+            self.status_compose = None;
+        } else if self.camera != CameraState::Idle {
+            self.release_capture();
+        } else if self.is_recording_voice() {
+            self.cancel_voice();
+        } else if self.selection.is_some() {
+            self.selection = None;
+        } else if self.lightbox_image.is_some() {
+            self.lightbox_image = None;
+        } else if self.active_status_id.is_some() {
+            self.show_status(None);
+        } else if self.library.channel_preview.is_some() {
+            self.library.channel_preview = None;
+        } else if self.nav_tab == NavTab::Channels && self.library.channel_feed.is_some() {
+            self.library.channel_feed = None;
+        } else if matches!(self.composer_mode, ComposerMode::ReplyingTo(_)) {
+            self.composer_mode = ComposerMode::Normal;
+        } else if self.right_drawer != RightDrawerMode::Closed {
+            self.right_drawer = RightDrawerMode::Closed;
+        } else if self.active_chat_id.is_some() {
+            self.handle_close_active_chat();
+        }
+    }
+
+    /// Drops state that belongs to the conversation being left.
+    fn reset_chat_scoped_features(&mut self) {
+        self.selection = None;
+        self.forward = None;
+        self.edit_draft = None;
+        self.drafts = Drafts::default();
+        self.library.media_index = None;
+        if self.right_drawer == RightDrawerMode::Media {
+            self.right_drawer = RightDrawerMode::ChatInfo;
+        }
+        self.release_capture();
+    }
+
+    pub fn is_peer_typing(&self) -> bool {
+        self.active_chat()
+            .is_some_and(|chat| matches!(chat.presence, PresenceState::Typing { .. }))
+    }
+
+    fn handle_mark_all_read(&mut self) {
+        let unread: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| chat.unread_count > 0)
+            .map(|chat| chat.id.clone())
+            .collect();
+        for chat_id in unread {
+            self.handle_toggle_mark_unread(chat_id);
+        }
+    }
+
+    fn handle_send_attachment(&mut self, chat_id: ChatId, path: PathBuf, caption: Option<String>) {
+        if self.demo_store.is_none() {
+            self.send_backend(BackendCommand::SendMediaFile {
+                chat_id,
+                path,
+                caption,
+            });
+            return;
+        }
+
+        let (kind, mime_type) = local_file_kind(&path);
+        let content = MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind,
+                mime_type,
+                file_name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned()),
+                file_size_bytes: std::fs::metadata(&path).ok().map(|meta| meta.len()),
+                duration_secs: None,
+                width: None,
+                height: None,
+                waveform: Vec::new(),
+                local_path: Some(path),
+                thumb_path: None,
+                download_state: MediaDownloadState::Ready,
+                direct_path: None,
+                media_key: None,
+                file_sha256: None,
+                file_enc_sha256: None,
+            }),
+            caption,
+        };
+        self.deliver_demo(chat_id, content, false);
+    }
+
+    fn self_sender(&self) -> (Arc<str>, Arc<str>) {
+        match &self.auth {
+            AuthState::Connected {
+                self_jid,
+                self_name,
+                ..
+            } => (Arc::clone(self_jid), Arc::from(self_name.as_str())),
+            _ => (Arc::from("me"), Arc::from("You")),
+        }
+    }
+
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
         self.nav_tab = tab;
-        self.chat_menu_open = false;
+        self.popup = Popup::None;
+        self.settings_page = SettingsPage::Root;
+        self.new_chat_query.clear();
+        if matches!(
+            tab,
+            NavTab::Calls
+                | NavTab::Status
+                | NavTab::Channels
+                | NavTab::Communities
+                | NavTab::Settings
+        ) {
+            self.right_drawer = RightDrawerMode::Closed;
+        }
         match tab {
             NavTab::Chats | NavTab::Archived => self.request_live_chats(),
             NavTab::Starred => {
@@ -772,7 +1160,13 @@ impl AppState {
                 self.refresh_local_memory_stats();
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
-            NavTab::Status => {}
+            NavTab::NewChat => self.load_contacts(),
+            NavTab::Media => {
+                if let Some(chat_id) = self.active_chat_id.clone() {
+                    self.load_media_index(chat_id);
+                }
+            }
+            NavTab::Calls | NavTab::Status => {}
         }
     }
 
@@ -781,12 +1175,13 @@ impl AppState {
         self.stop_typing_if_needed();
 
         if !same_chat {
+            self.reset_chat_scoped_features();
             self.with_chat_window(|win| win.switch_chat(Some(chat_id.clone())));
-            self.composer_text.clear();
+            self.composer.clear();
             self.composer_mode = ComposerMode::Normal;
-            self.emoji_picker_open = false;
-            self.chat_menu_open = false;
-            self.clear_chat_prompt = None;
+            self.popup = Popup::None;
+            self.confirm = None;
+            self.scrolled_from_bottom = 0.0;
             self.search_in_chat_query.clear();
             self.search_in_chat_results.clear();
             self.active_details = None;
@@ -835,12 +1230,13 @@ impl AppState {
 
     fn handle_close_active_chat(&mut self) {
         self.stop_typing_if_needed();
+        self.reset_chat_scoped_features();
         self.with_chat_window(|win| win.switch_chat(None));
-        self.composer_text.clear();
+        self.composer.clear();
         self.composer_mode = ComposerMode::Normal;
-        self.emoji_picker_open = false;
-        self.chat_menu_open = false;
-        self.clear_chat_prompt = None;
+        self.popup = Popup::None;
+        self.confirm = None;
+        self.scrolled_from_bottom = 0.0;
         self.right_drawer = RightDrawerMode::Closed;
         self.active_details = None;
         self.search_in_chat_query.clear();
@@ -892,15 +1288,14 @@ impl AppState {
         }
     }
 
-    fn handle_composer_input_changed(&mut self, value: String) {
-        self.composer_text = value;
+    fn sync_typing_state(&mut self) {
         if self.is_demo_mode() {
             return;
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
-        let is_typing = !self.composer_text.trim().is_empty();
+        let is_typing = !self.composer.text().trim().is_empty();
         if is_typing && self.typing_sent_for.as_ref() != Some(&chat_id) {
             self.stop_typing_if_needed();
             self.typing_sent_for = Some(chat_id.clone());
@@ -917,56 +1312,20 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
-        let text = self.composer_text.trim().to_string();
+        let text = self.composer.text().trim().to_string();
         if text.is_empty() {
             return;
         }
 
-        let mode = std::mem::take(&mut self.composer_mode);
-        self.composer_text.clear();
-        self.emoji_picker_open = false;
+        let reply_to = match std::mem::take(&mut self.composer_mode) {
+            ComposerMode::ReplyingTo(quoted) => Some(quoted),
+            ComposerMode::Normal => None,
+        };
+        self.composer.clear();
+        self.popup = Popup::None;
         self.stop_typing_if_needed();
 
-        if let ComposerMode::Editing { message_id, .. } = mode {
-            self.with_chat_window(|win| {
-                win.patch_edit(&chat_id, message_id.as_ref(), text.clone());
-            });
-            if let Some(store) = &mut self.demo_store {
-                if let Some(list) = store.messages_by_chat.get_mut(&chat_id)
-                    && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-                {
-                    match &mut msg.content {
-                        MessageContent::Text(body) => *body = text.clone(),
-                        MessageContent::Media { caption, .. } => *caption = Some(text.clone()),
-                        _ => {}
-                    }
-                    msg.is_edited = true;
-                }
-                self.sync_demo_chat_summary_from_tail(&chat_id);
-                self.sync_demo_starred();
-            } else {
-                self.send_backend(BackendCommand::EditMessage {
-                    chat_id,
-                    message_id,
-                    new_text: text,
-                });
-            }
-            return;
-        }
-
-        let reply_to = match mode {
-            ComposerMode::ReplyingTo(quoted) => Some(quoted),
-            ComposerMode::Normal | ComposerMode::Editing { .. } => None,
-        };
-
-        let (sender_jid, sender_name) = match &self.auth {
-            AuthState::Connected {
-                self_jid,
-                self_name,
-                ..
-            } => (Arc::clone(self_jid), Arc::from(self_name.as_str())),
-            _ => (Arc::from("me"), Arc::from("You")),
-        };
+        let (sender_jid, sender_name) = self.self_sender();
 
         let is_demo = self.demo_store.is_some();
         let msg_id = if let Some(store) = &mut self.demo_store {
@@ -1112,11 +1471,14 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
-        let from_me = self
+        let Some((sender_jid, from_me)) = self
             .messages
             .iter()
             .find(|m| m.id == message_id)
-            .is_some_and(|m| m.from_me);
+            .map(|m| (Arc::clone(&m.sender_jid), m.from_me))
+        else {
+            return;
+        };
 
         self.with_chat_window(|win| {
             win.remove_message(&chat_id, message_id.as_ref());
@@ -1136,6 +1498,7 @@ impl AppState {
             chat_id,
             message_id,
             from_me,
+            sender_jid,
         });
     }
 
@@ -1360,7 +1723,10 @@ impl AppState {
                     .map(|d| !d.is_blocked)
             })
             .unwrap_or(true);
+        self.set_blocked(chat_id, next_blocked);
+    }
 
+    fn set_blocked(&mut self, chat_id: ChatId, next_blocked: bool) {
         if let Some(details) = &mut self.active_details
             && details.chat_id == chat_id
         {
@@ -1387,17 +1753,27 @@ impl AppState {
         chat.unread_count = if mark_read { 0 } else { 1 };
         self.recompute_chat_counters();
 
-        if mark_read && !self.is_demo_mode() {
+        if self.is_demo_mode() {
+            return;
+        }
+        if mark_read {
             self.send_backend(BackendCommand::MarkChatRead {
                 chat_id,
                 message_ids: Vec::new(),
             });
+        } else {
+            self.send_feature(FeatureCommand::MarkUnread { chat_id });
         }
     }
 
     fn handle_toggle_favorite_chat(&mut self, chat_id: ChatId) {
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-            chat.is_favorite = !chat.is_favorite;
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+            return;
+        };
+        chat.is_favorite = !chat.is_favorite;
+        let favorite = chat.is_favorite;
+        if !self.is_demo_mode() {
+            self.send_feature(FeatureCommand::SetFavorite { chat_id, favorite });
         }
     }
 
@@ -1603,6 +1979,7 @@ impl AppState {
 
     fn handle_logout(&mut self) {
         self.handle_close_active_chat();
+        self.reset_calls();
         if let Some(store) = &mut self.demo_store {
             store.qr_refresh_nonce = store.qr_refresh_nonce.saturating_add(1);
             let nonce = store.qr_refresh_nonce;
@@ -1678,6 +2055,12 @@ impl AppState {
                         self.profile_about_draft = self_about.clone();
                     }
                 }
+                if matches!(
+                    auth,
+                    AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
+                ) {
+                    self.reset_chat_scoped_features();
+                }
                 self.auth = auth;
                 if became_connected {
                     self.request_live_chats();
@@ -1685,6 +2068,9 @@ impl AppState {
                     self.send_backend(BackendCommand::LoadChannels);
                     self.send_backend(BackendCommand::LoadCommunities);
                     self.send_backend(BackendCommand::RequestMemoryStats);
+                    self.send_feature(FeatureCommand::LoadStickers);
+                    self.send_feature(FeatureCommand::LoadContacts);
+                    self.send_feature(FeatureCommand::LoadLists);
                 }
             }
             BackendEvent::ChatsLoaded {
@@ -1697,6 +2083,7 @@ impl AppState {
                 self.archived_count = archived_count;
                 self.total_unread = total_unread;
                 self.refresh_local_memory_stats();
+                self.request_list_chats();
             }
             BackendEvent::ChatUpserted(chat) => {
                 let incoming = *chat;
@@ -1920,6 +2307,12 @@ impl AppState {
                 local_path,
                 thumb_path,
             } => {
+                self.patch_media_index(
+                    &chat_id,
+                    message_id.as_ref(),
+                    &local_path,
+                    thumb_path.as_deref(),
+                );
                 self.with_chat_window(|win| {
                     win.patch_media_ready(&chat_id, message_id.as_ref(), local_path, thumb_path);
                 });
@@ -1953,6 +2346,8 @@ impl AppState {
             BackendEvent::ToastError(err) => {
                 self.toast_error = Some(err.to_string());
             }
+            BackendEvent::Feature(event) => self.handle_feature_event(*event),
+            BackendEvent::Call(event) => self.calls.apply(*event, wacore::time::now_millis()),
         }
     }
 }
@@ -2036,6 +2431,7 @@ fn summarize_message_content(content: &MessageContent) -> (String, Option<MediaB
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(label) => (label.clone(), None),
+        MessageContent::Withheld(reason) => (reason.label().to_string(), reason.badge()),
     }
 }
 
@@ -2119,26 +2515,19 @@ mod tests {
             preview: "WDS dark palette".to_string(),
             media_badge: None,
         }));
-        let _ = state.update(Message::ComposerInputChanged(
-            "Testing demo reply bubble".to_string(),
-        ));
+        state.type_draft("Testing demo reply bubble");
         let _ = state.update(Message::SendComposerMessage);
 
         assert_eq!(state.messages.len(), initial_len + 1);
-        assert!(state.composer_text.is_empty());
+        assert!(state.composer.is_empty());
         assert_eq!(state.composer_mode, ComposerMode::Normal);
         let sent_id = Arc::clone(&state.messages.last().expect("sent msg").id);
         assert!(state.messages.last().expect("sent msg").quoted.is_some());
 
         // Edit the sent message.
-        let _ = state.update(Message::StartEdit {
-            message_id: Arc::clone(&sent_id),
-            original_text: "Testing demo reply bubble".to_string(),
-        });
-        let _ = state.update(Message::ComposerInputChanged(
-            "Edited demo reply bubble".to_string(),
-        ));
-        let _ = state.update(Message::SendComposerMessage);
+        let _ = state.update(Message::Edit(EditAction::Open(Arc::clone(&sent_id))));
+        state.type_edit("Edited demo reply bubble");
+        let _ = state.update(Message::Edit(EditAction::Save));
         let edited = state
             .messages
             .iter()
@@ -2208,15 +2597,16 @@ mod tests {
         let before = state.messages.len();
         assert!(before > 0);
 
-        let _ = state.update(Message::RequestClearChat(chat_id.clone()));
+        let confirmation = Confirmation::ClearChat(chat_id);
+        let _ = state.update(Message::RequestConfirm(confirmation.clone()));
         assert_eq!(state.messages.len(), before);
-        let _ = state.update(Message::CancelClearChat);
-        assert_eq!(state.clear_chat_prompt, None);
+        let _ = state.update(Message::CancelConfirm);
+        let _ = state.update(Message::Confirm);
         assert_eq!(state.messages.len(), before);
 
-        let _ = state.update(Message::RequestClearChat(chat_id.clone()));
-        let _ = state.update(Message::ClearChat(chat_id));
-        assert_eq!(state.clear_chat_prompt, None);
+        let _ = state.update(Message::RequestConfirm(confirmation));
+        let _ = state.update(Message::Confirm);
+        assert_eq!(state.confirm, None);
         assert!(state.messages.is_empty());
     }
 
@@ -2232,12 +2622,12 @@ mod tests {
             .find(|c| c.id == rust_core)
             .map(|c| c.is_pinned);
 
-        let _ = state.update(Message::ToggleChatMenu);
-        assert!(state.chat_menu_open);
-        let _ = state.update(Message::ChatMenuAction(Box::new(Message::TogglePinChat(
+        let _ = state.update(Message::TogglePopup(Popup::ChatMenu));
+        assert_eq!(state.popup, Popup::ChatMenu);
+        let _ = state.update(Message::PopupAction(Box::new(Message::TogglePinChat(
             rust_core.clone(),
         ))));
-        assert!(!state.chat_menu_open);
+        assert_eq!(state.popup, Popup::None);
         assert_ne!(
             state
                 .chats
@@ -2247,11 +2637,36 @@ mod tests {
             pinned
         );
 
-        let _ = state.update(Message::ToggleChatMenu);
-        let _ = state.update(Message::RequestClearChat(rust_core));
+        let _ = state.update(Message::TogglePopup(Popup::ChatMenu));
+        let _ = state.update(Message::RequestConfirm(Confirmation::ClearChat(rust_core)));
         let _ = state.update(Message::SelectChat(maya));
-        assert!(!state.chat_menu_open);
-        assert_eq!(state.clear_chat_prompt, None);
+        assert_eq!(state.popup, Popup::None);
+        assert_eq!(state.confirm, None);
+    }
+
+    #[test]
+    fn picked_attachment_is_sent_to_its_chat_even_after_switching_away() {
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let rust_core = ChatId::from(CHAT_RUST_CORE);
+        let maya = ChatId::from(CHAT_MAYA);
+        let _ = state.update(Message::SelectChat(maya.clone()));
+        let maya_len = state.messages.len();
+
+        let _ = state.update(Message::AttachmentPicked(
+            rust_core.clone(),
+            Some(PathBuf::from("/tmp/holiday.png")),
+        ));
+        assert_eq!(state.messages.len(), maya_len);
+
+        let _ = state.update(Message::SelectChat(rust_core));
+        let sent = state.messages.last().expect("attachment message");
+        assert!(sent.from_me);
+        assert!(matches!(
+            &sent.content,
+            MessageContent::Media { attachment, .. }
+                if attachment.kind == crate::model::MediaKind::Image
+                    && attachment.file_name.as_deref() == Some("holiday.png")
+        ));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::model::ThemeMode;
-use crate::theme::{palette, quote_bar_color, radius, silhouette_colors};
+use crate::theme::{avatar_colors, palette, quote_bar_color, radius, silhouette_colors};
 use iced::border::{self, Border, Radius};
 use iced::widget::{self, button, container, scrollable, text_editor, text_input};
 use iced::{Background, Color, Shadow, Theme};
@@ -111,6 +111,18 @@ pub fn unread_badge_muted(mode: ThemeMode) -> impl Fn(&Theme) -> container::Styl
 pub fn avatar_silhouette(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let (bg, fg) = silhouette_colors(mode);
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(fg),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn avatar_initial(mode: ThemeMode, color_idx: usize) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let (bg, fg) = avatar_colors(mode, color_idx);
         container::Style {
             background: Some(Background::Color(bg)),
             text_color: Some(fg),
@@ -476,6 +488,116 @@ pub fn toast_error(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+pub fn bubble_chevron(
+    mode: ThemeMode,
+    from_me: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, _status| {
+        let p = palette(mode);
+        button::Style {
+            background: Some(Background::Color(if from_me {
+                p.bubble_outgoing
+            } else {
+                p.bubble_incoming
+            })),
+            text_color: p.text_secondary,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn floating_round_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        button::Style {
+            background: Some(Background::Color(
+                if matches!(status, button::Status::Hovered) {
+                    p.surface_elevated
+                } else {
+                    p.bubble_incoming
+                },
+            )),
+            text_color: p.text_secondary,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn menu_panel(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let base = context_menu(mode)(theme);
+        container::Style {
+            border: Border {
+                radius: radius::MENU.into(),
+                ..base.border
+            },
+            ..base
+        }
+    }
+}
+
+/// Opaque, so it hides the row content it floats over.
+pub fn chat_row_hover_cluster(
+    mode: ThemeMode,
+    selected: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        let tint = if selected { p.row_active } else { p.row_hover };
+        container::Style {
+            background: Some(Background::Color(composite(tint, p.surface_default))),
+            ..Default::default()
+        }
+    }
+}
+
+fn composite(tint: Color, base: Color) -> Color {
+    let mix = |over: f32, under: f32| over * tint.a + under * (1.0 - tint.a);
+    Color::from_rgb(
+        mix(tint.r, base.r),
+        mix(tint.g, base.g),
+        mix(tint.b, base.b),
+    )
+}
+
+pub fn segmented_track(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            border: Border {
+                color: p.border_divider,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn segment_selected(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.row_active)),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn tab_underline(mode: ThemeMode, active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: active.then_some(Background::Color(p.accent)),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn context_menu(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);
@@ -576,7 +698,7 @@ pub fn filter_chip(
                 background: Some(Background::Color(bg)),
                 text_color: p.filter_active_fg,
                 border: Border {
-                    color: Color::TRANSPARENT,
+                    color: p.border_divider,
                     width: 1.0,
                     radius: radius::PILL.into(),
                 },
@@ -802,6 +924,30 @@ pub fn search_input(mode: ThemeMode) -> impl Fn(&Theme, text_input::Status) -> t
             placeholder: p.text_secondary,
             value: p.text_primary,
             selection: p.accent.scale_alpha(0.32),
+        }
+    }
+}
+
+/// For fields on elevated surfaces, where the filled field alone would not show.
+pub fn outlined_search_input(
+    mode: ThemeMode,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |theme, status| {
+        let base = search_input(mode)(theme, status);
+        let p = palette(mode);
+        let (color, width) = match status {
+            text_input::Status::Focused { .. } => (p.accent, 2.0),
+            text_input::Status::Hovered
+            | text_input::Status::Active
+            | text_input::Status::Disabled => (p.border_divider, 1.0),
+        };
+        text_input::Style {
+            border: Border {
+                color,
+                width,
+                ..base.border
+            },
+            ..base
         }
     }
 }
@@ -1044,6 +1190,7 @@ mod tests {
                 e2e_notice_banner(mode)(&theme).shadow,
                 surface_elevated(mode)(&theme).shadow,
                 context_menu(mode)(&theme).shadow,
+                menu_panel(mode)(&theme).shadow,
                 composer_pill(mode)(&theme).shadow,
                 reaction_pill(mode, false)(&theme, button::Status::Active).shadow,
             ];

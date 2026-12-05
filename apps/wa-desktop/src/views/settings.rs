@@ -1,8 +1,10 @@
 use super::avatar::{AvatarSubject, avatar};
-use super::{FONT_BOLD, FONT_MEDIUM, horizontal_divider};
+use super::{FONT_BOLD, FONT_MEDIUM, account_settings, header_button, horizontal_divider};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, DemoMode, MemoryStats, NavTab, ThemeMode,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, Confirmation, DemoMode, MemoryStats, NavTab,
+    SettingsPage, ThemeMode,
 };
+use crate::state::account::AccountAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::border;
@@ -10,61 +12,48 @@ use iced::widget::{button, column, container, row, scrollable, space, text, text
 use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 const SQLITE_CACHE_CAP_MIB: f64 = 1.0;
+const PROFILE_AVATAR: f32 = 160.0;
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
-    let p = palette(mode);
-
-    let header = container(
-        row![
-            text("Settings")
-                .size(typography::PANEL_HEADER)
-                .font(FONT_BOLD)
-                .color(p.text_primary),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(layout::HEADER_HEIGHT))
-    .padding(Padding::from([0.0, spacing::LG]))
-    .center_y(Length::Fixed(layout::HEADER_HEIGHT))
-    .style(styles::surface_header(mode));
-
-    let developer_chevron = icon(Icon::ChevronRight, 14.0, p.text_muted);
-    let developer = state.developer_panel_open.then(|| developer_panel(state));
-
-    let rows = column![
-        profile_section(state),
-        horizontal_divider(mode),
-        theme_row(mode),
-        settings_row(
-            mode,
-            Icon::Starred,
-            "Starred messages",
-            icon(Icon::ChevronRight, 14.0, p.text_muted),
-            Message::SelectNavTab(NavTab::Starred),
-        ),
-        settings_row(
-            mode,
-            Icon::Info,
+    let (title, back, content) = match state.settings_page {
+        SettingsPage::Root => ("Settings", None, root_page(state)),
+        SettingsPage::Profile => ("Profile", Some(SettingsPage::Root), profile_page(state)),
+        SettingsPage::Developer => (
             "Developer",
-            developer_chevron,
-            Message::ToggleDeveloperPanel,
+            Some(SettingsPage::Root),
+            developer_panel(state),
         ),
-    ]
-    .push(developer)
-    .push(logout_row(mode))
-    .spacing(spacing::XS)
-    .padding(Padding::from([spacing::SM, spacing::SM]))
-    .width(Length::Fill);
+        SettingsPage::Account => ("Account", Some(SettingsPage::Root), account_page(state)),
+        SettingsPage::Privacy => (
+            "Privacy",
+            Some(SettingsPage::Root),
+            account_settings::privacy_page(state, blocked_row(state)),
+        ),
+        SettingsPage::Blocked => (
+            "Blocked contacts",
+            Some(SettingsPage::Privacy),
+            account_settings::blocked_page(state),
+        ),
+        SettingsPage::Notifications => (
+            "Notifications",
+            Some(SettingsPage::Root),
+            account_settings::notifications_page(state),
+        ),
+        SettingsPage::Shortcuts => (
+            "Keyboard shortcuts",
+            Some(SettingsPage::Root),
+            account_settings::shortcuts_page(mode),
+        ),
+    };
 
-    let body = scrollable(rows)
+    let body = scrollable(content)
         .height(Length::Fill)
         .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode));
 
     container(
-        column![header, body]
+        column![header(mode, title, back), body]
             .width(Length::Fill)
             .height(Length::Fill),
     )
@@ -74,54 +63,221 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-fn profile_section(state: &AppState) -> Element<'_, Message> {
+fn header<'a>(mode: ThemeMode, title: &'a str, back: Option<SettingsPage>) -> Element<'a, Message> {
+    let p = palette(mode);
+    let back_button = back.map(|page| {
+        header_button(Icon::Back, p.text_primary)
+            .style(styles::icon_button(mode))
+            .on_press(Message::OpenSettingsPage(page))
+    });
+
+    container(
+        row![]
+            .push(back_button)
+            .push(
+                text(title)
+                    .size(typography::PANEL_HEADER)
+                    .font(FONT_BOLD)
+                    .color(p.text_primary),
+            )
+            .spacing(spacing::SM)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(layout::HEADER_HEIGHT))
+    .padding(Padding::from([0.0, spacing::LG]))
+    .center_y(Length::Fixed(layout::HEADER_HEIGHT))
+    .style(styles::surface_header(mode))
+    .into()
+}
+
+struct SelfProfile<'a> {
+    name: &'a str,
+    phone: String,
+    about: &'a str,
+}
+
+fn self_profile(auth: &AuthState) -> SelfProfile<'_> {
+    let AuthState::Connected {
+        self_jid,
+        self_name,
+        self_about,
+    } = auth
+    else {
+        return SelfProfile {
+            name: "WhatsApp User",
+            phone: "Not linked".to_string(),
+            about: "",
+        };
+    };
+    let user = self_jid.split('@').next().unwrap_or_default();
+    SelfProfile {
+        name: if self_name.trim().is_empty() {
+            "WhatsApp User"
+        } else {
+            self_name
+        },
+        phone: format!("+{user}"),
+        about: self_about,
+    }
+}
+
+fn page_row<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    label: &'a str,
+    page: SettingsPage,
+) -> Element<'a, Message> {
+    settings_row(
+        mode,
+        kind,
+        label,
+        icon(Icon::ChevronRight, 14.0, palette(mode).text_muted),
+        Message::OpenSettingsPage(page),
+    )
+}
+
+fn account_page(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let profile = self_profile(&state.auth);
+    account_settings::account_page(
+        mode,
+        profile.name,
+        profile.phone,
+        [
+            page_row(mode, Icon::Edit, "Edit profile", SettingsPage::Profile),
+            logout_row(mode),
+        ],
+    )
+}
+
+fn blocked_row(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let count = text(state.account.blocked.len().to_string())
+        .size(typography::FILTER_CHIP)
+        .color(palette(mode).text_secondary);
+    settings_row(
+        mode,
+        Icon::Block,
+        "Blocked contacts",
+        count,
+        Message::OpenSettingsPage(SettingsPage::Blocked),
+    )
+}
+
+fn root_page(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
+    let profile = self_profile(&state.auth);
 
-    let (jid_display, name_display) = match &state.auth {
-        AuthState::Connected {
-            self_jid,
-            self_name,
-            ..
-        } => {
-            let short_jid = self_jid.split('@').next().unwrap_or(self_jid.as_ref());
-            let name = if self_name.trim().is_empty() {
-                "WhatsApp User"
-            } else {
-                self_name.as_str()
-            };
-            (short_jid, name)
-        }
-        _ => ("Not linked", "WhatsApp User"),
-    };
-
-    let hero = row![
-        avatar(mode, AvatarSubject::Person, None, 54.0),
-        column![
-            text(name_display)
-                .size(typography::CHAT_TITLE)
-                .font(FONT_MEDIUM)
-                .color(p.text_primary),
-            text(jid_display)
-                .size(typography::CHAT_TIME)
-                .color(p.text_secondary),
+    let profile_row = button(
+        row![
+            avatar(
+                mode,
+                AvatarSubject::Person,
+                state.account.profile_photo.as_deref(),
+                layout::AVATAR_ROW + 20.0
+            ),
+            column![
+                text(profile.name)
+                    .size(typography::PANEL_HEADER)
+                    .color(p.text_primary)
+                    .shaping(text::Shaping::Advanced),
+                text(profile.about)
+                    .size(typography::CHAT_PREVIEW)
+                    .color(p.text_secondary)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(spacing::XS)
+            .width(Length::Fill),
         ]
-        .spacing(spacing::XXS)
-        .width(Length::Fill),
-    ]
-    .spacing(spacing::MD)
-    .align_y(Alignment::Center);
+        .spacing(spacing::LG)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(spacing::MD)
+    .style(styles::menu_item_button(mode))
+    .on_press(Message::OpenSettingsPage(SettingsPage::Profile));
 
     column![
-        hero,
+        profile_row,
+        horizontal_divider(mode),
+        page_row(
+            mode,
+            Icon::PersonSilhouette,
+            "Account",
+            SettingsPage::Account
+        ),
+        page_row(mode, Icon::Lock, "Privacy", SettingsPage::Privacy),
+        page_row(
+            mode,
+            Icon::Mute,
+            "Notifications",
+            SettingsPage::Notifications
+        ),
+        page_row(
+            mode,
+            Icon::EmojiSymbols,
+            "Keyboard shortcuts",
+            SettingsPage::Shortcuts
+        ),
+        theme_row(mode),
+        settings_row(
+            mode,
+            Icon::Starred,
+            "Starred messages",
+            icon(Icon::ChevronRight, 14.0, p.text_muted),
+            Message::SelectNavTab(NavTab::Starred),
+        ),
+        page_row(mode, Icon::Info, "Developer", SettingsPage::Developer),
+        logout_row(mode),
+    ]
+    .spacing(spacing::XS)
+    .padding(spacing::SM)
+    .width(Length::Fill)
+    .into()
+}
+
+fn profile_page(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let p = palette(mode);
+    let profile = self_profile(&state.auth);
+
+    let photo = column![
+        avatar(
+            mode,
+            AvatarSubject::Person,
+            state.account.profile_photo.as_deref(),
+            PROFILE_AVATAR
+        ),
+        button(
+            text("Change photo")
+                .size(typography::FILTER_CHIP)
+                .font(FONT_MEDIUM)
+        )
+        .padding(Padding::from([8.0, 14.0]))
+        .style(styles::secondary_pill_button(mode))
+        .on_press(Message::Account(AccountAction::PickProfilePhoto)),
+    ]
+    .spacing(spacing::MD)
+    .align_x(Alignment::Center);
+
+    column![
+        container(photo)
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(spacing::XL),
         profile_field(
             mode,
-            "Name",
+            "Your name",
             "Your display name",
             &state.profile_name_draft,
             Message::UpdateProfileNameInput,
             Message::SaveProfileName,
         ),
+        text("This name will be visible to your WhatsApp contacts.")
+            .size(typography::CHAT_TIME)
+            .color(p.text_secondary),
         profile_field(
             mode,
             "About",
@@ -130,9 +286,18 @@ fn profile_section(state: &AppState) -> Element<'_, Message> {
             Message::UpdateProfileAboutInput,
             Message::SaveProfileAbout,
         ),
+        column![
+            text("Phone")
+                .size(typography::CHAT_TIME)
+                .color(p.text_secondary),
+            text(profile.phone)
+                .size(typography::SECTION_TITLE)
+                .color(p.text_primary),
+        ]
+        .spacing(spacing::XS),
     ]
-    .spacing(spacing::MD)
-    .padding(Padding::from([spacing::SM, spacing::MD]))
+    .spacing(spacing::LG)
+    .padding(Padding::from([spacing::SM, spacing::XL]))
     .width(Length::Fill)
     .into()
 }
@@ -376,7 +541,7 @@ fn logout_row<'a>(mode: ThemeMode) -> Element<'a, Message> {
     .width(Length::Fill)
     .padding(Padding::from([14.0, spacing::MD]))
     .style(styles::danger_row_button(mode))
-    .on_press(Message::Logout)
+    .on_press(Message::RequestConfirm(Confirmation::Logout))
     .into()
 }
 
@@ -463,6 +628,30 @@ pub(super) fn bytes_to_mib(bytes: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::api::DisappearingTimer;
+
+    fn press(state: &mut AppState, label: &str) {
+        let messages: Vec<_> = {
+            let mut ui = iced_test::simulator(view(state));
+            ui.click(label).expect(label);
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            let _ = state.update(message);
+        }
+    }
+
+    #[test]
+    fn privacy_leads_to_the_blocked_list_and_the_default_timer() {
+        let (mut state, _) = crate::views::test_state("privacy_settings");
+
+        press(&mut state, "Privacy");
+        press(&mut state, "7 days");
+        press(&mut state, "Blocked contacts");
+
+        assert_eq!(state.account.default_timer, DisappearingTimer::Week);
+        assert_eq!(state.settings_page, SettingsPage::Blocked);
+    }
 
     #[test]
     fn memory_unit_conversions_are_exact() {

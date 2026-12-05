@@ -1,0 +1,50 @@
+use super::AppState;
+use crate::backend::api::FeatureEvent;
+
+impl AppState {
+    pub(super) fn handle_feature_event(&mut self, event: FeatureEvent) {
+        match event {
+            FeatureEvent::MessageContentChanged {
+                chat_id,
+                message_id,
+                content,
+            } => self.patch_content(&chat_id, &message_id, &content),
+            FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
+            FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
+            FeatureEvent::ListsLoaded(lists) => {
+                let before = self.selected_list().map(|list| list.chats.clone());
+                self.library.lists = lists;
+                if self.selected_list().is_none() {
+                    self.library.selected_list = None;
+                }
+                if self.selected_list().map(|list| list.chats.clone()) != before {
+                    self.request_list_chats();
+                }
+            }
+            FeatureEvent::StatusPosted(status) => {
+                self.statuses.retain(|known| known.id != status.id);
+                self.statuses.insert(0, status);
+            }
+            FeatureEvent::ChannelPreviewed(preview) => {
+                self.library.channel_preview = Some(preview);
+            }
+            FeatureEvent::ChannelFollowChanged {
+                channel_id,
+                followed,
+            } => self.apply_follow_change(&channel_id, followed),
+            FeatureEvent::ChannelPageLoaded(page) => self.apply_channel_page(page),
+            FeatureEvent::MediaIndexLoaded(index) => {
+                if self.active_chat_id.as_ref() == Some(&index.chat_id) {
+                    self.library.media_index = Some(index);
+                }
+            }
+            FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
+            FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
+            FeatureEvent::DefaultTimerChanged(timer) => {
+                self.account.default_timer = timer;
+                self.save_preferences();
+            }
+            FeatureEvent::ProfilePhotoChanged(path) => self.account.profile_photo = Some(path),
+        }
+    }
+}

@@ -1,0 +1,192 @@
+//! Searchable multi-select lists: forward targets and contacts to share.
+
+use super::super::avatar::{AvatarSubject, avatar};
+use super::super::overlays::{check_indicator, dialog_header, modal, round_action};
+use super::{DIALOG_WIDTH, field, list_height};
+use crate::model::ThemeMode;
+use crate::state::compose::{CONTACT_SEARCH_ID, ComposeAction, ContactPicker};
+use crate::state::selection::{FORWARD_SEARCH_ID, ForwardAction, ForwardDraft};
+use crate::state::{AppState, Message};
+use crate::theme::{Icon, layout, palette, spacing, styles, typography};
+use iced::widget::{button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Padding};
+use std::path::Path;
+
+struct PickerRow<'a> {
+    subject: AvatarSubject,
+    avatar_path: Option<&'a Path>,
+    title: &'a str,
+    detail: Option<&'a str>,
+    checked: bool,
+    toggle: Message,
+}
+
+struct Picker<'a> {
+    title: &'static str,
+    close: Message,
+    search_id: &'static str,
+    query: &'a str,
+    on_query: fn(String) -> Message,
+    rows: Vec<PickerRow<'a>>,
+    chosen: Vec<&'a str>,
+    send: Message,
+}
+
+pub fn forward<'a>(state: &'a AppState, draft: &'a ForwardDraft) -> Element<'a, Message> {
+    let rows = state
+        .forward_candidates()
+        .into_iter()
+        .map(|chat| PickerRow {
+            subject: AvatarSubject::of_summary(chat),
+            avatar_path: chat.avatar_path.as_deref(),
+            title: chat.title.as_ref(),
+            detail: None,
+            checked: draft.targets.contains(&chat.id),
+            toggle: Message::Forward(ForwardAction::ToggleTarget(chat.id.clone())),
+        })
+        .collect();
+    let chosen = draft
+        .targets
+        .iter()
+        .filter_map(|target| state.chats.iter().find(|chat| &chat.id == target))
+        .map(|chat| chat.title.as_ref())
+        .collect();
+
+    view(
+        state,
+        Picker {
+            title: "Forward message to",
+            close: Message::Forward(ForwardAction::Cancel),
+            search_id: FORWARD_SEARCH_ID,
+            query: &draft.query,
+            on_query: |query| Message::Forward(ForwardAction::QueryChanged(query)),
+            rows,
+            chosen,
+            send: Message::Forward(ForwardAction::Send),
+        },
+    )
+}
+
+pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'a, Message> {
+    let rows = state
+        .contact_candidates()
+        .into_iter()
+        .map(|contact| PickerRow {
+            subject: AvatarSubject::Person,
+            avatar_path: None,
+            title: contact.name.as_ref(),
+            detail: Some(&contact.phone),
+            checked: picker.selected.contains(&contact.jid),
+            toggle: Message::Compose(ComposeAction::ToggleContact(contact.jid.clone())),
+        })
+        .collect();
+    let chosen = picker
+        .selected
+        .iter()
+        .filter_map(|jid| state.library.contacts.iter().find(|c| &c.jid == jid))
+        .map(|contact| contact.name.as_ref())
+        .collect();
+
+    view(
+        state,
+        Picker {
+            title: "Send contacts",
+            close: Message::Compose(ComposeAction::Cancel),
+            search_id: CONTACT_SEARCH_ID,
+            query: &picker.query,
+            on_query: |query| Message::Compose(ComposeAction::ContactQueryChanged(query)),
+            rows,
+            chosen,
+            send: Message::Compose(ComposeAction::SendContacts),
+        },
+    )
+}
+
+fn view<'a>(state: &'a AppState, picker: Picker<'a>) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let p = palette(mode);
+    let send = (!picker.chosen.is_empty()).then(|| picker.send.clone());
+
+    let list: Element<'a, Message> = if picker.rows.is_empty() {
+        container(
+            text("No results found")
+                .size(typography::CHAT_PREVIEW)
+                .color(p.text_secondary),
+        )
+        .padding(spacing::MD)
+        .into()
+    } else {
+        column(picker.rows.into_iter().map(|entry| picker_row(mode, entry))).into()
+    };
+
+    let chosen = row![
+        text(picker.chosen.join(", "))
+            .size(typography::CHAT_PREVIEW)
+            .color(p.text_secondary)
+            .shaping(text::Shaping::Advanced)
+            .width(Length::Fill),
+        round_action(mode, Icon::Send, send),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center);
+
+    modal(
+        mode,
+        DIALOG_WIDTH,
+        column![
+            dialog_header(mode, picker.title, picker.close),
+            field(
+                mode,
+                Some(picker.search_id),
+                "Search name or number",
+                picker.query,
+                picker.on_query,
+                picker.send,
+            ),
+            scrollable(list)
+                .height(Length::Fixed(list_height(state)))
+                .direction(styles::thin_scrollbar())
+                .style(styles::scrollbar(mode)),
+            chosen,
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
+fn picker_row<'a>(mode: ThemeMode, entry: PickerRow<'a>) -> Element<'a, Message> {
+    let p = palette(mode);
+    let identity = column![
+        text(entry.title)
+            .size(typography::CHAT_TITLE)
+            .color(p.text_primary)
+            .shaping(text::Shaping::Advanced)
+            .wrapping(text::Wrapping::None),
+    ]
+    .push(entry.detail.map(|detail| {
+        text(detail)
+            .size(typography::CONV_SUBTITLE)
+            .color(p.text_secondary)
+    }))
+    .width(Length::Fill)
+    .clip(true);
+
+    button(
+        row![
+            check_indicator(mode, entry.checked, false),
+            avatar(
+                mode,
+                entry.subject,
+                entry.avatar_path,
+                layout::AVATAR_HEADER
+            ),
+            identity,
+        ]
+        .spacing(spacing::MD)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([spacing::SM, spacing::SM]))
+    .style(styles::menu_item_button(mode))
+    .on_press(entry.toggle)
+    .into()
+}

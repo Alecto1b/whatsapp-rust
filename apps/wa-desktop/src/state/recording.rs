@@ -1,0 +1,305 @@
+use super::{AppState, COMPOSER_ID, Message};
+use crate::backend::api::{FeatureCommand, VoiceClip};
+use crate::backend::capture::{
+    CaptureError, ProcessLauncher, VoiceRecording, capture_photo, encode_voice,
+};
+use crate::model::{ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup};
+use iced::Task;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use wacore::time::Instant;
+
+pub const PHOTO_CAPTION_ID: &str = "photo-caption";
+
+#[derive(Debug, Default)]
+pub enum VoiceState {
+    #[default]
+    Idle,
+    Recording {
+        chat_id: ChatId,
+        recording: VoiceRecording,
+        started_at: Instant,
+    },
+    Encoding {
+        chat_id: ChatId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CameraState {
+    #[default]
+    Idle,
+    Capturing {
+        chat_id: ChatId,
+    },
+    Pending {
+        chat_id: ChatId,
+        path: PathBuf,
+        caption: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum CaptureAction {
+    StartVoice,
+    CancelVoice,
+    SendVoice,
+    VoiceEncoded(ChatId, Result<VoiceClip, CaptureError>),
+    /// Redraws the elapsed time while recording.
+    Tick,
+    TakePhoto,
+    PhotoTaken(ChatId, Result<PathBuf, CaptureError>),
+    PhotoCaptionChanged(String),
+    SendPhoto,
+    DiscardPhoto,
+}
+
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, CaptureError> + Send + 'static,
+) -> Result<T, CaptureError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| CaptureError::Io(e.to_string()))?
+}
+
+fn discard_file(path: &Path) {
+    if let Err(err) = std::fs::remove_file(path) {
+        log::debug!("could not remove a discarded capture: {err}");
+    }
+}
+
+impl AppState {
+    pub fn is_recording_voice(&self) -> bool {
+        matches!(self.voice, VoiceState::Recording { .. })
+    }
+
+    pub fn voice_elapsed_secs(&self) -> Option<u64> {
+        match &self.voice {
+            VoiceState::Recording { started_at, .. } => Some(started_at.elapsed().as_secs()),
+            VoiceState::Idle | VoiceState::Encoding { .. } => None,
+        }
+    }
+
+    pub fn set_process_launcher(&mut self, launcher: Arc<dyn ProcessLauncher>) {
+        self.launcher = launcher;
+    }
+
+    pub(super) fn handle_capture(&mut self, action: CaptureAction) -> Task<Message> {
+        match action {
+            CaptureAction::StartVoice => self.start_voice(),
+            CaptureAction::CancelVoice => {
+                self.cancel_voice();
+                return iced::widget::operation::focus(COMPOSER_ID);
+            }
+            CaptureAction::SendVoice => {
+                return Task::batch([
+                    self.finish_voice(),
+                    iced::widget::operation::focus(COMPOSER_ID),
+                ]);
+            }
+            CaptureAction::VoiceEncoded(chat_id, result) => self.deliver_voice(chat_id, result),
+            CaptureAction::Tick => {}
+            CaptureAction::TakePhoto => return self.take_photo(),
+            CaptureAction::PhotoTaken(chat_id, result) => {
+                self.hold_photo(chat_id, result);
+                if matches!(self.camera, CameraState::Pending { .. }) {
+                    return iced::widget::operation::focus(PHOTO_CAPTION_ID);
+                }
+            }
+            CaptureAction::PhotoCaptionChanged(value) => {
+                if let CameraState::Pending { caption, .. } = &mut self.camera {
+                    *caption = value;
+                }
+            }
+            CaptureAction::SendPhoto => {
+                self.send_photo();
+                return iced::widget::operation::focus(COMPOSER_ID);
+            }
+            CaptureAction::DiscardPhoto => {
+                self.discard_photo();
+                return iced::widget::operation::focus(COMPOSER_ID);
+            }
+        }
+        Task::none()
+    }
+
+    fn capture_dir(&self) -> PathBuf {
+        self.config.cache_dir.join("capture")
+    }
+
+    fn announce_recording(&self, chat_id: ChatId, recording: bool) {
+        if !self.is_demo_mode() {
+            self.send_feature(FeatureCommand::SetRecording { chat_id, recording });
+        }
+    }
+
+    fn start_voice(&mut self) {
+        if !matches!(self.voice, VoiceState::Idle) {
+            return;
+        }
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
+        self.popup = Popup::None;
+        let stem = format!("voice_{}", wacore::time::now_millis());
+        match VoiceRecording::start(self.launcher.as_ref(), &self.capture_dir(), &stem) {
+            Ok(recording) => {
+                self.stop_typing_if_needed();
+                self.announce_recording(chat_id.clone(), true);
+                self.voice = VoiceState::Recording {
+                    chat_id,
+                    recording,
+                    started_at: Instant::now(),
+                };
+            }
+            Err(err) => self.toast_error = Some(err.to_string()),
+        }
+    }
+
+    pub(super) fn cancel_voice(&mut self) {
+        if !self.is_recording_voice() {
+            return;
+        }
+        if let VoiceState::Recording { chat_id, .. } = std::mem::take(&mut self.voice) {
+            self.announce_recording(chat_id, false);
+        }
+    }
+
+    fn finish_voice(&mut self) -> Task<Message> {
+        if !self.is_recording_voice() {
+            return Task::none();
+        }
+        let VoiceState::Recording {
+            chat_id, recording, ..
+        } = std::mem::take(&mut self.voice)
+        else {
+            return Task::none();
+        };
+        self.announce_recording(chat_id.clone(), false);
+        self.voice = VoiceState::Encoding {
+            chat_id: chat_id.clone(),
+        };
+        let launcher = Arc::clone(&self.launcher);
+        Task::perform(
+            off_thread(move || {
+                let raw = recording.stop()?;
+                encode_voice(&launcher, &raw)
+            }),
+            move |result| Message::Capture(CaptureAction::VoiceEncoded(chat_id.clone(), result)),
+        )
+    }
+
+    fn deliver_voice(&mut self, chat_id: ChatId, result: Result<VoiceClip, CaptureError>) {
+        if !matches!(&self.voice, VoiceState::Encoding { chat_id: pending } if *pending == chat_id)
+        {
+            return;
+        }
+        self.voice = VoiceState::Idle;
+        let clip = match result {
+            Ok(clip) => clip,
+            Err(err) => {
+                self.toast_error = Some(err.to_string());
+                return;
+            }
+        };
+        if !self.is_demo_mode() {
+            self.send_feature(FeatureCommand::SendVoiceNote { chat_id, clip });
+            return;
+        }
+        let content = MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind: MediaKind::VoiceNote,
+                mime_type: "audio/ogg; codecs=opus".to_string(),
+                file_name: None,
+                file_size_bytes: std::fs::metadata(&clip.path).ok().map(|m| m.len()),
+                duration_secs: Some(clip.duration_secs),
+                width: None,
+                height: None,
+                waveform: clip.waveform,
+                local_path: Some(clip.path),
+                thumb_path: None,
+                download_state: MediaDownloadState::Ready,
+                direct_path: None,
+                media_key: None,
+                file_sha256: None,
+                file_enc_sha256: None,
+            }),
+            caption: None,
+        };
+        self.deliver_demo(chat_id, content, false);
+    }
+
+    fn take_photo(&mut self) -> Task<Message> {
+        if self.camera != CameraState::Idle {
+            return Task::none();
+        }
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return Task::none();
+        };
+        self.popup = Popup::None;
+        self.camera = CameraState::Capturing {
+            chat_id: chat_id.clone(),
+        };
+        let launcher = Arc::clone(&self.launcher);
+        let dir = self.capture_dir();
+        let stem = format!("photo_{}", wacore::time::now_millis());
+        Task::perform(
+            off_thread(move || capture_photo(&launcher, &dir, &stem)),
+            move |result| Message::Capture(CaptureAction::PhotoTaken(chat_id.clone(), result)),
+        )
+    }
+
+    /// A frame that arrives after the capture was abandoned is deleted.
+    fn hold_photo(&mut self, chat_id: ChatId, result: Result<PathBuf, CaptureError>) {
+        let expected = CameraState::Capturing {
+            chat_id: chat_id.clone(),
+        };
+        if self.camera != expected {
+            if let Ok(path) = result {
+                discard_file(&path);
+            }
+            return;
+        }
+        self.camera = match result {
+            Ok(path) => CameraState::Pending {
+                chat_id,
+                path,
+                caption: String::new(),
+            },
+            Err(err) => {
+                self.toast_error = Some(err.to_string());
+                CameraState::Idle
+            }
+        };
+    }
+
+    fn send_photo(&mut self) {
+        match std::mem::take(&mut self.camera) {
+            CameraState::Pending {
+                chat_id,
+                path,
+                caption,
+            } => {
+                let caption = caption.trim();
+                let caption = (!caption.is_empty()).then(|| caption.to_string());
+                self.handle_send_attachment(chat_id, path, caption);
+            }
+            other => self.camera = other,
+        }
+    }
+
+    pub(super) fn discard_photo(&mut self) {
+        if let CameraState::Pending { path, .. } = std::mem::take(&mut self.camera) {
+            discard_file(&path);
+        }
+    }
+
+    /// Releases the microphone and drops an unsent photo when a chat is left.
+    pub(super) fn release_capture(&mut self) {
+        self.cancel_voice();
+        self.discard_photo();
+        if let CameraState::Capturing { .. } = self.camera {
+            self.camera = CameraState::Idle;
+        }
+    }
+}

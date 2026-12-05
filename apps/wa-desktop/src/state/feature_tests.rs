@@ -1,0 +1,529 @@
+use super::account::AccountAction;
+use super::chats::ChatsAction;
+use super::compose::ComposeAction;
+use super::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
+use super::edit_draft::EditAction;
+use super::recording::{CameraState, CaptureAction, VoiceState};
+use super::selection::{ForwardAction, SelectionAction};
+use super::shortcuts::Shortcut;
+use super::updates::UpdatesAction;
+use super::{AppState, Message};
+use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
+use crate::backend::capture::fake::FakeLauncher;
+use crate::backend::test_support::temp_dir;
+use crate::model::{
+    AppConfig, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
+    RightDrawerMode, ThemeMode,
+};
+use crate::model::{AuthState, BackendEvent};
+use std::sync::{Arc, Mutex};
+
+fn demo_state(label: &str) -> AppState {
+    let dir = temp_dir(label);
+    let (mut state, _) = AppState::boot(AppConfig {
+        data_dir: dir.join("data"),
+        cache_dir: dir.join("cache"),
+        demo_mode: DemoMode::DemoChats,
+        initial_theme: ThemeMode::Dark,
+        phone_pair: None,
+    });
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    state
+}
+
+fn send_text(state: &mut AppState, text: &str) -> Arc<str> {
+    state.type_draft(text);
+    let _ = state.update(Message::SendComposerMessage);
+    last_id(state)
+}
+
+fn last_id(state: &AppState) -> Arc<str> {
+    Arc::clone(&state.messages.last().expect("message").id)
+}
+
+fn last_content(state: &AppState) -> &MessageContent {
+    &state.messages.last().expect("message").content
+}
+
+fn open(state: &mut AppState, chat: &str) {
+    let _ = state.update(Message::SelectChat(ChatId::from(chat)));
+}
+
+#[test]
+fn forwarding_copies_every_selected_message_into_every_target() {
+    let mut state = demo_state("forward");
+    let first = send_text(&mut state, "alpha");
+    let second = send_text(&mut state, "beta");
+
+    let _ = state.update(Message::Selection(SelectionAction::Start(Some(second))));
+    let _ = state.update(Message::Selection(SelectionAction::Toggle(first)));
+    let _ = state.update(Message::Selection(SelectionAction::Forward));
+    for chat in [CHAT_OWEN, CHAT_RUST_CORE] {
+        let _ = state.update(Message::Forward(ForwardAction::ToggleTarget(ChatId::from(
+            chat,
+        ))));
+    }
+    let _ = state.update(Message::Forward(ForwardAction::Send));
+
+    assert!(state.forward.is_none() && state.selection.is_none());
+    for chat in [CHAT_OWEN, CHAT_RUST_CORE] {
+        open(&mut state, chat);
+        let tail: Vec<_> = state.messages.iter().rev().take(2).rev().collect();
+        assert!(tail.iter().all(|m| m.is_forwarded && m.from_me));
+        assert_eq!(tail[0].content, MessageContent::Text("alpha".into()));
+        assert_eq!(tail[1].content, MessageContent::Text("beta".into()));
+    }
+}
+
+#[test]
+fn forward_targets_are_capped() {
+    let mut state = demo_state("forward_cap");
+    let id = send_text(&mut state, "alpha");
+    let _ = state.update(Message::Forward(ForwardAction::Open(vec![id])));
+    let chats: Vec<ChatId> = state.chats.iter().map(|c| c.id.clone()).collect();
+    for chat in chats {
+        let _ = state.update(Message::Forward(ForwardAction::ToggleTarget(chat)));
+    }
+    let draft = state.forward.as_ref().expect("draft");
+    assert_eq!(draft.targets.len(), MAX_FORWARD_TARGETS);
+    assert!(state.toast_error.is_some());
+}
+
+#[test]
+fn bulk_star_and_delete_act_on_the_whole_selection() {
+    let mut state = demo_state("selection");
+    let first = send_text(&mut state, "alpha");
+    let second = send_text(&mut state, "beta");
+    let select = |state: &mut AppState| {
+        let _ = state.update(Message::Selection(SelectionAction::Start(Some(
+            Arc::clone(&first),
+        ))));
+        let _ = state.update(Message::Selection(SelectionAction::Toggle(Arc::clone(
+            &second,
+        ))));
+    };
+    let starred = |state: &AppState| state.messages.iter().filter(|m| m.is_starred).count();
+    let before = starred(&state);
+
+    select(&mut state);
+    let _ = state.update(Message::Selection(SelectionAction::Star));
+    assert_eq!(starred(&state), before + 2);
+    select(&mut state);
+    let _ = state.update(Message::Selection(SelectionAction::Star));
+    assert_eq!(starred(&state), before);
+
+    select(&mut state);
+    let _ = state.update(Message::Selection(SelectionAction::RequestDelete));
+    let _ = state.update(Message::Shortcut(Shortcut::Escape));
+    assert!(state.selection.as_ref().is_some_and(|s| !s.confirm_delete));
+    let _ = state.update(Message::Selection(SelectionAction::Delete));
+    assert!(
+        state
+            .messages
+            .iter()
+            .all(|m| m.id != first && m.id != second)
+    );
+    assert!(state.selection.is_none());
+}
+
+#[test]
+fn escape_leaves_selection_before_closing_the_drawer_and_the_chat() {
+    let mut state = demo_state("escape");
+    let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+    let _ = state.update(Message::Selection(SelectionAction::Start(None)));
+    let escape = |state: &mut AppState| {
+        let _ = state.update(Message::Shortcut(Shortcut::Escape));
+    };
+
+    escape(&mut state);
+    assert!(state.selection.is_none());
+    assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+    escape(&mut state);
+    assert_eq!(state.right_drawer, RightDrawerMode::Closed);
+    assert!(state.active_chat_id.is_some());
+    escape(&mut state);
+    assert!(state.active_chat_id.is_none());
+}
+
+#[test]
+fn editing_through_the_draft_leaves_the_composer_alone() {
+    let mut state = demo_state("edit");
+    let id = send_text(&mut state, "tpyo");
+    state.type_draft("half written");
+
+    let _ = state.update(Message::Shortcut(Shortcut::EditLastMessage));
+    state.type_edit("typo");
+    let _ = state.update(Message::Edit(EditAction::Save));
+
+    let edited = state.messages.iter().find(|m| m.id == id).expect("message");
+    assert_eq!(edited.content, MessageContent::Text("typo".into()));
+    assert!(edited.is_edited);
+    assert_eq!(state.composer.text(), "half written");
+}
+
+#[test]
+fn old_messages_and_a_filled_composer_do_not_open_the_editor() {
+    let mut state = demo_state("edit_window");
+    let id = send_text(&mut state, "recent");
+    state.type_draft("draft");
+    let _ = state.update(Message::Shortcut(Shortcut::EditLastIfComposerEmpty));
+    assert!(state.edit_draft.is_none());
+
+    for message in &mut state.messages {
+        message.timestamp -= crate::backend::api::EDIT_WINDOW_SECS + 1;
+    }
+    let _ = state.update(Message::Edit(EditAction::Open(id)));
+    assert!(state.edit_draft.is_none());
+}
+
+#[test]
+fn a_poll_can_be_created_and_the_vote_moved() {
+    let mut state = demo_state("poll");
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    compose(&mut state, ComposeAction::OpenPoll);
+    compose(
+        &mut state,
+        ComposeAction::PollQuestionChanged("Lunch?".into()),
+    );
+    compose(
+        &mut state,
+        ComposeAction::PollOptionChanged(0, "Soup".into()),
+    );
+    compose(
+        &mut state,
+        ComposeAction::PollOptionChanged(1, "Salad".into()),
+    );
+    compose(&mut state, ComposeAction::SubmitPoll);
+    let id = last_id(&state);
+
+    for option_index in [0, 1] {
+        compose(
+            &mut state,
+            ComposeAction::VotePoll {
+                message_id: Arc::clone(&id),
+                option_index,
+            },
+        );
+    }
+    let MessageContent::Poll {
+        options,
+        total_votes,
+        ..
+    } = last_content(&state)
+    else {
+        panic!("expected a poll");
+    };
+    assert_eq!(*total_votes, 1);
+    assert!(!options[0].selected_by_me && options[1].selected_by_me);
+}
+
+#[test]
+fn events_need_a_future_start() {
+    let mut state = demo_state("event");
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    compose(&mut state, ComposeAction::OpenEvent);
+    compose(&mut state, ComposeAction::EventNameChanged("Meetup".into()));
+    compose(
+        &mut state,
+        ComposeAction::EventDateChanged("2000-01-01".into()),
+    );
+    compose(&mut state, ComposeAction::EventTimeChanged("18:00".into()));
+    compose(&mut state, ComposeAction::SubmitEvent);
+    assert!(state.drafts.event.is_some() && state.toast_error.is_some());
+
+    compose(
+        &mut state,
+        ComposeAction::EventDateChanged("2999-01-01".into()),
+    );
+    compose(&mut state, ComposeAction::SubmitEvent);
+    assert!(state.drafts.event.is_none());
+    assert_eq!(
+        last_content(&state),
+        &MessageContent::Unsupported("Event: Meetup".into())
+    );
+}
+
+#[test]
+fn picked_contacts_are_sent_as_a_card() {
+    let mut state = demo_state("contacts");
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        ChatId::from(CHAT_OWEN),
+    )));
+    let name = state
+        .library
+        .contacts
+        .iter()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .map(|c| c.name.to_string())
+        .expect("contact");
+    let _ = state.update(Message::Compose(ComposeAction::SendContacts));
+    assert_eq!(
+        last_content(&state),
+        &MessageContent::Unsupported(format!("Contact: {name}"))
+    );
+}
+
+#[test]
+fn an_image_becomes_a_sticker_that_can_be_sent_again() {
+    let mut state = demo_state("sticker");
+    let source = temp_dir("sticker_source").join("picture.png");
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 10, 10, 255]))
+        .save(&source)
+        .expect("source");
+    let chat = ChatId::from(CHAT_MAYA);
+    let _ = state.update(Message::Compose(ComposeAction::StickerPicked(
+        chat,
+        Some(source),
+    )));
+    let sticker = state.library.stickers.first().expect("library").id.clone();
+    let count = state.messages.len();
+    let _ = state.update(Message::Compose(ComposeAction::SendSticker(sticker)));
+
+    assert_eq!(state.messages.len(), count + 1);
+    let MessageContent::Media { attachment, .. } = last_content(&state) else {
+        panic!("expected media");
+    };
+    assert_eq!(attachment.kind, MediaKind::Sticker);
+    assert_eq!(
+        (attachment.width, attachment.height),
+        (Some(512), Some(512))
+    );
+}
+
+fn fake_launcher(state: &mut AppState) -> Arc<Mutex<Vec<String>>> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    state.set_process_launcher(Arc::new(FakeLauncher {
+        missing: Vec::new(),
+        pcm: vec![0; 32_000],
+        log: Arc::clone(&log),
+    }));
+    log
+}
+
+#[test]
+fn a_voice_note_is_recorded_encoded_and_delivered() {
+    let mut state = demo_state("voice");
+    let log = fake_launcher(&mut state);
+    let _ = state.update(Message::Capture(CaptureAction::StartVoice));
+    assert!(state.is_recording_voice());
+    let _ = state.update(Message::Capture(CaptureAction::SendVoice));
+    assert!(matches!(state.voice, VoiceState::Encoding { .. }));
+
+    let clip = VoiceClip {
+        path: temp_dir("voice_clip").join("clip.ogg"),
+        duration_secs: 3,
+        waveform: vec![10; 64],
+    };
+    let _ = state.update(Message::Capture(CaptureAction::VoiceEncoded(
+        ChatId::from(CHAT_MAYA),
+        Ok(clip),
+    )));
+    let MessageContent::Media { attachment, .. } = last_content(&state) else {
+        panic!("expected media");
+    };
+    assert_eq!(attachment.kind, MediaKind::VoiceNote);
+    assert_eq!(attachment.duration_secs, Some(3));
+    assert!(matches!(state.voice, VoiceState::Idle));
+    assert!(!log.lock().expect("log").is_empty());
+}
+
+#[test]
+fn leaving_the_chat_releases_the_microphone_and_drops_a_late_photo() {
+    let mut state = demo_state("release");
+    fake_launcher(&mut state);
+    let _ = state.update(Message::Capture(CaptureAction::StartVoice));
+    let _ = state.update(Message::Capture(CaptureAction::TakePhoto));
+    open(&mut state, CHAT_OWEN);
+    assert!(matches!(state.voice, VoiceState::Idle));
+    assert_eq!(state.camera, CameraState::Idle);
+
+    let late = temp_dir("late_photo").join("frame.jpg");
+    std::fs::write(&late, b"frame").expect("frame");
+    let _ = state.update(Message::Capture(CaptureAction::PhotoTaken(
+        ChatId::from(CHAT_MAYA),
+        Ok(late.clone()),
+    )));
+    assert_eq!(state.camera, CameraState::Idle);
+    assert!(!late.exists());
+}
+
+#[test]
+fn being_logged_out_releases_the_microphone() {
+    let mut state = demo_state("logout_release");
+    fake_launcher(&mut state);
+    let _ = state.update(Message::Capture(CaptureAction::StartVoice));
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+        AuthState::LoggedOut {
+            reason: "Removed from the phone".into(),
+        },
+    ))));
+    assert!(matches!(state.voice, VoiceState::Idle));
+}
+
+#[test]
+fn a_confirmed_photo_is_sent_with_its_caption() {
+    let mut state = demo_state("photo");
+    fake_launcher(&mut state);
+    let _ = state.update(Message::Capture(CaptureAction::TakePhoto));
+    let frame = temp_dir("photo_frame").join("frame.jpg");
+    std::fs::write(&frame, b"frame").expect("frame");
+    let _ = state.update(Message::Capture(CaptureAction::PhotoTaken(
+        ChatId::from(CHAT_MAYA),
+        Ok(frame),
+    )));
+    let _ = state.update(Message::Capture(CaptureAction::PhotoCaptionChanged(
+        " hello ".into(),
+    )));
+    let _ = state.update(Message::Capture(CaptureAction::SendPhoto));
+    assert!(matches!(
+        last_content(&state),
+        MessageContent::Media { caption: Some(caption), .. } if caption == "hello"
+    ));
+    assert_eq!(state.camera, CameraState::Idle);
+}
+
+#[test]
+fn a_selected_list_filters_the_chat_list() {
+    let mut state = demo_state("lists");
+    let chats = |state: &mut AppState, action| {
+        let _ = state.update(Message::Chats(action));
+    };
+    chats(&mut state, ChatsAction::ListNameChanged("Friends".into()));
+    chats(&mut state, ChatsAction::CreateList);
+    let list_id = state.library.lists.first().expect("list").id.clone();
+    chats(
+        &mut state,
+        ChatsAction::SetListMembership {
+            list_id: Arc::clone(&list_id),
+            chat_id: ChatId::from(CHAT_OWEN),
+            member: true,
+        },
+    );
+    chats(&mut state, ChatsAction::SelectList(Some(list_id)));
+    let visible: Vec<&str> = state
+        .visible_chats()
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(visible, [CHAT_OWEN]);
+}
+
+#[test]
+fn saving_a_contact_renames_the_chat() {
+    let mut state = demo_state("save_contact");
+    let owen = ChatId::from(CHAT_OWEN);
+    for action in [
+        ChatsAction::OpenContactForm(Some(owen.clone())),
+        ChatsAction::ContactFirstNameChanged("Sam".into()),
+        ChatsAction::ContactLastNameChanged("Example".into()),
+        ChatsAction::SubmitContactForm,
+    ] {
+        let _ = state.update(Message::Chats(action));
+    }
+    let chat = state.chats.iter().find(|c| c.id == owen).expect("chat");
+    assert_eq!(chat.title.as_ref(), "Sam Example");
+}
+
+#[test]
+fn editing_a_saved_contact_of_a_hidden_identifier_chat_prefills_its_name() {
+    let mut state = demo_state("edit_lid_contact");
+    let hidden = ChatId::new("100000000000001@lid");
+    let seeded = state.chats[0].clone();
+    state.chats.push(ChatSummary {
+        id: hidden.clone(),
+        title: Arc::from("Sam Example"),
+        identity: PeerIdentity::Saved,
+        ..seeded
+    });
+    state.load_contacts();
+
+    assert_eq!(state.contact_saved(&hidden), Some(true));
+    let _ = state.update(Message::Chats(ChatsAction::OpenContactForm(Some(hidden))));
+
+    let form = state.drafts.contact_form.as_ref().expect("form");
+    assert_eq!(
+        (form.first_name.as_str(), form.last_name.as_str()),
+        ("Sam", "Example")
+    );
+}
+
+#[test]
+fn the_media_index_buckets_links_from_the_chat() {
+    let mut state = demo_state("media_index");
+    send_text(&mut state, "see https://example.com/page.");
+    let _ = state.update(Message::Chats(ChatsAction::LoadMediaIndex(ChatId::from(
+        CHAT_MAYA,
+    ))));
+    let index = state.library.media_index.as_ref().expect("index");
+    assert!(
+        index
+            .links
+            .iter()
+            .any(|link| link.url == "https://example.com/page")
+    );
+}
+
+#[test]
+fn channels_can_be_previewed_followed_read_and_left() {
+    let mut state = demo_state("channels");
+    let updates = |state: &mut AppState, action| {
+        let _ = state.update(Message::Updates(action));
+    };
+    let count = state.channels.len();
+    updates(
+        &mut state,
+        UpdatesAction::ChannelInviteChanged("https://whatsapp.com/channel/abc123".into()),
+    );
+    updates(&mut state, UpdatesAction::PreviewChannel);
+    let id = state
+        .library
+        .channel_preview
+        .as_ref()
+        .expect("preview")
+        .summary
+        .id
+        .clone();
+    updates(&mut state, UpdatesAction::FollowChannel(id.clone()));
+    assert_eq!(state.channels.len(), count + 1);
+    updates(&mut state, UpdatesAction::OpenChannel(id.clone()));
+    assert!(
+        state
+            .library
+            .channel_feed
+            .as_ref()
+            .is_some_and(|feed| !feed.messages.is_empty())
+    );
+    updates(&mut state, UpdatesAction::UnfollowChannel(id));
+    assert_eq!(state.channels.len(), count);
+    assert!(state.library.channel_feed.is_none());
+}
+
+#[test]
+fn a_text_status_is_listed_first() {
+    let mut state = demo_state("status");
+    for action in [
+        UpdatesAction::OpenStatusCompose,
+        UpdatesAction::StatusTextChanged("Out for a walk".into()),
+        UpdatesAction::PostStatus,
+    ] {
+        let _ = state.update(Message::Updates(action));
+    }
+    assert_eq!(state.statuses[0].text_preview, "Out for a walk");
+}
+
+#[test]
+fn unblocking_removes_the_contact_from_the_blocked_list() {
+    let mut state = demo_state("blocked");
+    let maya = ChatId::from(CHAT_MAYA);
+    let _ = state.update(Message::ToggleBlockChat(maya.clone()));
+    let _ = state.update(Message::Account(AccountAction::LoadBlocked));
+    assert!(state.account.blocked.iter().any(|c| c.jid == maya));
+    let _ = state.update(Message::Account(AccountAction::Unblock(maya.clone())));
+    let _ = state.update(Message::Account(AccountAction::LoadBlocked));
+    assert!(state.account.blocked.iter().all(|c| c.jid != maya));
+}

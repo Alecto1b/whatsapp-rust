@@ -1,8 +1,10 @@
+use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PollOptionView, PresenceState, QuotedMessage, ReactionSummary,
-    ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
+    MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState, QuotedMessage,
+    ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    avatar_color_index_for,
 };
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
@@ -15,6 +17,15 @@ use std::sync::Arc;
 use wacore::proto_helpers::MessageExt;
 use wacore::types::events::LazyHistorySync;
 use waproto::whatsapp as wa;
+
+mod business;
+mod extras;
+mod identity;
+
+pub use extras::{favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id};
+use identity::{
+    contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
+};
 
 type SqlitePool = Pool<ConnectionManager<SqliteConnection>>;
 type SqliteConn = PooledConnection<ConnectionManager<SqliteConnection>>;
@@ -257,8 +268,21 @@ impl ChatRow {
             presence: PresenceState::Unknown,
             avatar_path: self.avatar_path.map(PathBuf::from),
             avatar_id: self.avatar_id,
+            identity: PeerIdentity::Unresolved,
         }
     }
+}
+
+fn summarize_tx(conn: &mut SqliteConnection, row: ChatRow) -> QueryResult<ChatSummary> {
+    let summary = row.into_summary();
+    if summary.is_group {
+        return Ok(summary);
+    }
+    let identity = peer_tx(conn, summary.id.as_str())?.identity;
+    Ok(ChatSummary {
+        identity,
+        ..summary
+    })
 }
 
 #[derive(QueryableByName)]
@@ -361,8 +385,6 @@ struct ContactInfoRow {
     push_name: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     about: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    phone_display: Option<String>,
     #[diesel(sql_type = Integer)]
     is_blocked: i32,
 }
@@ -491,6 +513,8 @@ impl UiCacheStore {
     fn init_schema(&self) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.batch_execute(SCHEMA_SQL)
+            .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 
@@ -529,9 +553,33 @@ impl UiCacheStore {
             crate::model::AppError::Protocol(format!("history sync remainder: {e}"))
         })?;
 
-        if !remainder.pushnames.is_empty() || !remainder.status_v3_messages.is_empty() {
+        if !remainder.pushnames.is_empty()
+            || !remainder.status_v3_messages.is_empty()
+            || !remainder.recent_stickers.is_empty()
+            || !remainder.favorite_stickers.is_empty()
+        {
             let mut conn = self.conn()?;
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                for sticker in remainder
+                    .recent_stickers
+                    .iter()
+                    .filter_map(recent_sticker_item)
+                {
+                    extras::remember_sticker_tx(conn, &sticker)?;
+                }
+                for sticker in remainder
+                    .favorite_stickers
+                    .iter()
+                    .filter_map(recent_sticker_item)
+                {
+                    extras::remember_sticker_tx(
+                        conn,
+                        &crate::backend::api::StickerItem {
+                            is_favorite: true,
+                            ..sticker
+                        },
+                    )?;
+                }
                 for pn in &remainder.pushnames {
                     let Some(jid) = pn.id.as_deref() else {
                         continue;
@@ -548,6 +596,7 @@ impl UiCacheStore {
                         summary.statuses_ingested += 1;
                     }
                 }
+                retitle_all_tx(conn)?;
                 Ok(())
             })
             .map_err(|e| crate::model::AppError::Database(format!("history remainder tx: {e}")))?;
@@ -661,9 +710,23 @@ impl UiCacheStore {
                 let Some(web_msg) = hist_msg.message.as_option() else {
                     continue;
                 };
+                let sent_by_peer = web_msg
+                    .key
+                    .as_option()
+                    .is_some_and(|key| key.from_me != Some(true));
+                if !is_group
+                    && sent_by_peer
+                    && let Some(name) = web_msg.verified_biz_name.as_deref()
+                    && !name.is_empty()
+                {
+                    identity::save_business_name_tx(conn, chat_jid, name)?;
+                }
                 match extract_web_message_info(chat_jid, web_msg, own_jid) {
                     ExtractedProtoAction::Message(ui_msg) => {
                         upsert_message_row_tx(conn, &ui_msg)?;
+                        if let Some(payload) = web_msg.message.as_option() {
+                            extras::save_payload_tx(conn, chat_jid, &ui_msg.id, payload)?;
+                        }
                         for reaction in &web_msg.reactions {
                             if let Some(emoji) = reaction.text.as_deref() {
                                 let reactor = reaction
@@ -799,7 +862,8 @@ impl UiCacheStore {
                     avatar_path, avatar_id
              FROM chats
              WHERE is_archived = ?1
-               AND (title LIKE ?2 ESCAPE '\\' OR jid LIKE ?2 ESCAPE '\\' OR last_message_preview LIKE ?2 ESCAPE '\\')
+               AND (title LIKE ?2 ESCAPE '\\' OR jid LIKE ?2 ESCAPE '\\' OR last_message_preview LIKE ?2 ESCAPE '\\'
+                    OR jid IN (SELECT lid_jid FROM lid_numbers WHERE pn_jid LIKE ?2 ESCAPE '\\'))
                {filter_clause}
              ORDER BY is_pinned DESC, last_message_ts DESC, jid ASC
              LIMIT ?3 OFFSET ?4"
@@ -826,8 +890,14 @@ impl UiCacheStore {
         .map_err(|e| crate::model::AppError::Database(format!("total_unread: {e}")))?
         .val;
 
+        let chats = rows
+            .into_iter()
+            .map(|row| summarize_tx(&mut conn, row))
+            .collect::<QueryResult<Vec<_>>>()
+            .map_err(|e| crate::model::AppError::Database(format!("query_chats identity: {e}")))?;
+
         Ok(ChatsPage {
-            chats: rows.into_iter().map(ChatRow::into_summary).collect(),
+            chats,
             archived_count: archived_count.max(0) as u32,
             total_unread: total_unread.max(0) as u32,
         })
@@ -850,7 +920,9 @@ impl UiCacheStore {
         .get_result::<ChatRow>(&mut conn)
         .optional()
         .map_err(|e| crate::model::AppError::Database(format!("get_chat_summary: {e}")))?;
-        Ok(row.map(ChatRow::into_summary))
+        row.map(|row| summarize_tx(&mut conn, row))
+            .transpose()
+            .map_err(|e| crate::model::AppError::Database(format!("chat identity: {e}")))
     }
 
     pub fn query_messages(
@@ -902,8 +974,11 @@ impl UiCacheStore {
         let reactions_map = load_reactions_for_chat(&mut conn, chat_id.as_str())?;
         let messages = rows
             .into_iter()
-            .map(|row| row_to_ui_message(row, &reactions_map))
-            .collect();
+            .map(|row| {
+                identity::label_group_sender_tx(&mut conn, row_to_ui_message(row, &reactions_map))
+            })
+            .collect::<QueryResult<Vec<_>>>()
+            .map_err(|e| crate::model::AppError::Database(format!("label senders: {e}")))?;
         Ok((messages, has_more))
     }
 
@@ -1004,18 +1079,21 @@ impl UiCacheStore {
     ) -> Result<ChatSummary, crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let already_stored = message_exists_tx(conn, &msg.chat_id, &msg.id)?;
             upsert_message_row_tx(conn, msg)?;
 
             let chat_jid = msg.chat_id.as_str();
             let is_group = msg.chat_id.is_group();
-            let default_title = if !is_group && !msg.from_me && !msg.sender_name.is_empty() {
-                msg.sender_name.to_string()
-            } else {
-                resolve_contact_name_tx(conn, chat_jid)
-                    .unwrap_or_else(|| fallback_display_name(chat_jid))
-            };
+            let sender_name = (!is_group && !msg.from_me && !msg.sender_name.is_empty())
+                .then(|| msg.sender_name.to_string());
+            let peer = peer_tx(conn, chat_jid)?;
+            let default_title = peer
+                .title()
+                .map(ToOwned::to_owned)
+                .or(sender_name)
+                .unwrap_or_else(|| fallback_display_name(chat_jid));
             let (preview, badge) = preview_and_badge_for(&msg.content);
-            let unread_delta = i32::from(increment_unread && !msg.from_me);
+            let unread_delta = i32::from(increment_unread && !msg.from_me && !already_stored);
 
             sql_query(
                 "INSERT INTO chats (
@@ -1053,7 +1131,7 @@ impl UiCacheStore {
             )
             .bind::<Text, _>(chat_jid)
             .get_result(conn)?;
-            Ok(row.into_summary())
+            summarize_tx(conn, row)
         })
         .map_err(|e| crate::model::AppError::Database(format!("upsert_message: {e}")))
     }
@@ -1358,7 +1436,12 @@ impl UiCacheStore {
         let mut conn = self.conn()?;
         conn.transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("UPDATE chats SET is_favorite = 0 WHERE is_favorite = 1").execute(conn)?;
-            for jid in favorite_jids {
+            sql_query("DELETE FROM favorites").execute(conn)?;
+            for (position, jid) in favorite_jids.iter().enumerate() {
+                sql_query("INSERT OR IGNORE INTO favorites (jid, position) VALUES (?1, ?2)")
+                    .bind::<Text, _>(jid)
+                    .bind::<BigInt, _>(position as i64)
+                    .execute(conn)?;
                 sql_query("UPDATE chats SET is_favorite = 1 WHERE jid = ?1")
                     .bind::<Text, _>(jid)
                     .execute(conn)?;
@@ -1447,29 +1530,17 @@ impl UiCacheStore {
             .bind::<Nullable<Text>, _>(push_name.filter(|s| !s.is_empty()))
             .bind::<Nullable<Text>, _>(phone_display.as_deref())
             .execute(conn)?;
-
-            if let Some(best_name) = full_name
-                .filter(|s| !s.is_empty())
-                .or_else(|| first_name.filter(|s| !s.is_empty()))
-                .or_else(|| push_name.filter(|s| !s.is_empty()))
-            {
-                sql_query("UPDATE chats SET title = ?2 WHERE jid = ?1 AND is_group = 0")
-                    .bind::<Text, _>(jid)
-                    .bind::<Text, _>(best_name)
-                    .execute(conn)?;
-            }
-            Ok(())
+            retitle_contact_chats_tx(conn, jid)
         })
         .map_err(|e| crate::model::AppError::Database(format!("upsert_contact: {e}")))
     }
 
     pub fn remove_contact(&self, jid: &str) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        sql_query("DELETE FROM contacts WHERE jid = ?1")
-            .bind::<Text, _>(jid)
-            .execute(&mut conn)
-            .map_err(|e| crate::model::AppError::Database(format!("remove_contact: {e}")))?;
-        Ok(())
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            identity::forget_saved_name_tx(conn, jid)
+        })
+        .map_err(|e| crate::model::AppError::Database(format!("remove_contact: {e}")))
     }
 
     pub fn update_user_about(&self, jid: &str, about: &str) -> Result<(), crate::model::AppError> {
@@ -1693,14 +1764,10 @@ impl UiCacheStore {
             return Ok(None);
         };
 
-        let contact: Option<ContactInfoRow> = sql_query(
-            "SELECT full_name, first_name, push_name, about, phone_display, is_blocked
-             FROM contacts WHERE jid = ?1",
-        )
-        .bind::<Text, _>(chat_id.as_str())
-        .get_result(&mut conn)
-        .optional()
-        .map_err(|e| crate::model::AppError::Database(format!("load contact info: {e}")))?;
+        let contacts = contact_rows_tx(&mut conn, chat_id.as_str())
+            .map_err(|e| crate::model::AppError::Database(format!("load contact info: {e}")))?;
+        let peer = peer_tx(&mut conn, chat_id.as_str())
+            .map_err(|e| crate::model::AppError::Database(format!("load contact identity: {e}")))?;
 
         let participant_rows: Vec<ParticipantRow> = if chat.is_group != 0 {
             sql_query(
@@ -1789,32 +1856,16 @@ impl UiCacheStore {
         let subtitle = if is_group {
             format!("Group · {} participants", participants.len())
         } else {
-            contact
-                .as_ref()
-                .and_then(|c| c.phone_display.clone())
-                .or_else(|| phone_display_from_jid(&chat.jid))
-                .unwrap_or_else(|| chat.jid.clone())
+            peer.phone.unwrap_or_default()
         };
-        let title: Arc<str> = if is_group {
-            Arc::from(chat.title)
-        } else {
-            contact
-                .as_ref()
-                .and_then(|c| {
-                    c.full_name
-                        .as_deref()
-                        .or(c.first_name.as_deref())
-                        .or(c.push_name.as_deref())
-                })
-                .filter(|s| !s.is_empty())
-                .map(Arc::from)
-                .unwrap_or_else(|| Arc::from(chat.title))
-        };
+        let title: Arc<str> = (!is_group)
+            .then_some(peer.name)
+            .flatten()
+            .map_or_else(|| Arc::from(chat.title), Arc::from);
         let about_or_description = chat
             .about_or_description
-            .or_else(|| contact.as_ref().and_then(|c| c.about.clone()));
-        let is_blocked =
-            chat.is_blocked != 0 || contact.as_ref().is_some_and(|c| c.is_blocked != 0);
+            .or_else(|| contacts.iter().find_map(|c| c.about.clone()));
+        let is_blocked = chat.is_blocked != 0 || contacts.iter().any(|c| c.is_blocked != 0);
 
         Ok(Some(ChatDetails {
             chat_id: ChatId::new(chat.jid),
@@ -1992,7 +2043,7 @@ fn upsert_contact_push_name_tx(
     conn: &mut SqliteConnection,
     jid: &str,
     push_name: &str,
-) -> QueryResult<usize> {
+) -> QueryResult<()> {
     sql_query(
         "INSERT INTO contacts (jid, push_name, phone_display)
          VALUES (?1, ?2, ?3)
@@ -2004,31 +2055,7 @@ fn upsert_contact_push_name_tx(
     .bind::<Text, _>(push_name)
     .bind::<Nullable<Text>, _>(phone_display_from_jid(jid))
     .execute(conn)?;
-
-    sql_query(
-        "UPDATE chats SET title = ?2
-         WHERE jid = ?1 AND is_group = 0 AND (title = jid OR title = '')",
-    )
-    .bind::<Text, _>(jid)
-    .bind::<Text, _>(push_name)
-    .execute(conn)
-}
-
-fn resolve_contact_name_tx(conn: &mut SqliteConnection, jid: &str) -> Option<String> {
-    let row: Option<ContactInfoRow> = sql_query(
-        "SELECT full_name, first_name, push_name, about, phone_display, is_blocked
-         FROM contacts WHERE jid = ?1",
-    )
-    .bind::<Text, _>(jid)
-    .get_result(conn)
-    .optional()
-    .ok()?;
-    row.and_then(|c| {
-        c.full_name
-            .filter(|s| !s.is_empty())
-            .or_else(|| c.first_name.filter(|s| !s.is_empty()))
-            .or_else(|| c.push_name.filter(|s| !s.is_empty()))
-    })
+    retitle_contact_chats_tx(conn, jid)
 }
 
 fn upsert_status_tx(conn: &mut SqliteConnection, status: &StatusItem) -> QueryResult<usize> {
@@ -2049,6 +2076,19 @@ fn upsert_status_tx(conn: &mut SqliteConnection, status: &StatusItem) -> QueryRe
     .bind::<BigInt, _>(i64::from(status.bg_color_hex))
     .bind::<Integer, _>(i32::from(status.seen))
     .execute(conn)
+}
+
+fn message_exists_tx(
+    conn: &mut SqliteConnection,
+    chat_id: &ChatId,
+    message_id: &str,
+) -> QueryResult<bool> {
+    sql_query("SELECT id AS val FROM messages WHERE chat_jid = ?1 AND id = ?2")
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Text, _>(message_id)
+        .get_result::<TextRow>(conn)
+        .optional()
+        .map(|row| row.is_some())
 }
 
 fn upsert_message_row_tx(conn: &mut SqliteConnection, msg: &UiMessage) -> QueryResult<usize> {
@@ -2096,13 +2136,33 @@ fn edit_message_tx(
     message_id: &str,
     new_text: &str,
 ) -> QueryResult<bool> {
+    let media = sql_query(
+        "SELECT content_json AS val FROM messages
+         WHERE chat_jid = ?1 AND id = ?2 AND content_kind = 'media' AND content_json IS NOT NULL",
+    )
+    .bind::<Text, _>(chat_jid)
+    .bind::<Text, _>(message_id)
+    .get_result::<TextRow>(conn)
+    .optional()?;
+    let (kind, body_text, content_json) =
+        match media.and_then(|row| serde_json::from_str::<MessageContent>(&row.val).ok()) {
+            Some(MessageContent::Media { attachment, .. }) => {
+                encode_message_content(&MessageContent::Media {
+                    attachment,
+                    caption: (!new_text.is_empty()).then(|| new_text.to_string()),
+                })
+            }
+            _ => encode_message_content(&MessageContent::Text(new_text.to_string())),
+        };
     let affected = sql_query(
-        "UPDATE messages SET content_kind = 'text', body_text = ?3, content_json = NULL, is_edited = 1
+        "UPDATE messages SET content_kind = ?3, body_text = ?4, content_json = ?5, is_edited = 1
          WHERE chat_jid = ?1 AND id = ?2",
     )
     .bind::<Text, _>(chat_jid)
     .bind::<Text, _>(message_id)
-    .bind::<Text, _>(new_text)
+    .bind::<Text, _>(kind)
+    .bind::<Nullable<Text>, _>(body_text)
+    .bind::<Nullable<Text>, _>(content_json)
     .execute(conn)?;
     if affected > 0 {
         refresh_chat_last_message_tx(conn, chat_jid)?;
@@ -2346,6 +2406,10 @@ fn encode_message_content(
         MessageContent::System(text) => ("system", Some(text.clone()), None),
         MessageContent::Revoked => ("revoked", None, None),
         MessageContent::Unsupported(label) => ("unsupported", Some(label.clone()), None),
+        MessageContent::Withheld(reason) => {
+            let json = serde_json::to_string(content).ok();
+            ("withheld", Some(reason.label().to_string()), json)
+        }
     }
 }
 
@@ -2356,7 +2420,7 @@ fn decode_message_content(
 ) -> MessageContent {
     match kind {
         "text" => MessageContent::Text(body_text.unwrap_or_default().to_string()),
-        "media" | "poll" => content_json
+        "media" | "poll" | "withheld" => content_json
             .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
             .unwrap_or_else(|| {
                 MessageContent::Unsupported(body_text.unwrap_or("Attachment").to_string())
@@ -2398,6 +2462,7 @@ pub fn preview_and_badge_for(content: &MessageContent) -> (String, Option<MediaB
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(label) => (truncate_preview(label), None),
+        MessageContent::Withheld(reason) => (truncate_preview(reason.label()), reason.badge()),
     }
 }
 
@@ -2471,6 +2536,7 @@ fn media_badge_to_str(badge: MediaBadge) -> &'static str {
         MediaBadge::Location => "Location",
         MediaBadge::Contact => "Contact",
         MediaBadge::Deleted => "Deleted",
+        MediaBadge::Passcode => "Passcode",
     }
 }
 
@@ -2486,6 +2552,7 @@ fn media_badge_from_str(s: &str) -> Option<MediaBadge> {
         "Location" => Some(MediaBadge::Location),
         "Contact" => Some(MediaBadge::Contact),
         "Deleted" => Some(MediaBadge::Deleted),
+        "Passcode" => Some(MediaBadge::Passcode),
         _ => None,
     }
 }
@@ -2520,7 +2587,7 @@ pub fn phone_display_from_jid(jid: &str) -> Option<String> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some(format!("+{digits}"))
+    Some(crate::phone::format_digits(digits))
 }
 
 pub struct ProtoMessageMeta {
@@ -2585,18 +2652,6 @@ pub fn extract_proto_message(
             from_me,
             timestamp: reaction.sender_timestamp_ms.unwrap_or(timestamp),
         };
-    }
-
-    if base.sender_key_distribution_message.as_option().is_some()
-        && base.conversation.is_none()
-        && base.extended_text_message.as_option().is_none()
-        && base.image_message.as_option().is_none()
-        && base.video_message.as_option().is_none()
-        && base.audio_message.as_option().is_none()
-        && base.document_message.as_option().is_none()
-        && base.sticker_message.as_option().is_none()
-    {
-        return ExtractedProtoAction::Ignore;
     }
 
     let is_edited = message.edited_message.as_option().is_some();
@@ -2978,11 +3033,31 @@ fn extract_content_and_context(
     if let Some(contact) = base.contact_message.as_option() {
         let name = contact.display_name.as_deref().unwrap_or("Contact card");
         return (
-            Some(MessageContent::Unsupported(format!("Contact: {name}"))),
+            Some(MessageContent::Unsupported(contacts_label(&[name]))),
             contact.context_info.as_option(),
         );
     }
-    (None, None)
+    if let Some(array) = base.contacts_array_message.as_option() {
+        let names: Vec<&str> = array
+            .contacts
+            .iter()
+            .map(|contact| contact.display_name.as_deref().unwrap_or("Contact card"))
+            .collect();
+        return (
+            Some(MessageContent::Unsupported(contacts_label(&names))),
+            array.context_info.as_option(),
+        );
+    }
+    if let Some(event) = base.event_message.as_option() {
+        return (
+            Some(MessageContent::Unsupported(event_label(
+                event.name.as_deref().unwrap_or("Untitled"),
+            ))),
+            event.context_info.as_option(),
+        );
+    }
+    business::business_content(base)
+        .map_or((None, None), |(content, context)| (Some(content), context))
 }
 
 fn extract_quoted_message(ctx: &wa::ContextInfo) -> Option<QuotedMessage> {
@@ -3034,6 +3109,54 @@ mod tests {
             quoted: None,
             reactions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn editing_a_media_caption_keeps_the_attachment() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let chat = "15550001001@s.whatsapp.net";
+        let attachment = MediaAttachment {
+            kind: MediaKind::Image,
+            mime_type: "image/jpeg".to_string(),
+            file_name: Some("trail.jpg".to_string()),
+            file_size_bytes: Some(2048),
+            duration_secs: None,
+            width: None,
+            height: None,
+            waveform: Vec::new(),
+            local_path: Some(PathBuf::from("trail.jpg")),
+            thumb_path: None,
+            download_state: MediaDownloadState::Ready,
+            direct_path: None,
+            media_key: None,
+            file_sha256: None,
+            file_enc_sha256: None,
+        };
+        let mut message = sample_msg(chat, "m1", 100, true, "");
+        message.content = MessageContent::Media {
+            attachment: Box::new(attachment.clone()),
+            caption: Some("Before".to_string()),
+        };
+        store.upsert_message(&message, false).unwrap();
+
+        assert!(
+            store
+                .edit_message(&ChatId::new(chat), "m1", "After")
+                .unwrap()
+        );
+
+        let messages = store
+            .query_messages(&ChatId::new(chat), None, 10)
+            .unwrap()
+            .0;
+        assert_eq!(
+            messages[0].content,
+            MessageContent::Media {
+                attachment: Box::new(attachment),
+                caption: Some("After".to_string()),
+            }
+        );
+        assert!(messages[0].is_edited);
     }
 
     #[test]

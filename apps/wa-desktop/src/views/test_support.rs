@@ -1,0 +1,55 @@
+//! Drives a view with real input events and applies the resulting messages to the state.
+
+use crate::backend::test_support::temp_dir;
+use crate::model::{AppConfig, ChatId, DemoMode, ThemeMode};
+use crate::state::demo_seed::CHAT_MAYA;
+use crate::state::{AppState, Message};
+use iced::keyboard::key::{Named, NativeCode, Physical};
+use iced::keyboard::{self, Key, Location, Modifiers};
+use iced::{Element, Event};
+use iced_test::Simulator;
+use std::sync::Arc;
+
+pub type View = for<'a> fn(&'a AppState) -> Element<'a, Message>;
+
+pub fn demo_state(label: &str) -> AppState {
+    let dir = temp_dir(label);
+    let (mut state, _) = AppState::boot(AppConfig {
+        data_dir: dir.join("data"),
+        cache_dir: dir.join("cache"),
+        demo_mode: DemoMode::DemoChats,
+        initial_theme: ThemeMode::Dark,
+        phone_pair: None,
+    });
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    state
+}
+
+pub fn send_text(state: &mut AppState, text: &str) -> Arc<str> {
+    state.type_draft(text);
+    let _ = state.update(Message::SendComposerMessage);
+    Arc::clone(&state.messages.last().expect("message").id)
+}
+
+pub fn interact(state: &mut AppState, view: View, drive: impl FnOnce(&mut Simulator<'_, Message>)) {
+    let messages: Vec<Message> = {
+        let mut ui = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), view(state));
+        drive(&mut ui);
+        ui.into_messages().collect()
+    };
+    for message in messages {
+        let _ = state.update(message);
+    }
+}
+
+pub fn press(named: Named, modifiers: Modifiers) -> [Event; 1] {
+    [Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(named),
+        modified_key: Key::Named(named),
+        physical_key: Physical::Unidentified(NativeCode::Unidentified),
+        location: Location::Standard,
+        modifiers,
+        repeat: false,
+        text: None,
+    })]
+}

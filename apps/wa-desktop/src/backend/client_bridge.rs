@@ -1,4 +1,5 @@
 use crate::backend::bounded_cache_config;
+use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
 use crate::backend::sample_process_memory;
 use crate::backend::store::{
@@ -6,10 +7,10 @@ use crate::backend::store::{
     fallback_display_name, phone_display_from_jid,
 };
 use crate::model::{
-    AppConfig, AppError, AuthState, BackendCommand, BackendEvent, CHAT_PAGE_SIZE, ChannelSummary,
-    ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo, MediaAttachment,
-    MediaDownloadState, MediaKind, MemoryStats, MessageContent, PresenceState, QuotedMessage,
-    ReceiptStatus, StatusItem, UiMessage, avatar_color_index_for,
+    AppConfig, AppError, AuthState, BackendCommand, BackendEvent, CHAT_PAGE_SIZE, ChatFilter,
+    ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo, MediaKind, MemoryStats,
+    MessageContent, PresenceState, QuotedMessage, ReceiptStatus, StatusItem, UiMessage,
+    avatar_color_index_for,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,16 +22,28 @@ use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use whatsapp_rust::bot::{Bot, BotHandle};
 use whatsapp_rust::download::MediaType;
-use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
+use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use whatsapp_rust::{
-    ClearChatOptions, Client, EditRequest, MessageId, MessageRef, NewsletterVerification,
-    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, SendRequest, UploadOptions,
+    ClearChatOptions, Client, EditRequest, MessageId, MessageRef, SendRequest, TextStatusExpiry,
+    UploadOptions,
 };
 
+mod account;
+mod avatars;
+mod dispatch;
+mod inbound;
+mod names;
+mod send;
+mod social;
+
 const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
+    EventKind::FavoriteStickerUpdate,
+    EventKind::RemoveRecentStickerUpdate,
+    EventKind::LabelEditUpdate,
+    EventKind::LabelAssociationUpdate,
     EventKind::Connected,
     EventKind::Disconnected,
     EventKind::PairSuccess,
@@ -47,6 +60,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::TemporaryBan,
     EventKind::ConnectFailure,
     EventKind::Messages,
+    EventKind::UndecryptableMessage,
     EventKind::Receipt,
     EventKind::ServerAck,
     EventKind::ChatPresence,
@@ -71,6 +85,11 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::OfflineSyncPreview,
     EventKind::OfflineSyncCompleted,
     EventKind::NewsletterLiveUpdate,
+    EventKind::IncomingCall,
+    EventKind::MissedCall,
+    EventKind::CallEndedElsewhere,
+    EventKind::CallLogSync,
+    EventKind::CallLogHistory,
 ];
 
 pub fn bridge_event_interest() -> EventInterest {
@@ -145,6 +164,8 @@ struct BridgeContext {
     active_filter: ChatFilter,
     active_search: String,
     active_archived: bool,
+    calls: Option<CallController>,
+    requested_avatars: avatars::RequestedAvatars,
 }
 
 impl BridgeContext {
@@ -185,6 +206,12 @@ impl BridgeContext {
     }
 
     async fn emit_current_chats_page(&self) {
+        if let Err(err) = self.learn_lid_numbers().await {
+            log::warn!("could not resolve chat names: {err}");
+        }
+        if let Err(err) = self.learn_business_names().await {
+            log::warn!("could not look up business names: {err}");
+        }
         let store = self.store.clone();
         let filter = self.active_filter;
         let search = self.active_search.clone();
@@ -195,6 +222,7 @@ impl BridgeContext {
         .await
         {
             Ok(Ok(page)) => {
+                self.queue_avatars(&page.chats);
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
                     archived_count: page.archived_count,
@@ -245,6 +273,16 @@ impl BridgeContext {
             Ok(bot) => {
                 let client = bot.client();
                 let handle = bot.spawn();
+                let events = self.evt_tx.clone();
+                self.calls = Some(calls::live_controller(
+                    client.clone(),
+                    &self.config.data_dir,
+                    move |event| {
+                        if let Err(err) = events.try_send(BackendEvent::Call(Box::new(event))) {
+                            log::warn!("call event dropped: {err}");
+                        }
+                    },
+                ));
                 self.client = Some(client);
                 self.bot_handle = Some(handle);
             }
@@ -258,6 +296,9 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        if let Some(calls) = self.calls.take() {
+            calls.shutdown().await;
+        }
         self.client = None;
         if let Some(handle) = self.bot_handle.take() {
             let report = handle.shutdown().await;
@@ -266,6 +307,9 @@ impl BridgeContext {
     }
 
     async fn handle_sdk_event(&mut self, event: Arc<Event>) {
+        if let Some(calls) = &self.calls {
+            calls.sdk_event(&event);
+        }
         match event.as_ref() {
             Event::PairingQrCode(qr) => {
                 self.pairing.qr_code = Some(qr.code.clone());
@@ -399,6 +443,9 @@ impl BridgeContext {
                     }
                 }
             }
+            Event::UndecryptableMessage(undecryptable) => {
+                self.apply_undecryptable(undecryptable).await;
+            }
             Event::Messages(batch) => {
                 let mut refreshed_chats = false;
                 for inbound in batch.iter() {
@@ -414,6 +461,15 @@ impl BridgeContext {
                     }
 
                     let chat_id = ChatId::new(chat_str);
+                    if inbound
+                        .message
+                        .get_base_message()
+                        .poll_update_message
+                        .is_set()
+                    {
+                        self.apply_poll_vote(chat_id, inbound).await;
+                        continue;
+                    }
                     let sender_jid: Arc<str> =
                         Arc::from(inbound.info.source.sender.to_non_ad_string());
                     let sender_name: Arc<str> = if inbound.info.source.is_from_me {
@@ -442,18 +498,37 @@ impl BridgeContext {
                         ExtractedProtoAction::Message(ui_msg) => {
                             let store = self.store.clone();
                             let msg_clone = (*ui_msg).clone();
+                            let payload = inbound.message.clone();
                             let push_name_update = (!inbound.info.source.is_from_me
                                 && !inbound.info.push_name.is_empty())
                             .then(|| (sender_jid.to_string(), inbound.info.push_name.to_string()));
+                            let business_name = inbound
+                                .info
+                                .verified_name
+                                .as_deref()
+                                .and_then(|verified| verified.name.clone())
+                                .filter(|name| {
+                                    !name.is_empty()
+                                        && !inbound.info.source.is_from_me
+                                        && !inbound.info.source.is_group
+                                })
+                                .map(|name| (msg_clone.chat_id.as_str().to_string(), name));
                             if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
+                                if let Some(pair) = business_name {
+                                    store.save_business_names(&[pair])?;
+                                }
                                 if let Some((jid, pn)) = push_name_update {
                                     let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                 }
-                                store.upsert_message(&msg_clone, !msg_clone.from_me)
+                                let summary =
+                                    store.upsert_message(&msg_clone, !msg_clone.from_me)?;
+                                store.save_payload(&msg_clone.chat_id, &msg_clone.id, &payload)?;
+                                Ok::<_, AppError>(summary)
                             })
                             .await
                             {
-                                self.emit(BackendEvent::MessageUpserted(ui_msg));
+                                let labelled = self.labelled(ui_msg).await;
+                                self.emit(BackendEvent::MessageUpserted(labelled));
                                 self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
                                 refreshed_chats = true;
                             }
@@ -750,21 +825,42 @@ impl BridgeContext {
                 let jid = upd.jid.to_non_ad_string();
                 let full_name = upd.action.full_name.clone();
                 let first_name = upd.action.first_name.clone();
-                let store = self.store.clone();
-                let cid = ChatId::new(jid.clone());
-                if tokio::task::spawn_blocking(move || {
-                    store.upsert_contact(&jid, full_name.as_deref(), first_name.as_deref(), None)
-                })
-                .await
-                .is_ok()
-                {
-                    self.emit_chat_upserted(&cid).await;
+                let hidden = upd.action.lid_jid.clone();
+                let key = jid.clone();
+                let renamed = self
+                    .with_store(move |store| {
+                        if let Some(lid) = hidden {
+                            store.save_lid_numbers(&[(lid, key.clone())])?;
+                        }
+                        store.upsert_contact(
+                            &key,
+                            full_name.as_deref(),
+                            first_name.as_deref(),
+                            None,
+                        )
+                    })
+                    .await;
+                let shown = match renamed {
+                    Ok(()) => self.emit_contact_chats(&jid).await,
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = shown {
+                    log::warn!("contact update failed: {err}");
                 }
             }
             Event::ContactRemoved(upd) => {
                 let jid = upd.jid.to_non_ad_string();
-                let store = self.store.clone();
-                let _ = tokio::task::spawn_blocking(move || store.remove_contact(&jid)).await;
+                let key = jid.clone();
+                let removed = self
+                    .with_store(move |store| store.remove_contact(&key))
+                    .await;
+                let shown = match removed {
+                    Ok(()) => self.emit_contact_chats(&jid).await,
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = shown {
+                    log::warn!("contact removal failed: {err}");
+                }
             }
             Event::UserAboutUpdate(upd) => {
                 let jid = upd.jid.to_non_ad_string();
@@ -774,23 +870,21 @@ impl BridgeContext {
                     .await;
             }
             Event::PictureUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                if upd.removed {
-                    let store = self.store.clone();
-                    let cid = chat_id.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        store.update_chat_avatar(&cid, None, None)
-                    })
+                self.apply_picture_change(&upd.jid.to_non_ad_string(), upd.removed)
                     .await;
-                } else {
-                    self.refresh_avatar_for_jid(&upd.jid, &chat_id).await;
-                }
             }
             Event::GroupUpdate(upd) => {
                 let chat_id = ChatId::new(upd.group_jid.to_non_ad_string());
                 self.refresh_group_metadata(&upd.group_jid, &chat_id).await;
             }
             Event::NewsletterLiveUpdate(_) => {}
+            Event::FavoriteStickerUpdate(upd) => self.apply_favorite_sticker(upd).await,
+            Event::RemoveRecentStickerUpdate(upd) => self.apply_removed_recent_sticker(upd).await,
+            Event::LabelEditUpdate(_) | Event::LabelAssociationUpdate(_) => {
+                if let Err(err) = self.emit_lists().await {
+                    log::warn!("could not refresh chat lists: {err}");
+                }
+            }
             _ => {}
         }
     }
@@ -802,48 +896,6 @@ impl BridgeContext {
             tokio::task::spawn_blocking(move || store.get_chat_summary(&cid)).await
         {
             self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
-        }
-    }
-
-    async fn refresh_avatar_for_jid(&self, jid: &Jid, chat_id: &ChatId) {
-        let Some(ref client) = self.client else {
-            return;
-        };
-        let target = if jid.is_group() {
-            ProfilePictureTarget::Group(jid)
-        } else {
-            ProfilePictureTarget::Contact(jid)
-        };
-        let req = ProfilePictureRequest::new(target, ProfilePictureType::Preview);
-        let Ok(lookup) = client.pictures().lookup(req).await else {
-            return;
-        };
-        let Some(pic) = lookup.found() else {
-            return;
-        };
-        let Ok(resp) = self.http_client.execute(HttpRequest::get(&pic.url)).await else {
-            return;
-        };
-        if resp.status_code >= 400 || resp.body.is_empty() {
-            return;
-        }
-        if let Ok(path) = self
-            .media_cache
-            .store_avatar_bytes(chat_id, resp.body)
-            .await
-        {
-            let store = self.store.clone();
-            let cid = chat_id.clone();
-            let p_clone = path.clone();
-            let pic_id = pic.id.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                store.update_chat_avatar(&cid, Some(&p_clone), Some(&pic_id))
-            })
-            .await;
-            self.emit(BackendEvent::AvatarReady {
-                chat_id: chat_id.clone(),
-                path,
-            });
         }
     }
 
@@ -944,6 +996,7 @@ impl BridgeContext {
                 .await
                 {
                     Ok(Ok(page)) => {
+                        self.queue_avatars(&page.chats);
                         self.emit(BackendEvent::ChatsLoaded {
                             chats: page.chats,
                             archived_count: page.archived_count,
@@ -1078,7 +1131,7 @@ impl BridgeContext {
                             .await;
                         }
                     }
-                    self.refresh_avatar_for_jid(&jid, &chat_id).await;
+                    self.refresh_avatar(chat_id.clone());
                     let store = self.store.clone();
                     let cid = chat_id.clone();
                     if let Ok(Ok(Some(details))) =
@@ -1103,31 +1156,10 @@ impl BridgeContext {
                 {
                     self.emit(BackendEvent::ChannelsLoaded(cached));
                 }
-                if let Some(ref client) = self.client
-                    && let Ok(list) = client.newsletter().list_subscribed().await
+                if self.client.is_some()
+                    && let Err(err) = self.refresh_channels().await
                 {
-                    let channels: Vec<ChannelSummary> = list
-                        .into_iter()
-                        .map(|m| {
-                            let jid_str = m.jid.to_non_ad_string();
-                            ChannelSummary {
-                                avatar_color_idx: avatar_color_index_for(&jid_str),
-                                id: ChatId::new(jid_str),
-                                name: Arc::from(m.name),
-                                description: m.description.unwrap_or_default(),
-                                subscribers: m.subscriber_count,
-                                verified: m.verification == NewsletterVerification::Verified,
-                                unread_count: 0,
-                                last_post_preview: String::new(),
-                                last_post_ts: m.creation_time.unwrap_or(0) as i64,
-                            }
-                        })
-                        .collect();
-                    let store = self.store.clone();
-                    let to_save = channels.clone();
-                    let _ =
-                        tokio::task::spawn_blocking(move || store.upsert_channels(&to_save)).await;
-                    self.emit(BackendEvent::ChannelsLoaded(channels));
+                    log::warn!("could not refresh channels: {err}");
                 }
             }
             BackendCommand::LoadCommunities => {
@@ -1168,6 +1200,7 @@ impl BridgeContext {
                                 presence: PresenceState::Unknown,
                                 avatar_path: None,
                                 avatar_id: None,
+                                identity: Default::default(),
                             })
                             .collect();
                         let jid_str = ov.id.to_non_ad_string();
@@ -1365,16 +1398,24 @@ impl BridgeContext {
                 chat_id,
                 message_id,
                 from_me,
+                sender_jid,
             } => {
                 if let Some(ref client) = self.client
                     && let Ok(jid) = chat_id.as_str().parse::<Jid>()
                     && let Ok(mid) = MessageId::new(message_id.as_ref())
-                    && let Ok(target) = MessageRef::new(&jid, mid, None, from_me)
                 {
-                    let _ = client
-                        .chat_actions()
-                        .delete_message_for_me(&target, false, None)
-                        .await;
+                    let sender = participant_for_delete(&jid, &sender_jid, from_me);
+                    let result = match MessageRef::new(&jid, mid, sender.as_ref(), from_me) {
+                        Ok(target) => client
+                            .chat_actions()
+                            .delete_message_for_me(&target, false, None)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        Err(err) => Err(err.to_string()),
+                    };
+                    if let Err(err) = result {
+                        self.emit_error(AppError::Protocol(format!("delete for me: {err}")));
+                    }
                 }
                 let store = self.store.clone();
                 let cid = chat_id.clone();
@@ -1748,7 +1789,15 @@ impl BridgeContext {
             }
             BackendCommand::UpdateAboutText { text } => {
                 if let Some(ref client) = self.client {
-                    match client.profile().set_status_text(&text).await {
+                    let profile = client.profile();
+                    let result = if text.is_empty() {
+                        profile.clear_text_status().await
+                    } else {
+                        profile
+                            .set_text_status(&text, None, TextStatusExpiry::Never)
+                            .await
+                    };
+                    match result {
                         Ok(_) => {
                             self.self_about = text;
                             self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
@@ -1776,6 +1825,11 @@ impl BridgeContext {
                 self.shutdown_bot().await;
                 return false;
             }
+            BackendCommand::Feature(command) => self.handle_feature(*command).await,
+            BackendCommand::Call(command) => match &self.calls {
+                Some(calls) => calls.command(*command),
+                None => log::warn!("call command ignored: no active session"),
+            },
         }
         true
     }
@@ -1813,7 +1867,6 @@ impl BridgeContext {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "attachment".to_string());
         let (kind, media_type, mime_type) = classify_local_file(&path);
-        let file_len = bytes.len() as u64;
 
         let upload = match client
             .upload(bytes, media_type, UploadOptions::default())
@@ -1832,23 +1885,7 @@ impl BridgeContext {
             Ok(sent) => {
                 let own_jid: Arc<str> =
                     Arc::from(self.own_jid_string().unwrap_or_else(|| "me".to_string()));
-                let attachment = MediaAttachment {
-                    kind,
-                    mime_type,
-                    file_name: Some(file_name),
-                    file_size_bytes: Some(file_len),
-                    duration_secs: None,
-                    width: None,
-                    height: None,
-                    waveform: Vec::new(),
-                    local_path: Some(path),
-                    thumb_path: None,
-                    download_state: MediaDownloadState::Ready,
-                    direct_path: Some(upload.direct_path),
-                    media_key: Some(upload.media_key.to_vec()),
-                    file_sha256: Some(upload.file_sha256.to_vec()),
-                    file_enc_sha256: Some(upload.file_enc_sha256.to_vec()),
-                };
+                let attachment = send::uploaded_attachment(kind, &mime_type, &upload, path);
                 let ui_msg = UiMessage {
                     id: Arc::from(sent.message_id.as_str()),
                     chat_id: chat_id.clone(),
@@ -1870,9 +1907,12 @@ impl BridgeContext {
                 };
                 let store = self.store.clone();
                 let msg_clone = ui_msg.clone();
-                if let Ok(Ok(summary)) =
-                    tokio::task::spawn_blocking(move || store.upsert_message(&msg_clone, false))
-                        .await
+                if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
+                    let summary = store.upsert_message(&msg_clone, false)?;
+                    store.save_payload(&msg_clone.chat_id, &msg_clone.id, &sent.message)?;
+                    Ok::<_, AppError>(summary)
+                })
+                .await
                 {
                     self.emit(BackendEvent::MessageUpserted(Box::new(ui_msg)));
                     self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
@@ -1928,6 +1968,8 @@ pub async fn run_bridge(
         active_filter: ChatFilter::All,
         active_search: String::new(),
         active_archived: false,
+        calls: None,
+        requested_avatars: Default::default(),
     };
 
     loop {
@@ -1967,6 +2009,11 @@ fn build_outbound_text_proto(
     ctx.remote_jid = Some(chat_jid.to_non_ad_string());
     ctx.quoted_message = MessageField::some(wa::Message::text(&quoted.preview));
     wa::Message::text_with_context(text, ctx)
+}
+
+pub(crate) fn local_file_kind(path: &std::path::Path) -> (MediaKind, String) {
+    let (kind, _, mime_type) = classify_local_file(path);
+    (kind, mime_type)
 }
 
 fn classify_local_file(path: &std::path::Path) -> (MediaKind, MediaType, String) {
@@ -2016,7 +2063,19 @@ fn build_outbound_media_proto(
 ) -> wa::Message {
     let mut msg = wa::Message::default();
     match kind {
-        MediaKind::Image | MediaKind::Sticker => {
+        MediaKind::Sticker => {
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.url = Some(upload.url.clone());
+            sticker.direct_path = Some(upload.direct_path.clone());
+            sticker.media_key = Some(upload.media_key.to_vec());
+            sticker.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+            sticker.file_sha256 = Some(upload.file_sha256.to_vec());
+            sticker.file_length = Some(upload.file_length);
+            sticker.media_key_timestamp = Some(upload.media_key_timestamp);
+            sticker.mimetype = Some(mime_type.to_string());
+            msg.sticker_message = MessageField::some(sticker);
+        }
+        MediaKind::Image => {
             let mut img = wa::message::ImageMessage::default();
             img.url = Some(upload.url.clone());
             img.direct_path = Some(upload.direct_path.clone());
@@ -2076,6 +2135,13 @@ fn build_outbound_media_proto(
     msg
 }
 
+/// Only someone else's message in a group is addressed with its author.
+fn participant_for_delete(chat: &Jid, sender_jid: &str, from_me: bool) -> Option<Jid> {
+    (chat.is_group() && !from_me)
+        .then(|| sender_jid.parse().ok())
+        .flatten()
+}
+
 fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<StatusItem> {
     let base = inbound.message.get_base_message();
     let text_preview = base
@@ -2116,4 +2182,23 @@ fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<
         bg_color_hex,
         seen: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_someone_elses_group_message_names_its_author() {
+        let group: Jid = "120363000000000001@g.us".parse().expect("group");
+        let direct: Jid = "15550100201@s.whatsapp.net".parse().expect("direct");
+        let author = "15550100202@s.whatsapp.net";
+
+        let participant = participant_for_delete(&group, author, false).expect("participant");
+        assert_eq!(participant.to_non_ad_string(), author);
+        let id = MessageId::new("3EB0AAAA").expect("id");
+        assert!(MessageRef::new(&group, id, Some(&participant), false).is_ok());
+        assert_eq!(participant_for_delete(&group, author, true), None);
+        assert_eq!(participant_for_delete(&direct, author, false), None);
+    }
 }

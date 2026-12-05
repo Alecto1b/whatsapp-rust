@@ -1,28 +1,52 @@
+mod message_menu;
+mod poll;
+mod selectable;
+#[cfg(test)]
+mod selection_tests;
+
 use super::avatar::{AvatarSubject, avatar};
+use super::composer;
+use super::geometry::{self, ShellBreakpoint};
+use super::header_button;
+use super::info_drawer::peer_line;
+use super::menus;
+use super::popover::{Anchor, popover};
+use super::rich_text::{self, Segment, TextStyle};
 use crate::model::{
-    ChatSummary, ComposerMode, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MessageContent, PollOptionView, PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode,
-    ThemeMode, UiMessage,
+    ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
+    PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
-use crate::state::{AppState, Message};
+use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
 use iced::border::{self, Border};
 use iced::font::{self, Font};
 use iced::widget::{
-    button, column, container, hover, image, opaque, row, scrollable, space, stack, text,
-    text_input, tooltip,
+    button, column, container, image, rich_text as rich, row, scrollable, space, span, stack, text,
+    tooltip,
 };
-use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Pixels};
 use std::path::Path;
 
-const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "🔥"];
-
-const PICKER_EMOJIS: &[&str] = &[
-    "👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👏", "💯", "🚀", "✅", "🤝", "😊", "🤔", "👀",
-];
+const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 const WAVEFORM_BAR_COUNT: usize = 26;
+const GROUP_AVATAR_SIZE: f32 = 28.0;
+const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
+const JUMP_BUTTON_SIZE: f32 = 44.0;
+const REACTION_PILL_HEIGHT: f32 = 24.0;
+const DATE_PILL_PADDING: Padding = Padding {
+    top: 5.0,
+    right: 12.0,
+    bottom: 6.0,
+    left: 12.0,
+};
+const BUBBLE_PADDING: Padding = Padding {
+    top: 6.0,
+    right: 7.0,
+    bottom: 8.0,
+    left: 9.0,
+};
 
 const fn medium_font() -> Font {
     Font {
@@ -44,134 +68,19 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let mode = state.theme_mode;
-    let header = chat_header(state, chat);
-    let timeline = message_timeline(state, chat);
-    let composer = composer_area(state);
+    let body = column![message_timeline(state, chat), composer::view(state)]
+        .width(Length::Fill)
+        .height(Length::Fill);
 
-    let pane = column![
-        header,
+    column![
+        chat_header(state, chat),
         horizontal_divider(mode),
-        timeline,
-        horizontal_divider(mode),
-        composer,
+        stack![theme::wallpaper::view(mode), body]
+            .width(Length::Fill)
+            .height(Length::Fill),
     ]
     .width(Length::Fill)
-    .height(Length::Fill);
-
-    if !state.chat_menu_open {
-        return pane.into();
-    }
-
-    stack![pane, chat_menu_backdrop(), chat_menu(mode, chat)]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-}
-
-fn chat_menu_backdrop() -> Element<'static, Message> {
-    button(space().width(Length::Fill).height(Length::Fill))
-        .padding(0)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_theme, _status| button::Style::default())
-        .on_press(Message::ToggleChatMenu)
-        .into()
-}
-
-fn chat_menu<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'a, Message> {
-    let info = if chat.is_group {
-        "Group info"
-    } else {
-        "Contact info"
-    };
-    let pin = if chat.is_pinned {
-        "Unpin chat"
-    } else {
-        "Pin chat"
-    };
-    let mute = if chat.is_muted {
-        "Unmute notifications"
-    } else {
-        "Mute notifications"
-    };
-    let archive = if chat.is_archived {
-        "Unarchive chat"
-    } else {
-        "Archive chat"
-    };
-
-    let items = column![
-        chat_menu_item(
-            mode,
-            Icon::Info,
-            info,
-            Message::ToggleRightDrawer(RightDrawerMode::ChatInfo),
-        ),
-        chat_menu_item(
-            mode,
-            Icon::Pin,
-            pin,
-            Message::TogglePinChat(chat.id.clone())
-        ),
-        chat_menu_item(
-            mode,
-            Icon::Mute,
-            mute,
-            Message::ToggleMuteChat(chat.id.clone()),
-        ),
-        chat_menu_item(
-            mode,
-            Icon::Archived,
-            archive,
-            Message::ToggleArchiveChat(chat.id.clone()),
-        ),
-        chat_menu_item(
-            mode,
-            Icon::Trash,
-            "Clear chat",
-            Message::RequestClearChat(chat.id.clone()),
-        ),
-    ]
-    .spacing(spacing::XXS)
-    .width(Length::Fill);
-
-    let menu = container(items)
-        .width(Length::Fixed(220.0))
-        .padding(spacing::XS)
-        .style(styles::context_menu(mode));
-
-    container(opaque(menu))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::End)
-        .padding(Padding {
-            top: layout::HEADER_HEIGHT - spacing::XS,
-            right: spacing::MD,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .into()
-}
-
-fn chat_menu_item<'a>(
-    mode: ThemeMode,
-    kind: Icon,
-    label: &'a str,
-    action: Message,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-    button(
-        row![
-            icon(kind, 17.0, p.text_secondary),
-            text(label).size(typography::CHAT_PREVIEW),
-        ]
-        .spacing(spacing::MD)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([9.0, spacing::MD]))
-    .style(styles::menu_item_button(mode))
-    .on_press(Message::ChatMenuAction(Box::new(action)))
+    .height(Length::Fill)
     .into()
 }
 
@@ -203,22 +112,21 @@ fn empty_state_view(mode: ThemeMode) -> Element<'static, Message> {
 
     let center_block = column![
         logo_badge,
-        text("WhatsApp for Desktop (Rust)")
+        text("WhatsApp")
             .size(26.0)
             .font(medium_font())
             .color(p.text_primary)
             .align_x(Alignment::Center),
         container(
-            text(
-                "Send and receive end-to-end encrypted messages with a native pure-Rust client engineered for minimal memory usage.",
-            )
-            .size(typography::CHAT_PREVIEW)
-            .line_height(typography::LINE_HEIGHT_BODY)
-            .color(p.text_secondary)
-            .align_x(Alignment::Center),
+            text("Send and receive messages from your computer. Select a chat to start.")
+                .size(typography::CHAT_PREVIEW)
+                .line_height(typography::LINE_HEIGHT_BODY)
+                .color(p.text_secondary)
+                .align_x(Alignment::Center),
         )
         .max_width(440.0),
     ]
+    .push(super::empty_shortcuts::view(mode))
     .spacing(spacing::MD)
     .align_x(Alignment::Center);
 
@@ -253,7 +161,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     let mode = state.theme_mode;
     let p = palette(mode);
     let now_secs = wacore::time::now_secs();
-    let is_narrow = state.window_width <= layout::BREAKPOINT_NARROW;
+    let is_narrow = geometry::breakpoint_for_width(state.window_width) == ShellBreakpoint::Narrow;
 
     let mut left_row = row![].spacing(spacing::SM).align_y(Alignment::Center);
 
@@ -268,7 +176,12 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
         left_row = left_row.push(back_btn);
     }
 
-    let avatar = header_avatar(mode, chat, matches!(chat.presence, PresenceState::Online));
+    let avatar = avatar(
+        mode,
+        AvatarSubject::of_summary(chat),
+        chat.avatar_path.as_deref(),
+        layout::AVATAR_HEADER,
+    );
 
     let (subtitle_text, subtitle_is_accent) = header_subtitle(state, chat, now_secs);
     let subtitle_color = if subtitle_is_accent {
@@ -277,10 +190,14 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
         p.text_secondary
     };
 
+    let title_font = match mode {
+        ThemeMode::Dark => medium_font(),
+        ThemeMode::Light => theme::UI_FONT,
+    };
     let mut title_row = row![
         text(chat.title.as_ref())
             .size(typography::CONV_HEADER_TITLE)
-            .font(medium_font())
+            .font(title_font)
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
             .wrapping(text::Wrapping::None),
@@ -317,6 +234,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     left_row = left_row.push(identity_btn);
 
     let actions = row![
+        super::calls::call_button(mode, &chat.id).map(|call| call.map(Message::Calls)),
         header_icon_button(
             mode,
             Icon::Search,
@@ -324,13 +242,21 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
             "Search messages",
             Message::ToggleRightDrawer(RightDrawerMode::SearchInChat),
         ),
-        header_icon_button(
-            mode,
-            Icon::MoreVert,
-            state.chat_menu_open,
-            "Menu",
-            Message::ToggleChatMenu,
-        ),
+        Element::from(popover(
+            header_icon_button(
+                mode,
+                Icon::MoreVert,
+                state.popup == Popup::ChatMenu,
+                "Menu",
+                Message::TogglePopup(Popup::ChatMenu),
+            ),
+            (state.popup == Popup::ChatMenu).then(|| {
+                let saved = state.contact_saved(&chat.id);
+                menus::menu_panel(mode, menus::header_entries(chat, saved))
+            }),
+            Anchor::BelowRight,
+            menus::MENU_WIDTH,
+        )),
     ]
     .spacing(spacing::XS)
     .align_y(Alignment::Center);
@@ -362,18 +288,9 @@ fn header_icon_button<'a>(
     } else {
         p.text_secondary
     };
-    let btn = button(
-        container(icon(kind, 19.0, tint))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(36.0))
-    .height(Length::Fixed(36.0))
-    .padding(0)
-    .style(styles::rail_icon_button(mode, highlighted))
-    .on_press(on_press);
+    let btn = header_button(kind, tint)
+        .style(styles::rail_icon_button(mode, highlighted))
+        .on_press(on_press);
 
     tooltip(
         btn,
@@ -388,7 +305,7 @@ fn header_icon_button<'a>(
 
 fn header_subtitle(state: &AppState, chat: &ChatSummary, now_secs: i64) -> (String, bool) {
     match &chat.presence {
-        PresenceState::Online => ("online".to_string(), true),
+        PresenceState::Online if !chat.is_group => ("online".to_string(), false),
         PresenceState::Typing { sender } => {
             let label = if chat.is_group
                 && let Some(name) = sender.as_deref()
@@ -413,7 +330,7 @@ fn header_subtitle(state: &AppState, chat: &ChatSummary, now_secs: i64) -> (Stri
             timefmt::last_seen(timefmt::wall_clock(*ts), timefmt::wall_clock(now_secs)),
             false,
         ),
-        PresenceState::Unknown => {
+        PresenceState::Online | PresenceState::Unknown => {
             if chat.is_group {
                 if let Some(details) = &state.active_details
                     && details.chat_id == chat.id
@@ -423,13 +340,15 @@ fn header_subtitle(state: &AppState, chat: &ChatSummary, now_secs: i64) -> (Stri
                     return (preview, false);
                 }
                 ("Click here for group info".to_string(), false)
-            } else if let Some(details) = &state.active_details
-                && details.chat_id == chat.id
-                && !details.subtitle.is_empty()
-            {
-                (details.subtitle.clone(), false)
             } else {
-                ("Click here for contact info".to_string(), false)
+                let phone = state
+                    .active_details
+                    .as_ref()
+                    .filter(|details| details.chat_id == chat.id)
+                    .map_or("", |details| details.subtitle.as_str());
+                let line = peer_line(chat, &chat.title, phone)
+                    .unwrap_or_else(|| "Click here for contact info".to_string());
+                (line, false)
             }
         }
     }
@@ -453,54 +372,14 @@ fn format_participants_preview(participants: &[crate::model::GroupParticipantInf
     }
 }
 
-fn header_avatar<'a>(
-    mode: ThemeMode,
-    chat: &'a ChatSummary,
-    is_online: bool,
-) -> Element<'a, Message> {
-    let size = layout::AVATAR_HEADER;
-    let base = avatar(
-        mode,
-        AvatarSubject::of_chat(chat.is_group),
-        chat.avatar_path.as_deref(),
-        size,
-    );
-
-    if !is_online {
-        return base;
-    }
-
-    let dot = container(
-        space()
-            .width(Length::Fixed(10.0))
-            .height(Length::Fixed(10.0)),
-    )
-    .width(Length::Fixed(10.0))
-    .height(Length::Fixed(10.0))
-    .style(styles::online_dot(mode));
-
-    let dot_layer = container(dot)
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .align_x(Alignment::End)
-        .align_y(Alignment::End);
-
-    stack![base, dot_layer]
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
-}
-
 fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
     let now_secs = wacore::time::now_secs();
-    let max_bubble_width = bubble_max_width(state.window_width);
-    let horizontal_pad = if state.window_width <= layout::BREAKPOINT_NARROW {
-        spacing::MD
-    } else {
-        spacing::XXL
-    };
+    let max_bubble_width = geometry::bubble_max_width(
+        state.window_width,
+        state.right_drawer != RightDrawerMode::Closed,
+    );
 
     let mut feed = column![].width(Length::Fill);
 
@@ -562,10 +441,11 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             let label = timefmt::date_separator(msg_time, timefmt::wall_clock(now_secs));
             let pill = container(
                 text(label)
-                    .size(typography::DATE_PILL)
+                    .size(typography::DATE_SEPARATOR)
+                    .font(medium_font())
                     .color(p.text_secondary),
             )
-            .padding(Padding::from([5.0, 12.0]))
+            .padding(DATE_PILL_PADDING)
             .style(styles::date_separator_pill(mode));
             feed = feed.push(
                 container(pill)
@@ -580,13 +460,13 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         if let MessageContent::System(notice) = &msg.content {
             let pill = container(
                 text(notice.as_str())
-                    .size(typography::DATE_PILL)
+                    .size(typography::DATE_SEPARATOR)
                     .color(p.text_secondary)
                     .shaping(text::Shaping::Advanced)
                     .align_x(Alignment::Center),
             )
             .max_width(460.0)
-            .padding(Padding::from([5.0, 12.0]))
+            .padding(DATE_PILL_PADDING)
             .style(styles::date_separator_pill(mode));
             feed = feed.push(
                 container(pill)
@@ -606,13 +486,27 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             spacing::XXS
         };
 
+        let menu = state
+            .selection
+            .is_none()
+            .then(|| state.popup == Popup::MessageMenu(msg.id.clone()));
         let row_widget = message_row(
             mode,
             chat.is_group,
             msg,
             is_first_in_group,
             max_bubble_width,
+            menu,
         );
+        let row_widget = match &state.selection {
+            Some(selection) => selectable::selectable(
+                mode,
+                selection.contains(&msg.id),
+                msg.id.clone(),
+                row_widget,
+            ),
+            None => row_widget,
+        };
         let bottom_gap = if msg.reactions.is_empty() {
             0.0
         } else {
@@ -627,25 +521,99 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         prev_sender = Some(sender_key);
     }
 
-    let scroll = scrollable(
-        container(feed)
-            .width(Length::Fill)
-            .padding(Padding::from([spacing::MD, horizontal_pad])),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .direction(styles::thin_scrollbar())
-    .anchor_bottom()
-    .style(styles::scrollbar(mode));
+    if state.is_peer_typing() {
+        feed = feed.push(
+            container(typing_bubble(mode, state.animation_frame))
+                .padding(Padding::new(0.0).top(spacing::SM)),
+        );
+    }
 
-    stack![theme::wallpaper::view(mode), scroll]
+    let content = container(feed)
+        .width(Length::Fill)
+        .max_width(geometry::TIMELINE_MAX_WIDTH)
+        .padding(geometry::timeline_padding(state.window_width));
+
+    let scroll = scrollable(container(content).center_x(Length::Fill))
+        .id(TIMELINE_ID)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(styles::thin_scrollbar())
+        .anchor_bottom()
+        .on_scroll(|viewport| Message::TimelineScrolled(viewport.absolute_offset().y))
+        .style(styles::scrollbar(mode));
+
+    with_jump_button(
+        mode,
+        scroll.into(),
+        state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD,
+    )
+}
+
+/// The timeline is always the first stack layer: iced drops widget state, scroll position
+/// included, when the widget at a tree position changes type.
+fn with_jump_button<'a>(
+    mode: ThemeMode,
+    timeline: Element<'a, Message>,
+    visible: bool,
+) -> Element<'a, Message> {
+    let p = palette(mode);
+    let jump = visible.then(|| {
+        let round = button(
+            container(icon(
+                Icon::ChevronDown,
+                layout::HEADER_ICON,
+                p.text_secondary,
+            ))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .width(Length::Fixed(JUMP_BUTTON_SIZE))
+        .height(Length::Fixed(JUMP_BUTTON_SIZE))
+        .padding(0)
+        .style(styles::floating_round_button(mode))
+        .on_press(Message::JumpToBottom);
+
+        container(round)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::End)
+            .padding(Padding::ZERO.right(15.0).bottom(17.0))
+    });
+
+    stack![timeline]
+        .push(jump)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
-fn bubble_max_width(window_width: f32) -> f32 {
-    (window_width * 0.48).clamp(260.0, 560.0)
+fn typing_bubble<'a>(mode: ThemeMode, frame: u8) -> Element<'a, Message> {
+    let p = palette(mode);
+    let active = usize::from(frame % 4);
+    let dots = row((0..3).map(|index| {
+        let alpha = if index == active { 0.95 } else { 0.4 };
+        let color = Color {
+            a: alpha,
+            ..p.text_secondary
+        };
+        container(space().width(Length::Fixed(8.0)).height(Length::Fixed(8.0)))
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(color)),
+                border: border::rounded(radius::PILL),
+                ..Default::default()
+            })
+            .into()
+    }))
+    .spacing(spacing::XS);
+
+    row![
+        bubble_tail(mode, false, true),
+        container(dots)
+            .padding(Padding::from([13.0, 14.0]))
+            .style(styles::message_bubble(mode, false, true)),
+    ]
+    .into()
 }
 
 fn message_row<'a>(
@@ -654,8 +622,15 @@ fn message_row<'a>(
     msg: &'a UiMessage,
     is_first_in_group: bool,
     max_bubble_width: f32,
+    menu: Option<bool>,
 ) -> Element<'a, Message> {
     let bubble = message_bubble(mode, is_group, msg, is_first_in_group, max_bubble_width);
+    let bubble = match menu {
+        Some(open) if !matches!(msg.content, MessageContent::Revoked) => {
+            message_menu::with_message_menu(mode, msg, bubble, open)
+        }
+        Some(_) | None => bubble,
+    };
 
     let mut stack_col = column![bubble].spacing(spacing::XXS);
     if !msg.reactions.is_empty() {
@@ -673,35 +648,29 @@ fn message_row<'a>(
     let tail = bubble_tail(mode, msg.from_me, is_first_in_group);
     let tailed = if msg.from_me {
         row![stack_col, tail]
+    } else if is_group {
+        let sender: Element<'a, Message> = if is_first_in_group {
+            avatar(mode, AvatarSubject::Person, None, GROUP_AVATAR_SIZE)
+        } else {
+            space().width(Length::Fixed(GROUP_AVATAR_SIZE)).into()
+        };
+        row![
+            container(sender).padding(Padding::new(0.0).right(spacing::XS)),
+            tail,
+            stack_col
+        ]
     } else {
         row![tail, stack_col]
     };
 
-    let aligned_row = container(tailed)
+    container(tailed)
         .width(Length::Fill)
         .align_x(if msg.from_me {
             Alignment::End
         } else {
             Alignment::Start
-        });
-
-    if matches!(msg.content, MessageContent::Revoked) {
-        return aligned_row.into();
-    }
-
-    let action_strip = message_action_strip(mode, msg);
-    let action_overlay = container(action_strip)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(if msg.from_me {
-            Alignment::Start
-        } else {
-            Alignment::End
         })
-        .align_y(Alignment::Center)
-        .padding(Padding::from([0.0, spacing::XS]));
-
-    hover(aligned_row, action_overlay)
+        .into()
 }
 
 fn bubble_tail<'a>(
@@ -709,9 +678,10 @@ fn bubble_tail<'a>(
     from_me: bool,
     is_first_in_group: bool,
 ) -> Element<'a, Message> {
-    const SIZE: f32 = 12.0;
     if !is_first_in_group {
-        return space().width(Length::Fixed(SIZE)).into();
+        return space()
+            .width(Length::Fixed(geometry::BUBBLE_TAIL_WIDTH))
+            .into();
     }
     let p = palette(mode);
     let (shape, color) = if from_me {
@@ -719,7 +689,7 @@ fn bubble_tail<'a>(
     } else {
         (Icon::BubbleTailIn, p.bubble_incoming)
     };
-    icon(shape, SIZE, color).into()
+    icon(shape, geometry::BUBBLE_TAIL_WIDTH, color).into()
 }
 
 fn message_bubble<'a>(
@@ -760,11 +730,14 @@ fn message_bubble<'a>(
         body = body.push(quoted_reply_box(mode, msg.from_me, quoted));
     }
 
-    if should_inline_metadata(&msg.content) {
+    if matches!(msg.content, MessageContent::Text(_)) {
         body = body.push(
-            row![message_content_view(mode, msg), metadata_row(mode, msg),]
+            row![message_content_view(mode, msg), metadata_row(mode, msg)]
                 .spacing(spacing::MD)
-                .align_y(Alignment::End),
+                .align_y(Alignment::End)
+                .wrap()
+                .vertical_spacing(spacing::XXS)
+                .align_x(Alignment::End),
         );
     } else {
         body = body.push(message_content_view(mode, msg));
@@ -778,21 +751,62 @@ fn message_bubble<'a>(
     container(body)
         .width(Length::Shrink)
         .max_width(max_bubble_width)
-        .padding(Padding::from([6.0, 10.0]))
+        .padding(BUBBLE_PADDING)
         .style(styles::message_bubble(mode, msg.from_me, is_first_in_group))
         .into()
 }
 
-fn should_inline_metadata(content: &MessageContent) -> bool {
-    let MessageContent::Text(body) = content else {
-        return false;
+fn formatted_text<'a>(mode: ThemeMode, body: &'a str) -> Element<'a, Message> {
+    let p = palette(mode);
+    if let Some(size) = rich_text::large_emoji_size(body) {
+        return text(body)
+            .size(size)
+            .shaping(text::Shaping::Advanced)
+            .into();
+    }
+
+    let spans: Vec<text::Span<'a, String, Font>> = rich_text::parse(body)
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Text(content, style) => span(content)
+                .font(segment_font(style))
+                .strikethrough(style.strike),
+            Segment::Link(url, style) => span(url)
+                .font(segment_font(style))
+                .color(p.accent)
+                .underline(true)
+                .link(rich_text::link_target(url)),
+        })
+        .collect();
+
+    rich(spans)
+        .on_link_click(Message::OpenLink)
+        .size(typography::MESSAGE_BODY)
+        .line_height(Pixels(typography::MESSAGE_LINE_HEIGHT))
+        .color(p.text_primary)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
+}
+
+fn segment_font(style: TextStyle) -> Font {
+    let base = if style.mono {
+        Font::MONOSPACE
+    } else {
+        theme::UI_FONT
     };
-    let longest_line = body
-        .lines()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0);
-    (!body.contains('\n') && longest_line <= 44) || longest_line < 12
+    Font {
+        weight: if style.bold {
+            font::Weight::Bold
+        } else {
+            base.weight
+        },
+        style: if style.italic {
+            font::Style::Italic
+        } else {
+            base.style
+        },
+        ..base
+    }
 }
 
 fn quoted_reply_box<'a>(
@@ -803,10 +817,10 @@ fn quoted_reply_box<'a>(
     let p = palette(mode);
     let bar = container(
         space()
-            .width(Length::Fixed(3.5))
+            .width(Length::Fixed(layout::QUOTE_BAR_WIDTH))
             .height(Length::Fixed(36.0)),
     )
-    .width(Length::Fixed(3.5))
+    .width(Length::Fixed(layout::QUOTE_BAR_WIDTH))
     .height(Length::Fixed(36.0))
     .style(styles::quoted_reply_bar(mode, quoted.sender_color_idx));
 
@@ -841,22 +855,12 @@ fn quoted_reply_box<'a>(
 fn message_content_view<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
-        MessageContent::Text(body) => text(body.as_str())
-            .size(typography::MESSAGE_BODY)
-            .line_height(typography::LINE_HEIGHT_BODY)
-            .color(p.text_primary)
-            .shaping(text::Shaping::Advanced)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into(),
+        MessageContent::Text(body) => formatted_text(mode, body),
         MessageContent::Media {
             attachment,
             caption,
         } => media_content_view(mode, msg, attachment, caption.as_deref()),
-        MessageContent::Poll {
-            question,
-            options,
-            total_votes,
-        } => poll_content_view(mode, question, options, *total_votes),
+        MessageContent::Poll { .. } => poll::view(mode, msg).unwrap_or_else(|| space().into()),
         MessageContent::Revoked => row![
             icon(Icon::Block, 14.0, p.text_muted),
             text("This message was deleted")
@@ -872,6 +876,21 @@ fn message_content_view<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, 
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced)
             .into(),
+        MessageContent::Withheld(reason) => row![
+            icon(
+                reason.badge().map_or(Icon::Clock, media_badge_icon),
+                14.0,
+                p.text_muted
+            ),
+            text(reason.label())
+                .size(typography::MESSAGE_BODY)
+                .font(italic_font())
+                .color(p.text_muted)
+                .width(Length::Fill),
+        ]
+        .spacing(spacing::XS)
+        .align_y(Alignment::Center)
+        .into(),
         MessageContent::Unsupported(label) => {
             let fallback = if label.is_empty() {
                 "Unsupported message"
@@ -915,7 +934,7 @@ fn media_content_view<'a>(
         card,
         text(cap)
             .size(typography::MESSAGE_BODY)
-            .line_height(typography::LINE_HEIGHT_BODY)
+            .line_height(Pixels(typography::MESSAGE_LINE_HEIGHT))
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
             .wrapping(text::Wrapping::WordOrGlyph),
@@ -1267,10 +1286,7 @@ fn media_download_pill<'a>(
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match state {
-        MediaDownloadState::Ready => text("Ready")
-            .size(typography::BUBBLE_TIME)
-            .color(p.accent)
-            .into(),
+        MediaDownloadState::Ready => space().into(),
         MediaDownloadState::Downloading => row![
             icon(Icon::Clock, 12.0, p.text_secondary),
             text("Downloading...")
@@ -1300,96 +1316,6 @@ fn media_download_pill<'a>(
             .into()
         }
     }
-}
-
-fn poll_content_view<'a>(
-    mode: ThemeMode,
-    question: &'a str,
-    options: &'a [PollOptionView],
-    total_votes: u32,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-    let mut col = column![
-        row![
-            icon(Icon::Poll, 16.0, p.accent),
-            text(question)
-                .size(typography::MESSAGE_BODY)
-                .font(medium_font())
-                .color(p.text_primary)
-                .shaping(text::Shaping::Advanced)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(spacing::SM)
-    .width(Length::Fixed(272.0));
-
-    let denom = total_votes.max(1) as f32;
-    for opt in options {
-        let ratio = (opt.votes as f32 / denom).clamp(0.0, 1.0);
-        let fill_w = (ratio * 244.0).max(if opt.votes > 0 { 6.0 } else { 0.0 });
-        let bar_color = if opt.selected_by_me {
-            p.accent
-        } else {
-            p.accent_alt
-        };
-
-        let header = row![
-            text(opt.name.as_str())
-                .size(typography::CHAT_PREVIEW)
-                .color(p.text_primary)
-                .shaping(text::Shaping::Advanced)
-                .width(Length::Fill),
-            text(opt.votes.to_string())
-                .size(typography::DATE_PILL)
-                .font(medium_font())
-                .color(if opt.selected_by_me {
-                    p.accent
-                } else {
-                    p.text_secondary
-                }),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center);
-
-        let track = container(
-            container(
-                space()
-                    .width(Length::Fixed(fill_w))
-                    .height(Length::Fixed(6.0)),
-            )
-            .width(Length::Fixed(fill_w))
-            .height(Length::Fixed(6.0))
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(bar_color)),
-                border: border::rounded(radius::PILL),
-                ..Default::default()
-            }),
-        )
-        .width(Length::Fixed(244.0))
-        .height(Length::Fixed(6.0))
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(p.border_divider)),
-            border: border::rounded(radius::PILL),
-            ..Default::default()
-        });
-
-        col = col.push(column![header, track].spacing(spacing::XS));
-    }
-
-    let vote_label = if total_votes == 1 {
-        "1 vote".to_string()
-    } else {
-        format!("{total_votes} votes")
-    };
-    col = col.push(
-        text(vote_label)
-            .size(typography::BUBBLE_TIME)
-            .color(p.text_muted),
-    );
-
-    col.into()
 }
 
 fn metadata_row(mode: ThemeMode, msg: &UiMessage) -> Element<'static, Message> {
@@ -1431,13 +1357,17 @@ fn metadata_row(mode: ThemeMode, msg: &UiMessage) -> Element<'static, Message> {
 fn reaction_pills_row<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Message> {
     let mut pills = row![].spacing(spacing::XS).align_y(Alignment::Center);
     for reaction in &msg.reactions {
-        let label = if reaction.count > 1 {
-            format!("{} {}", reaction.emoji, reaction.count)
-        } else {
-            reaction.emoji.clone()
-        };
-        let pill = button(text(label).size(12.0).shaping(text::Shaping::Advanced))
-            .padding(Padding::from([2.0, 7.0]))
+        let emoji = text(reaction.emoji.as_str())
+            .size(14.0)
+            .font(theme::EMOJI_FONT)
+            .shaping(text::Shaping::Advanced);
+        let count = (reaction.count > 1).then(|| text(reaction.count.to_string()).size(14.0));
+        let face = row![emoji, count]
+            .spacing(spacing::XS)
+            .align_y(Alignment::Center);
+        let pill = button(container(face).center_y(Length::Fill))
+            .height(Length::Fixed(REACTION_PILL_HEIGHT))
+            .padding(Padding::from([0.0, spacing::XS + spacing::XXS]))
             .style(styles::reaction_pill(mode, reaction.from_me))
             .on_press(Message::SendReaction {
                 message_id: msg.id.clone(),
@@ -1446,365 +1376,6 @@ fn reaction_pills_row<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Me
         pills = pills.push(pill);
     }
     pills.into()
-}
-
-fn message_action_strip<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Message> {
-    let p = palette(mode);
-    let mut strip = row![].spacing(2.0).align_y(Alignment::Center);
-
-    for &emoji in QUICK_REACTIONS {
-        let btn = button(text(emoji).size(13.0).shaping(text::Shaping::Advanced))
-            .padding(Padding::from([3.0, 5.0]))
-            .style(styles::icon_button(mode))
-            .on_press(Message::SendReaction {
-                message_id: msg.id.clone(),
-                emoji: emoji.to_string(),
-            });
-        strip = strip.push(btn);
-    }
-
-    strip = strip.push(
-        container(
-            space()
-                .width(Length::Fixed(1.0))
-                .height(Length::Fixed(16.0)),
-        )
-        .width(Length::Fixed(1.0))
-        .height(Length::Fixed(16.0))
-        .style(styles::divider(mode)),
-    );
-
-    let quoted = build_quoted_message(msg);
-    strip = strip.push(mini_action_icon(
-        mode,
-        Icon::Reply,
-        p.text_secondary,
-        Message::StartReply(quoted),
-    ));
-
-    strip = strip.push(mini_action_icon(
-        mode,
-        Icon::Star,
-        if msg.is_starred {
-            p.warning
-        } else {
-            p.text_secondary
-        },
-        Message::ToggleStarMessage(msg.id.clone()),
-    ));
-
-    if msg.from_me
-        && let MessageContent::Text(original_text) = &msg.content
-    {
-        strip = strip.push(mini_action_icon(
-            mode,
-            Icon::Edit,
-            p.text_secondary,
-            Message::StartEdit {
-                message_id: msg.id.clone(),
-                original_text: original_text.clone(),
-            },
-        ));
-    }
-
-    if msg.from_me {
-        strip = strip.push(mini_action_icon(
-            mode,
-            Icon::Trash,
-            p.danger,
-            Message::RevokeMessage(msg.id.clone()),
-        ));
-    }
-
-    strip = strip.push(mini_action_icon(
-        mode,
-        Icon::Close,
-        p.text_secondary,
-        Message::DeleteMessageForMe(msg.id.clone()),
-    ));
-
-    container(strip)
-        .padding(Padding::from([3.0, 6.0]))
-        .style(styles::context_menu(mode))
-        .into()
-}
-
-fn mini_action_icon(
-    mode: ThemeMode,
-    kind: Icon,
-    tint: Color,
-    on_press: Message,
-) -> Element<'static, Message> {
-    button(
-        container(icon(kind, 14.0, tint))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(26.0))
-    .height(Length::Fixed(26.0))
-    .padding(0)
-    .style(styles::icon_button(mode))
-    .on_press(on_press)
-    .into()
-}
-
-fn composer_area(state: &AppState) -> Element<'_, Message> {
-    let mode = state.theme_mode;
-    let p = palette(mode);
-    let mut tray_col = column![].width(Length::Fill);
-
-    if let Some(strip) = composer_mode_strip(mode, &state.composer_mode) {
-        tray_col = tray_col.push(
-            container(strip)
-                .width(Length::Fill)
-                .padding(Padding::from([spacing::SM, spacing::LG]).bottom(0.0)),
-        );
-    }
-
-    if state.emoji_picker_open {
-        let mut emoji_row = row![].spacing(spacing::XS).align_y(Alignment::Center);
-        for &emoji in PICKER_EMOJIS {
-            let btn = button(text(emoji).size(18.0).shaping(text::Shaping::Advanced))
-                .padding(Padding::from([4.0, 6.0]))
-                .style(styles::icon_button(mode))
-                .on_press(Message::InsertEmoji(emoji.to_string()));
-            emoji_row = emoji_row.push(btn);
-        }
-
-        let picker_bar = container(
-            scrollable(emoji_row)
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::hidden(),
-                ))
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([spacing::XS, spacing::SM]))
-        .style(styles::context_menu(mode));
-
-        tray_col = tray_col.push(
-            container(picker_bar)
-                .width(Length::Fill)
-                .padding(Padding::from([spacing::SM, spacing::LG]).bottom(0.0)),
-        );
-    }
-
-    let attach_icon = container(icon(Icon::Plus, 20.0, p.text_secondary))
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center);
-
-    let attach_btn = tooltip(
-        attach_icon,
-        container(text("Attach media").size(12.0).color(p.text_primary))
-            .padding(Padding::from([4.0, 8.0]))
-            .style(styles::context_menu(mode)),
-        tooltip::Position::Top,
-    )
-    .gap(6.0);
-
-    let emoji_btn = button(
-        container(icon(
-            Icon::Emoji,
-            20.0,
-            if state.emoji_picker_open {
-                p.accent
-            } else {
-                p.text_secondary
-            },
-        ))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(34.0))
-    .height(Length::Fixed(34.0))
-    .padding(0)
-    .style(styles::icon_button(mode))
-    .on_press(Message::ToggleEmojiPicker);
-
-    let placeholder = match state.composer_mode {
-        ComposerMode::Editing { .. } => "Edit message",
-        ComposerMode::Normal | ComposerMode::ReplyingTo(_) => "Type a message",
-    };
-
-    let input = text_input(placeholder, &state.composer_text)
-        .size(typography::COMPOSER)
-        .padding(Padding::from([8.0, 6.0]))
-        .width(Length::Fill)
-        .style(styles::composer_input_borderless(mode))
-        .on_input(Message::ComposerInputChanged)
-        .on_submit(Message::SendComposerMessage);
-
-    let has_draft = !state.composer_text.trim().is_empty();
-    let send_icon = if has_draft { Icon::Send } else { Icon::Mic };
-    let send_btn = button(
-        container(icon(send_icon, 18.0, p.on_accent))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(36.0))
-    .height(Length::Fixed(36.0))
-    .padding(0)
-    .style(styles::send_button(mode))
-    .on_press(Message::SendComposerMessage);
-
-    let pill = container(
-        row![attach_btn, emoji_btn, input, send_btn]
-            .spacing(spacing::XS)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(layout::COMPOSER_INPUT_HEIGHT))
-    .padding(Padding::from([4.0, 6.0]))
-    .center_y(Length::Fixed(layout::COMPOSER_INPUT_HEIGHT))
-    .style(styles::composer_pill(mode));
-
-    let main_tray = container(pill)
-        .width(Length::Fill)
-        .height(Length::Fixed(layout::COMPOSER_TRAY_HEIGHT))
-        .padding(Padding::from([spacing::SM, spacing::LG]))
-        .center_y(Length::Fixed(layout::COMPOSER_TRAY_HEIGHT));
-
-    tray_col = tray_col.push(main_tray);
-
-    container(tray_col)
-        .width(Length::Fill)
-        .style(styles::composer_tray(mode))
-        .into()
-}
-
-fn composer_mode_strip<'a>(
-    mode: ThemeMode,
-    composer_mode: &'a ComposerMode,
-) -> Option<Element<'a, Message>> {
-    let p = palette(mode);
-    let (title, title_color, snippet, bar_style): (String, Color, String, usize) =
-        match composer_mode {
-            ComposerMode::Normal => return None,
-            ComposerMode::ReplyingTo(quoted) => (
-                quoted.sender_name.to_string(),
-                theme::quote_bar_color(mode, quoted.sender_color_idx),
-                truncate_preview(&quoted.preview, 110),
-                quoted.sender_color_idx,
-            ),
-            ComposerMode::Editing { original_text, .. } => (
-                "Editing message".to_string(),
-                p.accent,
-                truncate_preview(original_text, 110),
-                0,
-            ),
-        };
-
-    let bar = container(
-        space()
-            .width(Length::Fixed(3.5))
-            .height(Length::Fixed(34.0)),
-    )
-    .width(Length::Fixed(3.5))
-    .height(Length::Fixed(34.0))
-    .style(styles::quoted_reply_bar(mode, bar_style));
-
-    let details = column![
-        text(title)
-            .size(typography::QUOTE_SENDER)
-            .font(medium_font())
-            .color(title_color)
-            .shaping(text::Shaping::Advanced),
-        text(snippet)
-            .size(typography::QUOTE_BODY)
-            .color(p.text_secondary)
-            .shaping(text::Shaping::Advanced)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(2.0)
-    .width(Length::Fill);
-
-    let cancel_btn = button(
-        container(icon(Icon::Close, 16.0, p.text_secondary))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(30.0))
-    .height(Length::Fixed(30.0))
-    .padding(0)
-    .style(styles::icon_button(mode))
-    .on_press(Message::CancelComposerMode);
-
-    Some(
-        container(
-            row![bar, details, cancel_btn]
-                .spacing(spacing::SM)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([spacing::SM, spacing::MD]))
-        .style(styles::composer_reply_strip(mode))
-        .into(),
-    )
-}
-
-fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
-    let (preview, media_badge) = match &msg.content {
-        MessageContent::Text(body) => (truncate_preview(body, 96), None),
-        MessageContent::Media {
-            attachment,
-            caption,
-        } => {
-            let badge = match attachment.kind {
-                MediaKind::Image => MediaBadge::Image,
-                MediaKind::Video => MediaBadge::Video,
-                MediaKind::Audio => MediaBadge::Audio,
-                MediaKind::VoiceNote => MediaBadge::VoiceNote,
-                MediaKind::Document => MediaBadge::Document,
-                MediaKind::Sticker => MediaBadge::Sticker,
-            };
-            let fallback = match attachment.kind {
-                MediaKind::Image => "Photo",
-                MediaKind::Video => "Video",
-                MediaKind::Audio => "Audio",
-                MediaKind::VoiceNote => "Voice message",
-                MediaKind::Document => attachment.file_name.as_deref().unwrap_or("Document"),
-                MediaKind::Sticker => "Sticker",
-            };
-            let text = caption
-                .as_deref()
-                .filter(|c| !c.trim().is_empty())
-                .unwrap_or(fallback);
-            (truncate_preview(text, 96), Some(badge))
-        }
-        MessageContent::Poll { question, .. } => {
-            (truncate_preview(question, 96), Some(MediaBadge::Poll))
-        }
-        MessageContent::System(s) => (truncate_preview(s, 96), None),
-        MessageContent::Revoked => (
-            "This message was deleted".to_string(),
-            Some(MediaBadge::Deleted),
-        ),
-        MessageContent::Unsupported(u) => (truncate_preview(u, 96), None),
-    };
-
-    QuotedMessage {
-        message_id: msg.id.clone(),
-        sender_name: if msg.from_me {
-            "You".into()
-        } else {
-            msg.sender_name.clone()
-        },
-        sender_color_idx: msg.sender_color_idx,
-        preview,
-        media_badge,
-    }
 }
 
 const fn media_badge_icon(badge: MediaBadge) -> Icon {
@@ -1817,6 +1388,7 @@ const fn media_badge_icon(badge: MediaBadge) -> Icon {
         MediaBadge::Poll => Icon::Poll,
         MediaBadge::Location | MediaBadge::Contact => Icon::Info,
         MediaBadge::Deleted => Icon::Block,
+        MediaBadge::Passcode => Icon::Key,
     }
 }
 
@@ -1920,8 +1492,22 @@ fn format_file_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::model::{AppConfig, ChatId, DemoMode};
+    use iced::advanced::widget::Tree;
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    #[test]
+    fn showing_the_jump_button_keeps_the_timeline_scroll_state() {
+        let tree = |visible| {
+            let timeline = scrollable(text("messages")).into();
+            Tree::new(with_jump_button(ThemeMode::Dark, timeline, visible))
+        };
+        let (hidden, shown) = (tree(false), tree(true));
+
+        // iced keeps a widget's state only while the tags down to it stay the same.
+        assert_eq!(hidden.tag, shown.tag);
+        assert_eq!(hidden.children[0].tag, shown.children[0].tag);
+    }
 
     fn sample_state() -> AppState {
         let (mut state, _) = AppState::boot(AppConfig {
@@ -1951,6 +1537,7 @@ mod tests {
             presence: PresenceState::Online,
             avatar_path: None,
             avatar_id: None,
+            identity: Default::default(),
         });
         state.active_chat_id = Some(chat_id);
         state
@@ -1977,11 +1564,8 @@ mod tests {
         state.theme_mode = ThemeMode::Dark;
         state.active_chat_id = Some(ChatId::new("15550148821@s.whatsapp.net"));
         state.has_more_local_messages = true;
-        state.emoji_picker_open = true;
-        state.composer_mode = ComposerMode::Editing {
-            message_id: Arc::from("m1"),
-            original_text: "original".to_string(),
-        };
+        state.popup = Popup::EmojiPanel;
+        state.scrolled_from_bottom = 600.0;
         state.messages.push(UiMessage {
             id: Arc::from("m1"),
             chat_id: ChatId::new("15550148821@s.whatsapp.net"),

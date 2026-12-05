@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod model;
+pub mod phone;
 pub mod state;
 pub mod theme;
 pub mod timefmt;
@@ -81,6 +82,7 @@ fn main() -> iced::Result {
     .subscription(AppState::subscription)
     .theme(AppState::theme)
     .default_font(theme::UI_FONT)
+    .antialiasing(true)
     .window(iced::window::Settings {
         size: iced::Size::new(1360.0, 840.0),
         min_size: Some(iced::Size::new(420.0, 560.0)),

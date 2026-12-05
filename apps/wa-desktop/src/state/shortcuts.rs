@@ -1,0 +1,298 @@
+//! WhatsApp Web's keyboard table (`WAWebKeyboardShortcuts`), where the default
+//! modifiers on Linux and Windows are Ctrl+Alt.
+
+use super::edit_draft::EditAction;
+use super::recording::CaptureAction;
+use super::selection::{ForwardAction, SelectionAction};
+use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message, SEARCH_IN_CHAT_ID};
+use crate::model::{Confirmation, NavTab, Popup, RightDrawerMode, SettingsPage};
+use iced::Task;
+use iced::keyboard::key::{Named, Physical};
+use iced::keyboard::{Key, Modifiers};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    NewChat,
+    SearchChats,
+    SearchInChat,
+    ArchiveChat,
+    MuteChat,
+    PinChat,
+    MarkUnread,
+    NextChat,
+    PreviousChat,
+    Settings,
+    Profile,
+    EmojiPanel,
+    ChatInfo,
+    BlockContact,
+    Attach,
+    ToggleTheme,
+    EditLastMessage,
+    EditLastIfComposerEmpty,
+    StartVoice,
+    SendVoice,
+    ForwardSelection,
+    StarSelection,
+    Escape,
+}
+
+impl Shortcut {
+    /// Plain keys only count when no widget used them first.
+    pub const fn is_plain(self) -> bool {
+        matches!(self, Self::Escape | Self::EditLastIfComposerEmpty)
+    }
+}
+
+pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Option<Shortcut> {
+    if modifiers.logo() {
+        return None;
+    }
+    let (control, alt, shift) = (modifiers.control(), modifiers.alt(), modifiers.shift());
+    if let Key::Named(named) = key {
+        return match (named, control, alt, shift) {
+            (Named::Escape, false, false, false) => Some(Shortcut::Escape),
+            (Named::Tab, true, true, false) => Some(Shortcut::NextChat),
+            (Named::Tab, true, true, true) => Some(Shortcut::PreviousChat),
+            (Named::ArrowUp, false, false, false) => Some(Shortcut::EditLastIfComposerEmpty),
+            (Named::ArrowUp, true, false, false) => Some(Shortcut::EditLastMessage),
+            (Named::Enter, true, false, false) => Some(Shortcut::SendVoice),
+            _ => None,
+        };
+    }
+    let letter = key.to_latin(physical)?.to_ascii_lowercase();
+    match (control, alt, shift) {
+        (true, true, false) => match letter {
+            'n' => Some(Shortcut::NewChat),
+            '/' => Some(Shortcut::SearchChats),
+            ',' => Some(Shortcut::Settings),
+            'p' => Some(Shortcut::Profile),
+            'e' => Some(Shortcut::EmojiPanel),
+            't' => Some(Shortcut::ToggleTheme),
+            'd' => Some(Shortcut::ForwardSelection),
+            _ => None,
+        },
+        (true, true, true) => match letter {
+            'e' => Some(Shortcut::ArchiveChat),
+            'm' => Some(Shortcut::MuteChat),
+            'p' => Some(Shortcut::PinChat),
+            'u' => Some(Shortcut::MarkUnread),
+            'r' => Some(Shortcut::StartVoice),
+            ']' | '}' => Some(Shortcut::NextChat),
+            '[' | '{' => Some(Shortcut::PreviousChat),
+            _ => None,
+        },
+        (true, false, true) => match letter {
+            'f' => Some(Shortcut::SearchInChat),
+            'b' => Some(Shortcut::BlockContact),
+            _ => None,
+        },
+        (false, true, false) => match letter {
+            'i' => Some(Shortcut::ChatInfo),
+            'a' => Some(Shortcut::Attach),
+            '8' => Some(Shortcut::StarSelection),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(super) fn from_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    let shortcut = shortcut_for(&key, physical_key, modifiers)?;
+    (!shortcut.is_plain() || status == iced::event::Status::Ignored)
+        .then_some(Message::Shortcut(shortcut))
+}
+
+impl AppState {
+    pub(super) fn handle_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        if shortcut == Shortcut::Escape {
+            self.dismiss_topmost();
+            return Task::none();
+        }
+        if !matches!(self.auth, crate::model::AuthState::Connected { .. }) {
+            return Task::none();
+        }
+        match shortcut {
+            Shortcut::Escape => Task::none(),
+            Shortcut::NewChat => self.update(Message::SelectNavTab(NavTab::NewChat)),
+            Shortcut::SearchChats => {
+                if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) {
+                    self.handle_select_nav_tab(NavTab::Chats);
+                }
+                iced::widget::operation::focus(CHAT_SEARCH_ID)
+            }
+            Shortcut::Settings => self.update(Message::SelectNavTab(NavTab::Settings)),
+            Shortcut::Profile => {
+                self.handle_select_nav_tab(NavTab::Settings);
+                self.update(Message::OpenSettingsPage(SettingsPage::Profile))
+            }
+            Shortcut::ToggleTheme => self.update(Message::ToggleTheme),
+            Shortcut::NextChat => self.select_adjacent_chat(1),
+            Shortcut::PreviousChat => self.select_adjacent_chat(-1),
+            Shortcut::EditLastMessage => self.update(Message::Edit(EditAction::OpenLast)),
+            Shortcut::EditLastIfComposerEmpty => {
+                if !self.composer.is_empty() || self.has_modal() {
+                    return Task::none();
+                }
+                self.handle_edit(EditAction::OpenLast)
+            }
+            Shortcut::SendVoice => self.update(Message::Capture(CaptureAction::SendVoice)),
+            Shortcut::ForwardSelection => {
+                let Some(ids) = self.selection.as_ref().map(|s| s.ids.clone()) else {
+                    return Task::none();
+                };
+                self.handle_forward(ForwardAction::Open(ids))
+            }
+            Shortcut::StarSelection => self.update(Message::Selection(SelectionAction::Star)),
+            chat_shortcut => self.handle_chat_shortcut(chat_shortcut),
+        }
+    }
+
+    /// Shortcuts that act on the open conversation.
+    fn handle_chat_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return Task::none();
+        };
+        match shortcut {
+            Shortcut::SearchInChat => {
+                if self.right_drawer != RightDrawerMode::SearchInChat {
+                    self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
+                }
+                iced::widget::operation::focus(SEARCH_IN_CHAT_ID)
+            }
+            Shortcut::ArchiveChat => self.update(Message::ToggleArchiveChat(chat_id)),
+            Shortcut::MuteChat => self.update(Message::ToggleMuteChat(chat_id)),
+            Shortcut::PinChat => self.update(Message::TogglePinChat(chat_id)),
+            Shortcut::MarkUnread => self.update(Message::ToggleMarkUnread(chat_id)),
+            Shortcut::EmojiPanel => self.update(Message::TogglePopup(Popup::EmojiPanel)),
+            Shortcut::Attach => self.update(Message::TogglePopup(Popup::AttachMenu)),
+            Shortcut::ChatInfo => {
+                self.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo))
+            }
+            Shortcut::BlockContact => {
+                if !chat_id.is_group() {
+                    self.confirm = Some(Confirmation::BlockChat(chat_id));
+                }
+                Task::none()
+            }
+            Shortcut::StartVoice => self.update(Message::Capture(CaptureAction::StartVoice)),
+            Shortcut::Escape
+            | Shortcut::NewChat
+            | Shortcut::SearchChats
+            | Shortcut::NextChat
+            | Shortcut::PreviousChat
+            | Shortcut::Settings
+            | Shortcut::Profile
+            | Shortcut::ToggleTheme
+            | Shortcut::EditLastMessage
+            | Shortcut::EditLastIfComposerEmpty
+            | Shortcut::SendVoice
+            | Shortcut::ForwardSelection
+            | Shortcut::StarSelection => Task::none(),
+        }
+    }
+
+    fn select_adjacent_chat(&mut self, step: isize) -> Task<Message> {
+        let ids: Vec<_> = self
+            .visible_chats()
+            .iter()
+            .map(|chat| chat.id.clone())
+            .collect();
+        let current = self
+            .active_chat_id
+            .as_ref()
+            .and_then(|active| ids.iter().position(|id| id == active));
+        let next = match current {
+            Some(index) => index.checked_add_signed(step),
+            None => Some(0),
+        };
+        let Some(chat_id) = next.and_then(|index| ids.into_iter().nth(index)) else {
+            return Task::none();
+        };
+        self.focus_composer_on(chat_id)
+    }
+
+    fn focus_composer_on(&mut self, chat_id: crate::model::ChatId) -> Task<Message> {
+        self.handle_select_chat(chat_id);
+        iced::widget::operation::focus(COMPOSER_ID)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::keyboard::key::Code;
+
+    fn character(value: &str, modifiers: Modifiers) -> Option<Shortcut> {
+        shortcut_for(
+            &Key::Character(value.into()),
+            Physical::Code(Code::KeyQ),
+            modifiers,
+        )
+    }
+
+    #[test]
+    fn letters_resolve_by_modifier_combination() {
+        let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+        let ctrl_alt_shift = ctrl_alt | Modifiers::SHIFT;
+        assert_eq!(character("p", ctrl_alt), Some(Shortcut::Profile));
+        assert_eq!(character("p", ctrl_alt_shift), Some(Shortcut::PinChat));
+        assert_eq!(character("e", ctrl_alt_shift), Some(Shortcut::ArchiveChat));
+        assert_eq!(character("n", ctrl_alt), Some(Shortcut::NewChat));
+        assert_eq!(character("]", ctrl_alt_shift), Some(Shortcut::NextChat));
+        assert_eq!(
+            character("f", Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Shortcut::SearchInChat)
+        );
+        assert_eq!(character("i", Modifiers::ALT), Some(Shortcut::ChatInfo));
+        assert_eq!(character("p", Modifiers::empty()), None);
+        assert_eq!(character("p", ctrl_alt | Modifiers::LOGO), None);
+    }
+
+    #[test]
+    fn non_latin_layouts_fall_back_to_the_physical_key() {
+        let shortcut = shortcut_for(
+            &Key::Character("т".into()),
+            Physical::Code(Code::KeyN),
+            Modifiers::CTRL | Modifiers::ALT,
+        );
+        assert_eq!(shortcut, Some(Shortcut::NewChat));
+    }
+
+    #[test]
+    fn named_keys_keep_their_modifier_meaning() {
+        let named = |key, modifiers| {
+            shortcut_for(&Key::Named(key), Physical::Code(Code::Escape), modifiers)
+        };
+        assert_eq!(
+            named(Named::Escape, Modifiers::empty()),
+            Some(Shortcut::Escape)
+        );
+        assert_eq!(
+            named(Named::ArrowUp, Modifiers::empty()),
+            Some(Shortcut::EditLastIfComposerEmpty)
+        );
+        assert_eq!(
+            named(
+                Named::Tab,
+                Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT
+            ),
+            Some(Shortcut::PreviousChat)
+        );
+        assert_eq!(named(Named::Tab, Modifiers::empty()), None);
+        assert_eq!(named(Named::Enter, Modifiers::empty()), None);
+    }
+}
