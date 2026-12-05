@@ -130,6 +130,8 @@ fn render_parity_snapshots() {
     }
     voice_state.playback = Some(PlaybackState {
         message_id: Arc::from("rc-t-04"),
+        chat_id: ChatId::from(CHAT_RUST_CORE),
+        from_me: true,
         path: PathBuf::from("/tmp/wa-parity-voice.ogg"),
         position_ms: 16_000,
         duration_ms: 42_000,

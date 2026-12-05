@@ -20,6 +20,8 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
     let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
     state.playback = Some(PlaybackState {
         message_id: Arc::from(VOICE),
+        chat_id: ChatId::from(CHAT_RUST_CORE),
+        from_me: false,
         path: PathBuf::from("/tmp/wa-voice-view.ogg"),
         position_ms: 12_400,
         duration_ms: 42_000,

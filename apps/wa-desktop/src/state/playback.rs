@@ -1,12 +1,14 @@
 use super::AppState;
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackSpeed};
-use crate::model::MessageContent;
+use crate::model::{ChatId, MessageContent};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackState {
     pub message_id: Arc<str>,
+    pub chat_id: ChatId,
+    pub from_me: bool,
     pub path: PathBuf,
     pub position_ms: u64,
     pub duration_ms: u64,
@@ -44,7 +46,7 @@ impl AppState {
         let active = self.playback_of(message_id);
         NotePlayback {
             active,
-            played: active.is_some() || self.played_notes.contains(message_id),
+            played: self.played_notes.contains(message_id),
         }
     }
 
@@ -67,6 +69,9 @@ impl AppState {
             self.start_playback(&path, position_ms, speed);
             return;
         }
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
         let file = self
             .messages
             .iter()
@@ -75,20 +80,21 @@ impl AppState {
                 MessageContent::Media { attachment, .. } => attachment
                     .local_path
                     .clone()
-                    .map(|path| (path, attachment.duration_secs)),
+                    .map(|path| (path, attachment.duration_secs, m.from_me)),
                 _ => None,
             });
-        let Some((path, duration_secs)) = file else {
-            self.handle_download_media(message_id);
+        let Some((path, duration_secs, from_me)) = file else {
+            self.handle_download_media(chat_id, message_id);
             return;
         };
         let speed = self
             .playback
             .as_ref()
             .map_or(PlaybackSpeed::X1, |playback| playback.speed);
-        self.played_notes.insert(Arc::clone(&message_id));
         self.playback = Some(PlaybackState {
             message_id,
+            chat_id,
+            from_me,
             path: path.clone(),
             position_ms: 0,
             duration_ms: u64::from(duration_secs.unwrap_or(0)) * 1_000,
@@ -137,6 +143,10 @@ impl AppState {
             return;
         };
         playback.position_ms = position_ms;
+        if !playback.from_me {
+            let message_id = Arc::clone(&playback.message_id);
+            self.played_notes.insert(message_id);
+        }
     }
 
     pub(super) fn handle_playback_finished(&mut self, session: u64) {
@@ -152,9 +162,10 @@ impl AppState {
             return;
         };
         if error == PlaybackError::FileMissing {
-            let message_id = Arc::clone(&playback.message_id);
+            let (chat_id, message_id) =
+                (playback.chat_id.clone(), Arc::clone(&playback.message_id));
             self.playback = None;
-            self.handle_download_media(message_id);
+            self.handle_download_media(chat_id, message_id);
             return;
         }
         playback.playing = false;
@@ -166,8 +177,10 @@ impl AppState {
 mod tests {
     use super::super::playback_message;
     use super::*;
+    use crate::backend::BackendHandle;
     use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
-    use crate::model::{ChatId, MediaAttachment, MediaDownloadState};
+    use crate::backend::test_support::temp_dir;
+    use crate::model::{BackendCommand, ChatId, MediaAttachment, MediaDownloadState};
     use crate::state::Message;
     use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
     use crate::views::test_support::demo_state;
@@ -342,11 +355,13 @@ mod tests {
     fn a_note_stays_played_after_another_note_starts() {
         let (mut state, decoder) = with_fake_engine("playback_played");
         playing_note(&mut state, &decoder);
+        progress(&mut state, 500);
         assert!(!state.note_playback(OWEN_VOICE).played);
 
         open(&mut state, CHAT_OWEN);
         give_file(&mut state, OWEN_VOICE);
         toggle(&mut state, OWEN_VOICE);
+        progress(&mut state, 500);
 
         let first = state.note_playback(RUST_CORE_VOICE);
         assert!(first.active.is_none());
@@ -415,6 +430,105 @@ mod tests {
             attachment_of(&mut state, RUST_CORE_VOICE).download_state,
             MediaDownloadState::Ready
         );
+    }
+
+    #[test]
+    fn playing_your_own_note_does_not_mark_it_played() {
+        let (mut state, decoder) = with_fake_engine("playback_own_note");
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        state
+            .messages
+            .iter_mut()
+            .find(|m| m.id.as_ref() == RUST_CORE_VOICE)
+            .expect("voice note")
+            .from_me = true;
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(wait_until(|| decoder.live_paths().len() == 1));
+        progress(&mut state, 2_000);
+        let _ = state.update(Message::PlaybackFinished {
+            session: state.playback_engine.session(),
+        });
+
+        assert!(!state.note_playback(RUST_CORE_VOICE).played);
+    }
+
+    #[test]
+    fn a_note_only_counts_as_played_once_playback_makes_progress() {
+        let (mut state, decoder) = with_fake_engine("playback_first_progress");
+        playing_note(&mut state, &decoder);
+        assert!(!state.note_playback(RUST_CORE_VOICE).played);
+
+        progress(&mut state, 500);
+
+        assert!(state.note_playback(RUST_CORE_VOICE).played);
+    }
+
+    #[test]
+    fn a_note_that_fails_to_play_is_not_marked_played() {
+        let (mut state, decoder) = with_fake_engine("playback_failed_unplayed");
+        playing_note(&mut state, &decoder);
+        let session = state.playback_engine.session();
+
+        let _ = state.update(Message::PlaybackFailed {
+            session,
+            error: PlaybackError::MissingFfmpeg,
+        });
+
+        assert!(!state.note_playback(RUST_CORE_VOICE).played);
+    }
+
+    #[test]
+    fn a_missing_file_does_not_mark_the_note_played() {
+        let (state, _commands, _chat) = state_with_missing_file("playback_missing_unplayed");
+
+        assert!(!state.note_playback(RUST_CORE_VOICE).played);
+    }
+
+    fn state_with_missing_file(
+        label: &str,
+    ) -> (AppState, async_channel::Receiver<BackendCommand>, ChatId) {
+        let mut state = demo_state(label);
+        let decoder = FakeDecoder {
+            missing: true,
+            ..FakeDecoder::default()
+        };
+        state.set_playback_engine(engine(&decoder));
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        toggle(&mut state, RUST_CORE_VOICE);
+        let chat = state.active_chat_id.clone().expect("open chat");
+
+        state.demo_store = None;
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(label)).expect("backend");
+        state.backend = Some(backend);
+        open(&mut state, CHAT_OWEN);
+
+        let events = state.playback_engine.events();
+        let mut event = None;
+        assert!(wait_until(|| {
+            event = events.try_recv().ok();
+            event.is_some()
+        }));
+        let _ = state.update(playback_message(event.expect("engine event")));
+        (state, commands, chat)
+    }
+
+    #[test]
+    fn a_missing_file_downloads_in_the_chat_the_note_belongs_to() {
+        let (_state, commands, chat) = state_with_missing_file("playback_missing_chat");
+
+        let downloads: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                BackendCommand::DownloadMedia {
+                    chat_id,
+                    message_id,
+                } => Some((chat_id, message_id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downloads, [(chat, Arc::from(RUST_CORE_VOICE))]);
     }
 
     #[test]

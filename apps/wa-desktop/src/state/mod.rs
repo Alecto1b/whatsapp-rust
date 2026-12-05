@@ -818,7 +818,11 @@ impl AppState {
                 self.handle_delete_message_for_me(message_id)
             }
             Message::ToggleStarMessage(message_id) => self.handle_toggle_star_message(message_id),
-            Message::DownloadMedia(message_id) => self.handle_download_media(message_id),
+            Message::DownloadMedia(message_id) => {
+                if let Some(chat_id) = self.active_chat_id.clone() {
+                    self.handle_download_media(chat_id, message_id);
+                }
+            }
             Message::TogglePlayback(message_id) => self.handle_toggle_playback(message_id),
             Message::CyclePlaybackSpeed => self.handle_cycle_playback_speed(),
             Message::PlaybackProgress {
@@ -1687,10 +1691,7 @@ impl AppState {
         });
     }
 
-    fn handle_download_media(&mut self, message_id: Arc<str>) {
-        let Some(chat_id) = self.active_chat_id.clone() else {
-            return;
-        };
+    fn handle_download_media(&mut self, chat_id: ChatId, message_id: Arc<str>) {
         if let Some(store) = &mut self.demo_store {
             if let Some(msg) = self.messages.iter_mut().find(|m| m.id == message_id)
                 && let MessageContent::Media { attachment, .. } = &mut msg.content
