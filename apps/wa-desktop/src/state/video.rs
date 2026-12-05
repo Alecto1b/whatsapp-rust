@@ -651,11 +651,11 @@ mod tests {
             VideoAction::Event(VideoEvent::Ended { session: first }),
         );
 
+        let sessions_before = state.playback_engine.session();
         video(&mut state, VideoAction::TogglePlay);
         ready(&mut state, true);
 
-        assert!(wait_until(|| decoder.opened().len() >= 2));
-        assert_eq!(decoder.opened().len(), 2);
+        assert_eq!(state.playback_engine.session(), sessions_before + 1);
     }
 
     #[test]

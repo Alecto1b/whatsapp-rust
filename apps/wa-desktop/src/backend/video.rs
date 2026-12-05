@@ -295,7 +295,8 @@ struct Reaper(Arc<Shared>);
 
 impl Drop for Reaper {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.child().take() {
+        let child = self.0.child().take();
+        if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
         }
