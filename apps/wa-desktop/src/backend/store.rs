@@ -221,6 +221,9 @@ const SNAPSHOT_CHAT_UPDATE: &str = "
 const BACKFILL_CHAT_UPDATE: &str =
     "last_message_ts = MAX(chats.last_message_ts, excluded.last_message_ts)";
 
+const ADD_STATUS_MEDIA_COLUMN_SQL: &str =
+    "ALTER TABLE statuses ADD COLUMN has_media INTEGER NOT NULL DEFAULT 0";
+
 #[derive(QueryableByName)]
 struct TableName {
     #[diesel(sql_type = Text)]
@@ -469,6 +472,8 @@ struct StatusRow {
     bg_color_hex: i64,
     #[diesel(sql_type = Integer)]
     seen: i32,
+    #[diesel(sql_type = Integer)]
+    has_media: i32,
 }
 
 #[derive(QueryableByName)]
@@ -545,6 +550,10 @@ impl UiCacheStore {
         conn.batch_execute(SCHEMA_SQL)
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
+            .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
+                Err(err) if err.to_string().contains("duplicate column") => Ok(()),
+                other => other,
+            })
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 
@@ -2087,7 +2096,7 @@ impl UiCacheStore {
     pub fn load_statuses(&self, oldest: i64) -> Result<Vec<StatusItem>, crate::model::AppError> {
         let mut conn = self.conn()?;
         let rows: Vec<StatusRow> = sql_query(
-            "SELECT id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen
+            "SELECT id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen, has_media
              FROM statuses
              WHERE timestamp >= ?1
              ORDER BY timestamp DESC
@@ -2108,6 +2117,7 @@ impl UiCacheStore {
                 text_preview: r.text_preview,
                 bg_color_hex: r.bg_color_hex as u32,
                 seen: r.seen != 0,
+                has_media: r.has_media != 0,
             })
             .collect())
     }
@@ -2134,9 +2144,10 @@ fn upsert_contact_push_name_tx(
 
 fn upsert_status_tx(conn: &mut SqliteConnection, status: &StatusItem) -> QueryResult<usize> {
     sql_query(
-        "INSERT INTO statuses (id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO statuses (id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen, has_media)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO UPDATE SET
+            has_media = excluded.has_media,
             author_name = excluded.author_name,
             text_preview = excluded.text_preview,
             bg_color_hex = excluded.bg_color_hex,
@@ -2149,6 +2160,7 @@ fn upsert_status_tx(conn: &mut SqliteConnection, status: &StatusItem) -> QueryRe
     .bind::<Text, _>(&status.text_preview)
     .bind::<BigInt, _>(i64::from(status.bg_color_hex))
     .bind::<Integer, _>(i32::from(status.seen))
+    .bind::<Integer, _>(i32::from(status.has_media))
     .execute(conn)
 }
 
@@ -2844,6 +2856,26 @@ fn extract_web_message_info(
     )
 }
 
+/// The caption or placeholder of a photo, video or voice status; `None` for text.
+pub fn media_status_preview(base: &wa::Message) -> Option<String> {
+    let captioned = |caption: &Option<String>, fallback: &str| {
+        caption.clone().unwrap_or_else(|| fallback.to_string())
+    };
+    base.image_message
+        .as_option()
+        .map(|image| captioned(&image.caption, "Photo status"))
+        .or_else(|| {
+            base.video_message
+                .as_option()
+                .map(|video| captioned(&video.caption, "Video status"))
+        })
+        .or_else(|| {
+            base.audio_message
+                .as_option()
+                .map(|_| "Voice status".to_string())
+        })
+}
+
 pub fn revoked_message_id(base: &wa::Message) -> Option<&str> {
     let protocol = base.protocol_message.as_option()?;
     if protocol.r#type != Some(wa::message::protocol_message::Type::REVOKE) {
@@ -2879,23 +2911,12 @@ fn extract_status_item(web_msg: &wa::WebMessageInfo, own_jid: Option<&str>) -> O
         .as_option()
         .and_then(|ext| ext.background_argb)
         .unwrap_or(0xFF1F_2C34);
+    let media_preview = media_status_preview(base);
+    let has_media = media_preview.is_some();
     let text_preview = base
         .text_content()
         .map(ToOwned::to_owned)
-        .or_else(|| {
-            base.image_message.as_option().map(|img| {
-                img.caption
-                    .clone()
-                    .unwrap_or_else(|| "Photo status".to_string())
-            })
-        })
-        .or_else(|| {
-            base.video_message.as_option().map(|vid| {
-                vid.caption
-                    .clone()
-                    .unwrap_or_else(|| "Video status".to_string())
-            })
-        })
+        .or(media_preview)
         .unwrap_or_else(|| "Status update".to_string());
 
     Some(StatusItem {
@@ -2907,6 +2928,7 @@ fn extract_status_item(web_msg: &wa::WebMessageInfo, own_jid: Option<&str>) -> O
         bg_color_hex,
         seen: from_me || web_msg.status_already_viewed.unwrap_or(false),
         avatar_color_idx: avatar_color_index_for(author_jid),
+        has_media,
     })
 }
 
@@ -3597,6 +3619,23 @@ mod tests {
     }
 
     #[test]
+    fn a_media_status_is_still_flagged_after_reopening_the_cache() {
+        let path = crate::backend::test_support::temp_dir("status_media").join("ui_cache.db");
+        let status = StatusItem {
+            has_media: true,
+            ..sample_status("photo", 100)
+        };
+        UiCacheStore::open(&path)
+            .unwrap()
+            .upsert_status(&status)
+            .unwrap();
+
+        let reopened = UiCacheStore::open(&path).unwrap();
+
+        assert!(reopened.load_statuses(0).unwrap()[0].has_media);
+    }
+
+    #[test]
     fn a_status_marked_seen_stays_seen_after_reload() {
         let store = UiCacheStore::open_in_memory().unwrap();
         let author = "15550100001@s.whatsapp.net";
@@ -3609,6 +3648,7 @@ mod tests {
             bg_color_hex: 0x103529,
             seen: false,
             avatar_color_idx: avatar_color_index_for(author),
+            has_media: false,
         };
         store.upsert_status(&status).unwrap();
         assert!(!store.load_statuses(0).unwrap()[0].seen);
@@ -3631,6 +3671,7 @@ mod tests {
             bg_color_hex: 0x103529,
             seen: false,
             avatar_color_idx: avatar_color_index_for(author),
+            has_media: false,
         }
     }
 

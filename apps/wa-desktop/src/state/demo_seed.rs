@@ -849,6 +849,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             bg_color_hex: 0x103529,
             seen: false,
             avatar_color_idx: avatar_color_index_for("15550100101@s.whatsapp.net"),
+            has_media: false,
         },
         StatusItem {
             id: Arc::from("status-2"),
@@ -859,6 +860,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             bg_color_hex: 0x092C3D,
             seen: false,
             avatar_color_idx: avatar_color_index_for("15550100102@s.whatsapp.net"),
+            has_media: false,
         },
         StatusItem {
             id: Arc::from("status-3"),
@@ -869,6 +871,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             bg_color_hex: 0x35221E,
             seen: false,
             avatar_color_idx: avatar_color_index_for("15550100106@s.whatsapp.net"),
+            has_media: false,
         },
         StatusItem {
             id: Arc::from("status-4"),
@@ -879,6 +882,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             bg_color_hex: 0x242447,
             seen: true,
             avatar_color_idx: avatar_color_index_for("15550100103@s.whatsapp.net"),
+            has_media: false,
         },
         StatusItem {
             id: Arc::from("status-5"),
@@ -889,6 +893,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             bg_color_hex: 0x36192A,
             seen: true,
             avatar_color_idx: avatar_color_index_for("15550100104@s.whatsapp.net"),
+            has_media: false,
         },
     ];
 

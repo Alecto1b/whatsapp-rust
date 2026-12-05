@@ -165,6 +165,7 @@ pub(super) mod tests {
                 bg_color_hex: 0,
                 seen: false,
                 avatar_color_idx: 0,
+                has_media: false,
             })
             .expect("status");
 

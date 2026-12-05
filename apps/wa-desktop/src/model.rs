@@ -500,6 +500,7 @@ pub struct StatusItem {
     pub bg_color_hex: u32,
     pub seen: bool,
     pub avatar_color_idx: usize,
+    pub has_media: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

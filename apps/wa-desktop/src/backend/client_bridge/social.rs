@@ -268,6 +268,7 @@ impl BridgeContext {
             text_preview,
             bg_color_hex: background,
             seen: true,
+            has_media: false,
         };
         let stored = status.clone();
         self.with_store(move |store| store.upsert_status(&stored))

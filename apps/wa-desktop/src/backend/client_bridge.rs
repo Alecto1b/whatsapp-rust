@@ -4,7 +4,7 @@ use crate::backend::media_cache::MediaCache;
 use crate::backend::sample_process_memory;
 use crate::backend::store::{
     ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore, extract_proto_message,
-    fallback_display_name, phone_display_from_jid, revoked_message_id,
+    fallback_display_name, media_status_preview, phone_display_from_jid, revoked_message_id,
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
@@ -2297,23 +2297,12 @@ fn participant_for_delete(chat: &Jid, sender_jid: &str, from_me: bool) -> Option
 
 fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<StatusItem> {
     let base = inbound.message.get_base_message();
+    let media_preview = media_status_preview(base);
+    let has_media = media_preview.is_some();
     let text_preview = base
         .text_content()
         .map(ToOwned::to_owned)
-        .or_else(|| {
-            base.image_message.as_option().map(|i| {
-                i.caption
-                    .clone()
-                    .unwrap_or_else(|| "Photo status".to_string())
-            })
-        })
-        .or_else(|| {
-            base.video_message.as_option().map(|v| {
-                v.caption
-                    .clone()
-                    .unwrap_or_else(|| "Video status".to_string())
-            })
-        })?;
+        .or(media_preview)?;
     let bg_color_hex = base
         .extended_text_message
         .as_option()
@@ -2334,6 +2323,7 @@ fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<
         text_preview,
         bg_color_hex,
         seen: inbound.info.source.is_from_me,
+        has_media,
     })
 }
 
@@ -2371,6 +2361,21 @@ mod tests {
                 .origin(BatchOrigin::Live)
                 .build(),
         ))
+    }
+
+    #[test]
+    fn a_voice_status_is_kept_and_flagged_as_media() {
+        let mut message = wa::Message::default();
+        message.audio_message = MessageField::some(wa::message::AudioMessage::default());
+        let inbound = InboundMessage::builder()
+            .message(Arc::new(message))
+            .info(Arc::new(MessageInfo::default()))
+            .build();
+
+        let status = inbound_to_status(&inbound).expect("status");
+
+        assert!(status.has_media);
+        assert_eq!(status.text_preview, "Voice status");
     }
 
     #[test]

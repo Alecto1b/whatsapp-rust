@@ -529,6 +529,7 @@ fn incoming_status(id: &str, timestamp: i64, seen: bool) -> StatusItem {
         bg_color_hex: 0x103529,
         seen,
         avatar_color_idx: 0,
+        has_media: false,
     }
 }
 
@@ -570,6 +571,23 @@ fn an_upserted_status_replaces_a_known_one_or_goes_first() {
         BackendEvent::StatusUpserted(Box::new(incoming_status("c", 300, false))),
     )));
     assert_eq!(status_ids(&state), ["c", "b", "a"]);
+}
+
+#[test]
+fn opening_a_media_status_does_not_report_it_as_viewed() {
+    let mut state = demo_state("statuses_media_unseen");
+    let photo = StatusItem {
+        has_media: true,
+        ..incoming_status("p1", 100, false)
+    };
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![photo]),
+    )));
+
+    let _ = state.update(Message::SelectStatus(Arc::from("p1")));
+
+    assert_eq!(state.active_status_id.as_deref(), Some("p1"));
+    assert!(!state.statuses[0].seen);
 }
 
 #[test]

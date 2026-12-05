@@ -547,6 +547,7 @@ mod tests {
                 bg_color_hex: 0x103529,
                 seen: false,
                 avatar_color_idx: 1,
+                has_media: false,
             }];
             state.channels = vec![ChannelSummary {
                 id: ChatId::new("120363@newsletter"),

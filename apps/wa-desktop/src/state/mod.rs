@@ -1147,7 +1147,10 @@ impl AppState {
         let newly_seen = self
             .statuses
             .iter_mut()
-            .find(|status| Some(&status.id) == status_id.as_ref() && !status.seen)
+            // Media cannot be shown here yet, so its author must not be told it was viewed.
+            .find(|status| {
+                Some(&status.id) == status_id.as_ref() && !status.seen && !status.has_media
+            })
             .map(|status| {
                 status.seen = true;
                 (status.id.clone(), status.author_jid.clone())

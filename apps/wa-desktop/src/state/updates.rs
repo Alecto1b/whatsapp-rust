@@ -212,6 +212,7 @@ impl AppState {
             text_preview,
             bg_color_hex,
             seen: true,
+            has_media: false,
         };
         self.statuses.insert(0, status);
     }
