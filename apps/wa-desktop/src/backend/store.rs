@@ -2021,14 +2021,16 @@ impl UiCacheStore {
             .map_err(|e| crate::model::AppError::Database(format!("mark_status_seen: {e}")))
     }
 
-    pub fn load_statuses(&self) -> Result<Vec<StatusItem>, crate::model::AppError> {
+    pub fn load_statuses(&self, oldest: i64) -> Result<Vec<StatusItem>, crate::model::AppError> {
         let mut conn = self.conn()?;
         let rows: Vec<StatusRow> = sql_query(
             "SELECT id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen
              FROM statuses
+             WHERE timestamp >= ?1
              ORDER BY timestamp DESC
              LIMIT 100",
         )
+        .bind::<BigInt, _>(oldest)
         .load(&mut conn)
         .map_err(|e| crate::model::AppError::Database(format!("load_statuses: {e}")))?;
 
@@ -2834,7 +2836,7 @@ fn extract_status_item(web_msg: &wa::WebMessageInfo, own_jid: Option<&str>) -> O
         timestamp,
         text_preview: truncate_preview(&text_preview),
         bg_color_hex,
-        seen: web_msg.status_already_viewed.unwrap_or(false),
+        seen: from_me || web_msg.status_already_viewed.unwrap_or(false),
         avatar_color_idx: avatar_color_index_for(author_jid),
     })
 }
@@ -3509,12 +3511,78 @@ mod tests {
             avatar_color_idx: avatar_color_index_for(author),
         };
         store.upsert_status(&status).unwrap();
-        assert!(!store.load_statuses().unwrap()[0].seen);
+        assert!(!store.load_statuses(0).unwrap()[0].seen);
 
         store.mark_status_seen("status-a").unwrap();
-        assert!(store.load_statuses().unwrap()[0].seen);
+        assert!(store.load_statuses(0).unwrap()[0].seen);
 
         store.upsert_status(&status).unwrap();
-        assert!(store.load_statuses().unwrap()[0].seen);
+        assert!(store.load_statuses(0).unwrap()[0].seen);
+    }
+
+    fn sample_status(id: &str, timestamp: i64) -> StatusItem {
+        let author = "15550100001@s.whatsapp.net";
+        StatusItem {
+            id: Arc::from(id),
+            author_jid: Arc::from(author),
+            author_name: Arc::from("Maya"),
+            timestamp,
+            text_preview: format!("status {id}"),
+            bg_color_hex: 0x103529,
+            seen: false,
+            avatar_color_idx: avatar_color_index_for(author),
+        }
+    }
+
+    #[test]
+    fn loading_statuses_drops_those_older_than_the_cutoff_and_sorts_newest_first() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        for (id, timestamp) in [("expired", 999), ("older", 1_000), ("newer", 1_500)] {
+            store.upsert_status(&sample_status(id, timestamp)).unwrap();
+        }
+
+        let ids: Vec<String> = store
+            .load_statuses(1_000)
+            .unwrap()
+            .iter()
+            .map(|s| s.id.to_string())
+            .collect();
+        assert_eq!(ids, ["newer", "older"]);
+    }
+
+    #[test]
+    fn a_status_we_posted_in_history_sync_is_already_seen() {
+        let status_msg = |from_me: bool, already_viewed: Option<bool>| {
+            let mut key = wa::MessageKey::default();
+            key.id = Some("status-1".to_string());
+            key.from_me = Some(from_me);
+            key.remote_jid = Some("status@broadcast".to_string());
+            key.participant = Some("15550100001@s.whatsapp.net".to_string());
+            let mut web_msg = wa::WebMessageInfo::default();
+            web_msg.key = waproto::protobuf::MessageField::some(key);
+            web_msg.message_timestamp = Some(1_700_000_000);
+            web_msg.status_already_viewed = already_viewed;
+            let mut proto = wa::Message::default();
+            proto.conversation = Some("hi".to_string());
+            web_msg.message = waproto::protobuf::MessageField::some(proto);
+            web_msg
+        };
+        let own = Some("15550000000@s.whatsapp.net");
+
+        assert!(
+            extract_status_item(&status_msg(true, None), own)
+                .unwrap()
+                .seen
+        );
+        assert!(
+            !extract_status_item(&status_msg(false, None), own)
+                .unwrap()
+                .seen
+        );
+        assert!(
+            extract_status_item(&status_msg(false, Some(true)), own)
+                .unwrap()
+                .seen
+        );
     }
 }

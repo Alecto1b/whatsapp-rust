@@ -973,11 +973,27 @@ impl AppState {
 
     fn upsert_status(&mut self, incoming: StatusItem) {
         let Some(index) = self.statuses.iter().position(|s| s.id == incoming.id) else {
-            self.statuses.insert(0, incoming);
+            let at = self
+                .statuses
+                .iter()
+                .position(|s| s.timestamp < incoming.timestamp)
+                .unwrap_or(self.statuses.len());
+            self.statuses.insert(at, incoming);
             return;
         };
         let seen = self.statuses[index].seen || incoming.seen;
         self.statuses[index] = StatusItem { seen, ..incoming };
+    }
+
+    fn replace_statuses(&mut self, loaded: Vec<StatusItem>) {
+        let previous = std::mem::take(&mut self.statuses);
+        self.statuses = loaded
+            .into_iter()
+            .map(|status| {
+                let seen = status.seen || previous.iter().any(|p| p.id == status.id && p.seen);
+                StatusItem { seen, ..status }
+            })
+            .collect();
     }
 
     fn show_status(&mut self, status_id: Option<Arc<str>>) {
@@ -2334,7 +2350,7 @@ impl AppState {
             BackendEvent::StarredMessagesLoaded(items) => {
                 self.starred_messages = items;
             }
-            BackendEvent::StatusesLoaded(items) => self.statuses = items,
+            BackendEvent::StatusesLoaded(items) => self.replace_statuses(items),
             BackendEvent::StatusUpserted(status) => self.upsert_status(*status),
             BackendEvent::ChannelsLoaded(items) => {
                 self.channels = items;

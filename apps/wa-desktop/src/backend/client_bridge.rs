@@ -39,6 +39,8 @@ mod names;
 mod send;
 mod social;
 
+const STATUS_LIFETIME_SECS: i64 = 24 * 60 * 60;
+
 const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::FavoriteStickerUpdate,
     EventKind::RemoveRecentStickerUpdate,
@@ -235,7 +237,11 @@ impl BridgeContext {
     }
 
     async fn emit_statuses_loaded(&self) {
-        match self.with_store(UiCacheStore::load_statuses).await {
+        let oldest = wacore::time::now_secs() - STATUS_LIFETIME_SECS;
+        match self
+            .with_store(move |store| store.load_statuses(oldest))
+            .await
+        {
             Ok(statuses) => self.emit(BackendEvent::StatusesLoaded(statuses)),
             Err(err) => self.emit_error(err),
         }
@@ -1629,23 +1635,31 @@ impl BridgeContext {
                 status_id,
                 author_jid,
             } => {
-                if let Some(ref client) = self.client
-                    && let Ok(author) = author_jid.parse::<Jid>()
-                {
-                    let _ = client
+                let receipted = match (&self.client, author_jid.parse::<Jid>()) {
+                    (Some(client), Ok(author)) => match client
                         .mark_as_read(
                             &Jid::status_broadcast(),
                             Some(&author),
                             &[status_id.as_ref()],
                         )
-                        .await;
-                }
-                let persisted = status_id.clone();
-                if let Err(err) = self
-                    .with_store(move |store| store.mark_status_seen(&persisted))
-                    .await
-                {
-                    self.emit_error(err);
+                        .await
+                    {
+                        Ok(()) => true,
+                        Err(err) => {
+                            log::warn!("status seen receipt for {status_id} failed: {err}");
+                            false
+                        }
+                    },
+                    _ => false,
+                };
+                if receipted {
+                    let persisted = status_id.clone();
+                    if let Err(err) = self
+                        .with_store(move |store| store.mark_status_seen(&persisted))
+                        .await
+                    {
+                        self.emit_error(err);
+                    }
                 }
             }
             BackendCommand::SendChatState { chat_id, composing } => {

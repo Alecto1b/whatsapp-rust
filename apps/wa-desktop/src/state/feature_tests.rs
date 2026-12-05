@@ -571,6 +571,43 @@ fn an_upserted_status_replaces_a_known_one_or_goes_first() {
 }
 
 #[test]
+fn reloading_statuses_keeps_one_that_was_just_opened() {
+    let mut state = demo_state("statuses_reload_seen");
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![incoming_status("s1", 100, false)]),
+    )));
+    let _ = state.update(Message::SelectStatus(Arc::from("s1")));
+    assert!(state.statuses[0].seen);
+
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![
+            incoming_status("s2", 200, false),
+            incoming_status("s1", 100, false),
+        ]),
+    )));
+    assert_eq!(status_ids(&state), ["s2", "s1"]);
+    assert!(!state.statuses[0].seen);
+    assert!(state.statuses[1].seen);
+}
+
+#[test]
+fn an_upserted_status_older_than_the_newest_lands_in_timestamp_order() {
+    let mut state = demo_state("statuses_upsert_order");
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::StatusesLoaded(vec![
+            incoming_status("b", 200, false),
+            incoming_status("a", 100, false),
+        ]),
+    )));
+    for (id, timestamp) in [("mid", 150), ("oldest", 50)] {
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::StatusUpserted(Box::new(incoming_status(id, timestamp, false))),
+        )));
+    }
+    assert_eq!(status_ids(&state), ["b", "mid", "a", "oldest"]);
+}
+
+#[test]
 fn opening_an_unseen_status_sends_one_seen_receipt() {
     let mut state = demo_state("statuses_seen");
     let dir = temp_dir("statuses_seen_backend");
