@@ -18,6 +18,8 @@ pub mod nav_rail;
 mod new_chat;
 mod overlays;
 pub mod pairing;
+#[cfg(test)]
+mod parity;
 mod popover;
 mod rich_text;
 pub mod secondary;

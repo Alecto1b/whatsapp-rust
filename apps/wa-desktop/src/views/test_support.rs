@@ -13,15 +13,23 @@ use std::sync::Arc;
 pub type View = for<'a> fn(&'a AppState) -> Element<'a, Message>;
 
 pub fn demo_state(label: &str) -> AppState {
+    demo_state_with(label, ThemeMode::Dark, true)
+}
+
+pub fn demo_state_with(label: &str, theme: ThemeMode, select_chat: bool) -> AppState {
     let dir = temp_dir(label);
     let (mut state, _) = AppState::boot(AppConfig {
         data_dir: dir.join("data"),
         cache_dir: dir.join("cache"),
         demo_mode: DemoMode::DemoChats,
-        initial_theme: ThemeMode::Dark,
+        initial_theme: theme,
         phone_pair: None,
     });
-    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    let _ = state.update(if select_chat {
+        Message::SelectChat(ChatId::from(CHAT_MAYA))
+    } else {
+        Message::CloseActiveChat
+    });
     state
 }
 
