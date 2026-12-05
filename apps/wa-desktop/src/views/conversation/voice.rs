@@ -2,30 +2,34 @@ use super::super::avatar::{AvatarSubject, avatar};
 use super::{format_duration, medium_font};
 use crate::model::{MediaAttachment, MediaDownloadState, MediaKind, ThemeMode, UiMessage};
 use crate::state::Message;
-use crate::state::playback::{PlaybackState, played_bars};
-use crate::theme::{Icon, icon, layout, palette, styles, typography};
+use crate::state::playback::{NotePlayback, PlaybackState, played_bars};
+use crate::theme::{Icon, WaPalette, icon, layout, palette, styles, typography};
 use iced::widget::{button, column, container, row, space, stack, text};
 use iced::{Alignment, Color, Element, Length, Padding};
-use std::path::Path;
 
 const BAR_STRIDE: f32 = layout::PTT_BAR_WIDTH + layout::PTT_BAR_GAP;
 const BAR_COUNT: usize = ((layout::PTT_WAVEFORM_WIDTH - layout::PTT_THUMB) / BAR_STRIDE) as usize;
 const FIRST_BAR_CENTER: f32 =
     (layout::PTT_WAVEFORM_WIDTH - BAR_STRIDE * (BAR_COUNT as f32 - 1.0)) / 2.0;
 
+pub(super) fn note_accent(p: &WaPalette, from_me: bool, note: NotePlayback<'_>) -> Color {
+    match (note.played, from_me) {
+        (true, _) => p.tick_read,
+        (false, false) => p.accent,
+        (false, true) => p.text_secondary,
+    }
+}
+
 pub(super) fn voice_audio_card<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
-    playback: Option<&'a PlaybackState>,
+    note: NotePlayback<'a>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
+    let playback = note.active;
     let playing = playback.is_some_and(|playback| playback.playing);
-    let accent = match (playback.is_some(), msg.from_me) {
-        (true, _) => p.tick_read,
-        (false, false) => p.accent,
-        (false, true) => p.text_secondary,
-    };
+    let accent = note_accent(p, msg.from_me, note);
     let total = format_duration(attachment.duration_secs.unwrap_or(0));
     let label = match playback {
         Some(playback) if playback.playing => {
@@ -68,8 +72,6 @@ pub(super) fn voice_audio_card<'a>(
         body.spacing(layout::PTT_AVATAR_GAP)
             .align_y(Alignment::Center),
     )
-    .padding(layout::PTT_PADDING)
-    .style(styles::voice_note_card(mode, msg.from_me))
     .into()
 }
 
@@ -81,7 +83,7 @@ fn play_button<'a>(
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let is_ready = matches!(attachment.download_state, MediaDownloadState::Ready)
-        || attachment.local_path.as_deref().is_some_and(Path::is_file);
+        || attachment.local_path.is_some();
     let (glyph, action) = match (playing, is_ready) {
         (true, _) => (Icon::Pause, Message::TogglePlayback(msg.id.clone())),
         (false, true) => (Icon::Play, Message::TogglePlayback(msg.id.clone())),

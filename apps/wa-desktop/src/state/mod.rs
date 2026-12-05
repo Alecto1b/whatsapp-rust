@@ -52,6 +52,7 @@ use crate::theme;
 use crate::timefmt;
 use iced::widget::text_editor;
 use iced::{Subscription, Task, Theme};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -291,6 +292,7 @@ pub struct AppState {
     pub account: AccountState,
     pub calls: CallsModel,
     pub playback: Option<PlaybackState>,
+    played_notes: HashSet<Arc<str>>,
     playback_engine: PlaybackEngine,
     launcher: Arc<dyn ProcessLauncher>,
     demo_store: Option<DemoStore>,
@@ -329,21 +331,25 @@ impl Hash for PlaybackFeed {
     }
 }
 
+fn playback_message(event: PlaybackEvent) -> Message {
+    match event {
+        PlaybackEvent::Progress {
+            session,
+            position_ms,
+        } => Message::PlaybackProgress {
+            session,
+            position_ms,
+        },
+        PlaybackEvent::Finished { session } => Message::PlaybackFinished { session },
+        PlaybackEvent::Failed { session, error } => Message::PlaybackFailed { session, error },
+    }
+}
+
 fn playback_event_stream(
     feed: &PlaybackFeed,
 ) -> impl futures::Stream<Item = Message> + Send + use<> {
     futures::stream::unfold(feed.0.clone(), |rx| async move {
-        let message = match rx.recv().await.ok()? {
-            PlaybackEvent::Progress {
-                session,
-                position_ms,
-            } => Message::PlaybackProgress {
-                session,
-                position_ms,
-            },
-            PlaybackEvent::Finished { session } => Message::PlaybackFinished { session },
-            PlaybackEvent::Failed { session, error } => Message::PlaybackFailed { session, error },
-        };
+        let message = playback_message(rx.recv().await.ok()?);
         Some((message, rx))
     })
 }
@@ -398,6 +404,7 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
             }),
             playback: None,
+            played_notes: HashSet::new(),
             playback_engine: PlaybackEngine::system(),
             launcher: Arc::new(SystemLauncher),
             config,
@@ -2112,6 +2119,7 @@ impl AppState {
     fn handle_logout(&mut self) {
         self.handle_close_active_chat();
         self.stop_playback();
+        self.played_notes.clear();
         self.warm.clear();
         self.reset_calls();
         if let Some(store) = &mut self.demo_store {

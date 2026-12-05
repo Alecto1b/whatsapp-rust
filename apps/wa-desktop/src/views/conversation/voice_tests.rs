@@ -1,11 +1,13 @@
 use super::super::test_support::{demo_state, interact};
 use super::view;
+use super::voice::note_accent;
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine};
-use crate::model::ChatId;
+use crate::model::{ChatId, ThemeMode};
 use crate::state::demo_seed::CHAT_RUST_CORE;
-use crate::state::playback::PlaybackState;
+use crate::state::playback::{NotePlayback, PlaybackState};
 use crate::state::{AppState, Message};
+use crate::theme::palette;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -45,10 +47,19 @@ fn a_playing_note_shows_elapsed_time_and_a_speed_pill_that_cycles() {
 }
 
 #[test]
-fn a_paused_note_shows_its_total_duration_without_a_speed_pill() {
-    let mut state = with_voice_note("voice_view_paused", false);
-    interact(&mut state, view, |ui| {
-        assert!(ui.find(VOICE_TOTAL).is_ok());
-        assert!(ui.find("1×").is_err());
-    });
+fn a_note_that_was_played_keeps_the_content_read_accent_while_idle() {
+    let p = palette(ThemeMode::Dark);
+    let idle_played = NotePlayback {
+        active: None,
+        played: true,
+    };
+    let unplayed = NotePlayback {
+        active: None,
+        played: false,
+    };
+
+    assert_eq!(note_accent(p, false, idle_played), p.tick_read);
+    assert_eq!(note_accent(p, true, idle_played), p.tick_read);
+    assert_eq!(note_accent(p, false, unplayed), p.accent);
+    assert_eq!(note_accent(p, true, unplayed), p.text_secondary);
 }

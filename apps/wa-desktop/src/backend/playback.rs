@@ -58,6 +58,8 @@ pub enum PlaybackError {
     Decode(String),
     #[error("No audio output is available: {0}")]
     Device(String),
+    #[error("The audio file is not on this device")]
+    FileMissing,
     #[error("Audio playback is unavailable")]
     Unavailable,
 }
@@ -84,7 +86,6 @@ pub enum Pull {
     Failed(PlaybackError),
 }
 
-/// Mono PCM produced by a decoder; dropping it must end the decoding.
 pub trait PcmStream {
     fn pull(&mut self) -> Pull;
 }
@@ -95,9 +96,7 @@ pub trait Decoder: Send {
 
 pub trait AudioSink {
     fn sample_rate(&self) -> u32;
-    /// Queues as many samples as fit and returns how many were taken.
     fn write(&mut self, samples: &[i16]) -> usize;
-    /// Samples written but not yet played.
     fn queued(&self) -> usize;
 }
 
@@ -127,7 +126,6 @@ enum EngineCommand {
     Stop,
 }
 
-/// One playback at a time, decoded and played on a dedicated thread.
 pub struct PlaybackEngine {
     commands: mpsc::Sender<EngineCommand>,
     events: async_channel::Receiver<PlaybackEvent>,
@@ -309,7 +307,6 @@ impl Active {
         }
     }
 
-    /// Moves decoded audio into the device; `Ok(true)` once everything has been played.
     fn pump(&mut self) -> Result<bool, PlaybackError> {
         loop {
             if let Some(rest) = self.pending.get(self.offset..)
@@ -401,6 +398,9 @@ impl FfmpegDecoder {
 
 impl Decoder for FfmpegDecoder {
     fn open(&self, request: DecodeRequest<'_>) -> Result<Box<dyn PcmStream>, PlaybackError> {
+        if !request.path.is_file() {
+            return Err(PlaybackError::FileMissing);
+        }
         Ok(Box::new(self.spawn(request)?))
     }
 }
@@ -518,6 +518,7 @@ pub mod fake {
     #[derive(Debug, Clone, Default)]
     pub struct FakeDecoder {
         pub samples: Option<usize>,
+        pub missing: bool,
         pub opened: Arc<Mutex<Vec<(PathBuf, u64, PlaybackSpeed)>>>,
         pub live: Arc<Mutex<Vec<PathBuf>>>,
     }
@@ -567,6 +568,9 @@ pub mod fake {
 
     impl Decoder for FakeDecoder {
         fn open(&self, request: DecodeRequest<'_>) -> Result<Box<dyn PcmStream>, PlaybackError> {
+            if self.missing {
+                return Err(PlaybackError::FileMissing);
+            }
             let path = request.path.to_path_buf();
             if let Ok(mut opened) = self.opened.lock() {
                 opened.push((path.clone(), request.start_ms, request.speed));
@@ -734,7 +738,11 @@ mod tests {
             Box::new(FakeOutput),
         );
         engine
-            .play(Path::new("/tmp/clip.ogg"), 0, PlaybackSpeed::X1)
+            .play(
+                &std::env::current_exe().expect("test binary path"),
+                0,
+                PlaybackSpeed::X1,
+            )
             .expect("play");
 
         assert_eq!(
@@ -742,6 +750,26 @@ mod tests {
             Some(PlaybackEvent::Failed {
                 session: engine.session(),
                 error: PlaybackError::MissingFfmpeg
+            })
+        );
+    }
+
+    #[test]
+    fn a_file_missing_on_disk_is_reported_before_ffmpeg_runs() {
+        let engine = PlaybackEngine::new(Box::new(FfmpegDecoder::default()), Box::new(FakeOutput));
+        engine
+            .play(
+                Path::new("/tmp/wa-desktop-no-such-voice-note.ogg"),
+                0,
+                PlaybackSpeed::X1,
+            )
+            .expect("play");
+
+        assert_eq!(
+            next_event(&engine),
+            Some(PlaybackEvent::Failed {
+                session: engine.session(),
+                error: PlaybackError::FileMissing
             })
         );
     }

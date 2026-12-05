@@ -89,7 +89,6 @@ pub mod layout {
     pub const BREAKPOINT_NARROW: f32 = 748.0;
     pub const BREAKPOINT_COMPACT: f32 = 900.0;
     pub const BREAKPOINT_WIDE: f32 = 1301.0;
-    pub const PTT_PADDING: f32 = 6.0;
     pub const PTT_AVATAR: f32 = 55.0;
     pub const PTT_AVATAR_GAP: f32 = 8.0;
     pub const PTT_BADGE: f32 = 20.0;

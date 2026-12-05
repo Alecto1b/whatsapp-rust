@@ -317,23 +317,6 @@ pub fn document_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> conta
     }
 }
 
-pub fn voice_note_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| {
-        let p = palette(mode);
-        let bg = if from_me {
-            p.card_inset_outgoing
-        } else {
-            p.card_inset_incoming
-        };
-        container::Style {
-            background: Some(Background::Color(bg)),
-            text_color: Some(p.text_primary),
-            border: border::rounded(radius::BUBBLE),
-            ..Default::default()
-        }
-    }
-}
-
 pub fn composer_tray(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);

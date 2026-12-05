@@ -20,7 +20,7 @@ use crate::model::{
     ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
-use crate::state::playback::PlaybackState;
+use crate::state::playback::NotePlayback;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -499,7 +499,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             is_first_in_group,
             max_bubble_width,
             menu,
-            state.playback_of(&msg.id),
+            state.note_playback(&msg.id),
         );
         let row_widget = match &state.selection {
             Some(selection) => selectable::selectable(
@@ -626,7 +626,7 @@ fn message_row<'a>(
     is_first_in_group: bool,
     max_bubble_width: f32,
     menu: Option<bool>,
-    playback: Option<&'a PlaybackState>,
+    playback: NotePlayback<'a>,
 ) -> Element<'a, Message> {
     let bubble = message_bubble(
         mode,
@@ -709,7 +709,7 @@ fn message_bubble<'a>(
     msg: &'a UiMessage,
     is_first_in_group: bool,
     max_bubble_width: f32,
-    playback: Option<&'a PlaybackState>,
+    playback: NotePlayback<'a>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let mut body = column![].spacing(spacing::XS);
@@ -870,7 +870,7 @@ fn quoted_reply_box<'a>(
 fn message_content_view<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
-    playback: Option<&'a PlaybackState>,
+    playback: NotePlayback<'a>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
@@ -936,7 +936,7 @@ fn media_content_view<'a>(
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
-    playback: Option<&'a PlaybackState>,
+    playback: NotePlayback<'a>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let card: Element<'a, Message> = match attachment.kind {

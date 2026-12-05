@@ -14,6 +14,12 @@ pub struct PlaybackState {
     pub playing: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotePlayback<'a> {
+    pub active: Option<&'a PlaybackState>,
+    pub played: bool,
+}
+
 pub fn played_bars(position_ms: u64, duration_ms: u64, bar_count: usize) -> usize {
     if duration_ms == 0 {
         return 0;
@@ -32,6 +38,14 @@ impl AppState {
         self.playback
             .as_ref()
             .filter(|playback| playback.message_id.as_ref() == message_id)
+    }
+
+    pub fn note_playback(&self, message_id: &str) -> NotePlayback<'_> {
+        let active = self.playback_of(message_id);
+        NotePlayback {
+            active,
+            played: active.is_some() || self.played_notes.contains(message_id),
+        }
     }
 
     pub(super) fn stop_playback(&mut self) {
@@ -72,6 +86,7 @@ impl AppState {
             .playback
             .as_ref()
             .map_or(PlaybackSpeed::X1, |playback| playback.speed);
+        self.played_notes.insert(Arc::clone(&message_id));
         self.playback = Some(PlaybackState {
             message_id,
             path: path.clone(),
@@ -121,10 +136,7 @@ impl AppState {
         let Some(playback) = self.current_playback(session) else {
             return;
         };
-        playback.position_ms = match playback.duration_ms {
-            0 => position_ms,
-            duration_ms => position_ms.min(duration_ms),
-        };
+        playback.position_ms = position_ms;
     }
 
     pub(super) fn handle_playback_finished(&mut self, session: u64) {
@@ -139,6 +151,12 @@ impl AppState {
         let Some(playback) = self.current_playback(session) else {
             return;
         };
+        if error == PlaybackError::FileMissing {
+            let message_id = Arc::clone(&playback.message_id);
+            self.playback = None;
+            self.handle_download_media(message_id);
+            return;
+        }
         playback.playing = false;
         self.toast_error = Some(error.to_string());
     }
@@ -146,9 +164,10 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use super::super::playback_message;
     use super::*;
     use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
-    use crate::model::ChatId;
+    use crate::model::{ChatId, MediaAttachment, MediaDownloadState};
     use crate::state::Message;
     use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
     use crate::views::test_support::demo_state;
@@ -305,6 +324,97 @@ mod tests {
         );
         assert!(wait_until(|| decoder.opened().len() == 2));
         assert_eq!(decoder.opened()[1], (path, 3_000, PlaybackSpeed::X1_5));
+    }
+
+    fn attachment_of<'a>(state: &'a mut AppState, message_id: &str) -> &'a mut MediaAttachment {
+        let message = state
+            .messages
+            .iter_mut()
+            .find(|m| m.id.as_ref() == message_id)
+            .expect("voice note in the open chat");
+        let MessageContent::Media { attachment, .. } = &mut message.content else {
+            panic!("expected a voice note");
+        };
+        attachment
+    }
+
+    #[test]
+    fn a_note_stays_played_after_another_note_starts() {
+        let (mut state, decoder) = with_fake_engine("playback_played");
+        playing_note(&mut state, &decoder);
+        assert!(!state.note_playback(OWEN_VOICE).played);
+
+        open(&mut state, CHAT_OWEN);
+        give_file(&mut state, OWEN_VOICE);
+        toggle(&mut state, OWEN_VOICE);
+
+        let first = state.note_playback(RUST_CORE_VOICE);
+        assert!(first.active.is_none());
+        assert!(first.played);
+        assert!(state.note_playback(OWEN_VOICE).played);
+        assert!(!state.note_playback("ow-1").played);
+    }
+
+    #[test]
+    fn progress_past_the_rounded_duration_keeps_the_real_elapsed_time() {
+        let (mut state, decoder) = with_fake_engine("playback_overrun");
+        playing_note(&mut state, &decoder);
+        let rounded_ms = state.playback.as_ref().expect("playback").duration_ms;
+
+        progress(&mut state, rounded_ms + 400);
+
+        let playback = state.playback.as_ref().expect("playback");
+        assert_eq!(playback.position_ms, rounded_ms + 400);
+        assert_eq!(
+            played_bars(playback.position_ms, playback.duration_ms, 40),
+            40
+        );
+    }
+
+    #[test]
+    fn a_note_with_an_unknown_duration_still_tracks_elapsed_time() {
+        let (mut state, decoder) = with_fake_engine("playback_unknown_duration");
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        attachment_of(&mut state, RUST_CORE_VOICE).duration_secs = None;
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(wait_until(|| decoder.live_paths().len() == 1));
+
+        progress(&mut state, 65_000);
+
+        let playback = state.playback.as_ref().expect("playback");
+        assert_eq!(playback.duration_ms, 0);
+        assert_eq!(playback.position_ms, 65_000);
+    }
+
+    #[test]
+    fn a_file_missing_on_disk_falls_back_to_downloading_instead_of_an_error() {
+        let mut state = demo_state("playback_missing_file");
+        let decoder = FakeDecoder {
+            missing: true,
+            ..FakeDecoder::default()
+        };
+        state.set_playback_engine(engine(&decoder));
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        attachment_of(&mut state, RUST_CORE_VOICE).download_state =
+            MediaDownloadState::RemoteAvailable;
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        let events = state.playback_engine.events();
+        let mut event = None;
+        assert!(wait_until(|| {
+            event = events.try_recv().ok();
+            event.is_some()
+        }));
+        let _ = state.update(playback_message(event.expect("engine event")));
+
+        assert!(state.playback.is_none());
+        assert_eq!(state.toast_error, None);
+        assert_eq!(
+            attachment_of(&mut state, RUST_CORE_VOICE).download_state,
+            MediaDownloadState::Ready
+        );
     }
 
     #[test]
