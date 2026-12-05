@@ -589,7 +589,11 @@ mod tests {
         conversation.messages = vec![entry];
 
         store
-            .ingest_single_conversation(&conversation, None)
+            .ingest_single_conversation(
+                &conversation,
+                None,
+                crate::backend::store::HistoryScope::Snapshot,
+            )
             .expect("ingest");
 
         assert_eq!(title(&store, PN), "Example Bank");

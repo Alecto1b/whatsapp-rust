@@ -198,6 +198,29 @@ pub enum ExtractedProtoAction {
     Ignore,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryScope {
+    Snapshot,
+    /// On-demand pages carry only messages, so absent chat settings mean "unchanged".
+    Backfill,
+}
+
+const SNAPSHOT_CHAT_UPDATE: &str = "
+    title = CASE WHEN chats.title = '' OR chats.title = chats.jid THEN excluded.title ELSE COALESCE(NULLIF(excluded.title, excluded.jid), chats.title) END,
+    is_group = excluded.is_group,
+    is_archived = excluded.is_archived,
+    is_pinned = excluded.is_pinned,
+    is_muted = excluded.is_muted,
+    mute_until_ts = excluded.mute_until_ts,
+    is_locked = excluded.is_locked,
+    unread_count = MAX(chats.unread_count, excluded.unread_count),
+    last_message_ts = MAX(chats.last_message_ts, excluded.last_message_ts),
+    about_or_description = COALESCE(excluded.about_or_description, chats.about_or_description),
+    ephemeral_secs = COALESCE(excluded.ephemeral_secs, chats.ephemeral_secs)";
+
+const BACKFILL_CHAT_UPDATE: &str =
+    "last_message_ts = MAX(chats.last_message_ts, excluded.last_message_ts)";
+
 #[derive(QueryableByName)]
 struct TableName {
     #[diesel(sql_type = Text)]
@@ -560,6 +583,7 @@ impl UiCacheStore {
         &self,
         sync: &LazyHistorySync,
         own_jid: Option<&str>,
+        scope: HistoryScope,
     ) -> Result<HistoryIngestSummary, crate::model::AppError> {
         let mut summary = HistoryIngestSummary::default();
         let mut stream = sync.stream();
@@ -568,7 +592,7 @@ impl UiCacheStore {
             .next_conversation()
             .map_err(|e| crate::model::AppError::Protocol(format!("history sync stream: {e}")))?
         {
-            let msg_count = self.ingest_single_conversation(&conv, own_jid)?;
+            let msg_count = self.ingest_single_conversation(&conv, own_jid, scope)?;
             summary.conversations_ingested += 1;
             summary.messages_ingested += msg_count;
             if msg_count > 0 {
@@ -639,6 +663,7 @@ impl UiCacheStore {
         &self,
         conv: &wa::Conversation,
         own_jid: Option<&str>,
+        scope: HistoryScope,
     ) -> Result<usize, crate::model::AppError> {
         let chat_jid = conv.id.as_str();
         if chat_jid.is_empty() || chat_jid == "status@broadcast" {
@@ -672,26 +697,19 @@ impl UiCacheStore {
 
         let mut conn = self.conn()?;
         let mut ingested = 0usize;
+        let on_existing_chat = match scope {
+            HistoryScope::Snapshot => SNAPSHOT_CHAT_UPDATE,
+            HistoryScope::Backfill => BACKFILL_CHAT_UPDATE,
+        };
 
         conn.transaction::<_, diesel::result::Error, _>(|conn| {
-            sql_query(
+            sql_query(format!(
                 "INSERT INTO chats (
                     jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts,
                     is_locked, unread_count, last_message_ts, about_or_description, ephemeral_secs
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                 ON CONFLICT(jid) DO UPDATE SET
-                    title = CASE WHEN chats.title = '' OR chats.title = chats.jid THEN excluded.title ELSE COALESCE(NULLIF(excluded.title, excluded.jid), chats.title) END,
-                    is_group = excluded.is_group,
-                    is_archived = excluded.is_archived,
-                    is_pinned = excluded.is_pinned,
-                    is_muted = excluded.is_muted,
-                    mute_until_ts = excluded.mute_until_ts,
-                    is_locked = excluded.is_locked,
-                    unread_count = MAX(chats.unread_count, excluded.unread_count),
-                    last_message_ts = MAX(chats.last_message_ts, excluded.last_message_ts),
-                    about_or_description = COALESCE(excluded.about_or_description, chats.about_or_description),
-                    ephemeral_secs = COALESCE(excluded.ephemeral_secs, chats.ephemeral_secs)",
-            )
+                 ON CONFLICT(jid) DO UPDATE SET {on_existing_chat}"
+            ))
             .bind::<Text, _>(chat_jid)
             .bind::<Text, _>(&fallback_title)
             .bind::<Integer, _>(i32::from(is_group))
@@ -3500,7 +3518,11 @@ mod tests {
         conv.messages.push(hmsg);
 
         let count = store
-            .ingest_single_conversation(&conv, Some("15550000000@s.whatsapp.net"))
+            .ingest_single_conversation(
+                &conv,
+                Some("15550000000@s.whatsapp.net"),
+                HistoryScope::Snapshot,
+            )
             .unwrap();
         assert_eq!(count, 1);
 
@@ -3524,6 +3546,33 @@ mod tests {
             .search_messages_in_chat(&chat_id, "history", 10)
             .unwrap();
         assert_eq!(search.len(), 1);
+    }
+
+    #[test]
+    fn loading_older_history_leaves_the_chat_settings_alone() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let mut conv = wa::Conversation::default();
+        conv.id = "120363000000000001@g.us".to_string();
+        conv.name = Some("Rust Core".to_string());
+        conv.pinned = Some(1);
+        conv.archived = Some(true);
+        conv.locked = Some(true);
+        conv.mute_end_time = Some(u64::MAX);
+        store
+            .ingest_single_conversation(&conv, None, HistoryScope::Snapshot)
+            .unwrap();
+
+        let mut older = wa::Conversation::default();
+        older.id = conv.id.clone();
+        store
+            .ingest_single_conversation(&older, None, HistoryScope::Backfill)
+            .unwrap();
+
+        let chat_id = ChatId::new("120363000000000001@g.us");
+        let summary = store.get_chat_summary(&chat_id).unwrap().unwrap();
+        assert_eq!(summary.title.as_ref(), "Rust Core");
+        assert!(summary.is_pinned && summary.is_archived);
+        assert!(summary.is_muted && summary.is_locked);
     }
 
     #[test]

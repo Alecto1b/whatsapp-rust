@@ -3,7 +3,7 @@ use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
 use crate::backend::sample_process_memory;
 use crate::backend::store::{
-    ExtractedProtoAction, ProtoMessageMeta, UiCacheStore, extract_proto_message,
+    ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore, extract_proto_message,
     fallback_display_name, phone_display_from_jid,
 };
 use crate::model::{
@@ -468,8 +468,12 @@ impl BridgeContext {
                 let store = self.store.clone();
                 let sync_clone = (**lazy_sync).clone();
                 let own_jid = self.own_jid_string();
+                let scope = match kind {
+                    HistorySyncKind::Bootstrap => HistoryScope::Snapshot,
+                    HistorySyncKind::OnDemand => HistoryScope::Backfill,
+                };
                 match tokio::task::spawn_blocking(move || {
-                    store.ingest_history_sync(&sync_clone, own_jid.as_deref())
+                    store.ingest_history_sync(&sync_clone, own_jid.as_deref(), scope)
                 })
                 .await
                 {
