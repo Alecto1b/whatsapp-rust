@@ -30,6 +30,7 @@ fn circle<'a>(
                 .color(p.text_secondary),
         ]
         .spacing(spacing::SM)
+        .width(Length::Fill)
         .align_x(Alignment::Center),
     )
     .width(Length::Fixed(SLOT_WIDTH))
@@ -68,6 +69,25 @@ pub(super) fn view(mode: ThemeMode) -> Element<'static, Message> {
 mod tests {
     use crate::state::Message;
     use crate::views::{root, test_state};
+
+    #[test]
+    fn the_circles_sit_evenly_under_the_title() {
+        let (mut state, _) = test_state("empty_shortcuts_center");
+        let _ = state.update(Message::CloseActiveChat);
+        let mut ui = iced_test::simulator(root(&state));
+
+        let mut center_of = |label: &str| ui.find(label).expect(label).bounds().center_x();
+        let title =
+            center_of("Send and receive messages from your computer. Select a chat to start.");
+        let [left, middle, right] =
+            ["Send document", "Add contact", "New call"].map(&mut center_of);
+
+        assert!((middle - title).abs() <= 1.0, "{middle} vs {title}");
+        assert!(
+            ((middle - left) - (right - middle)).abs() <= 1.0,
+            "{left} {middle} {right}"
+        );
+    }
 
     #[test]
     fn each_circle_on_the_empty_screen_opens_its_dialog() {
