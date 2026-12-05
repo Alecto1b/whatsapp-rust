@@ -29,6 +29,7 @@ pub struct VideoViewer {
     pub message_id: Arc<str>,
     pub chat_id: ChatId,
     pub title: Arc<str>,
+    pub from_me: bool,
     pub timestamp: i64,
     pub path: PathBuf,
     pub info: Option<VideoInfo>,
@@ -60,6 +61,7 @@ impl VideoViewer {
             message_id: Arc::from("video-preview"),
             chat_id: ChatId::from("15550100106@s.whatsapp.net"),
             title: Arc::from(title),
+            from_me: false,
             timestamp: wacore::time::now_secs(),
             path: PathBuf::from("/tmp/wa-video-preview.mp4"),
             info: None,
@@ -71,6 +73,14 @@ impl VideoViewer {
             session: 0,
             player: None,
             audio_session: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn sent_by_me(self) -> Self {
+        Self {
+            from_me: true,
+            ..self
         }
     }
 }
@@ -168,6 +178,7 @@ impl AppState {
             } else {
                 Arc::clone(&message.sender_name)
             },
+            from_me: message.from_me,
             timestamp: message.timestamp,
             path,
             info: None,
@@ -212,9 +223,6 @@ impl AppState {
         viewer.session = session;
         viewer.position_ms = 0;
         viewer.playing = true;
-        if viewer.has_audio() {
-            self.start_video_audio();
-        }
     }
 
     fn start_video_audio(&mut self) {
@@ -288,9 +296,11 @@ impl AppState {
                     self.start_video_audio();
                 }
             }
-            VideoEvent::Frame { frame, .. } => {
-                viewer.position_ms = frame.position_ms;
-                viewer.picture = Some(VideoPicture::from(frame));
+            VideoEvent::FrameReady { .. } => {
+                if let Some(frame) = viewer.player.as_ref().and_then(VideoPlayback::take_frame) {
+                    viewer.position_ms = frame.position_ms;
+                    viewer.picture = Some(VideoPicture::from(frame));
+                }
             }
             VideoEvent::Ended { .. } => {
                 viewer.player = None;
@@ -397,16 +407,20 @@ mod tests {
         );
     }
 
-    fn frame(session: u64, position_ms: u64) -> VideoAction {
-        VideoAction::Event(VideoEvent::Frame {
-            session,
-            frame: VideoFrame {
-                width: 2,
-                height: 2,
-                rgba: Bytes::from(vec![255; 16]),
-                position_ms,
-            },
-        })
+    fn frame(state: &mut AppState, position_ms: u64) {
+        let viewer = state.video.as_ref().expect("viewer");
+        let player = viewer.player.as_ref().expect("player");
+        player.offer_frame(VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: Bytes::from(vec![255; 16]),
+            position_ms,
+        });
+        let session = viewer.session;
+        video(
+            state,
+            VideoAction::Event(VideoEvent::FrameReady { session }),
+        );
     }
 
     fn audio_progress(state: &mut AppState, position_ms: u64) {
@@ -504,10 +518,9 @@ mod tests {
     fn frames_replace_the_picture_and_advance_the_position() {
         let (mut state, _decoder) = with_fake_engine("video_frames");
         open_video(&mut state);
-        let session = session(&state);
 
-        video(&mut state, frame(session, 40));
-        video(&mut state, frame(session, 80));
+        frame(&mut state, 40);
+        frame(&mut state, 80);
 
         let viewer = state.video.as_ref().expect("viewer");
         assert_eq!(viewer.position_ms, 80);
@@ -522,8 +535,22 @@ mod tests {
         let stale = session(&state);
         video(&mut state, VideoAction::Close);
         video(&mut state, VideoAction::Open(Arc::from(VIDEO)));
+        let viewer = state.video.as_ref().expect("viewer");
+        viewer
+            .player
+            .as_ref()
+            .expect("player")
+            .offer_frame(VideoFrame {
+                width: 2,
+                height: 2,
+                rgba: Bytes::from(vec![255; 16]),
+                position_ms: 2_000,
+            });
 
-        video(&mut state, frame(stale, 2_000));
+        video(
+            &mut state,
+            VideoAction::Event(VideoEvent::FrameReady { session: stale }),
+        );
         video(
             &mut state,
             VideoAction::Event(VideoEvent::Ended { session: stale }),
@@ -539,8 +566,7 @@ mod tests {
     fn pausing_stops_the_audio_and_resuming_restarts_it_at_the_position() {
         let (mut state, decoder) = with_fake_engine("video_pause");
         let path = playing_video_with_audio(&mut state, &decoder);
-        let session = session(&state);
-        video(&mut state, frame(session, 1_520));
+        frame(&mut state, 1_520);
 
         video(&mut state, VideoAction::TogglePlay);
         assert!(!state.video.as_ref().expect("viewer").playing);
@@ -556,8 +582,7 @@ mod tests {
     fn muting_stops_the_audio_and_unmuting_restarts_it() {
         let (mut state, decoder) = with_fake_engine("video_mute");
         let path = playing_video_with_audio(&mut state, &decoder);
-        let session = session(&state);
-        video(&mut state, frame(session, 600));
+        frame(&mut state, 600);
 
         video(&mut state, VideoAction::ToggleMute);
         assert!(wait_until(|| decoder.live_paths().is_empty()));
@@ -598,7 +623,7 @@ mod tests {
         let (mut state, _decoder) = with_fake_engine("video_ended");
         open_video(&mut state);
         let first = session(&state);
-        video(&mut state, frame(first, 2_960));
+        frame(&mut state, 2_960);
         video(
             &mut state,
             VideoAction::Event(VideoEvent::Ended { session: first }),
@@ -614,6 +639,40 @@ mod tests {
         assert!(viewer.playing);
         assert_eq!(viewer.position_ms, 0);
         assert_ne!(session(&state), first);
+    }
+
+    #[test]
+    fn replaying_a_video_starts_its_audio_once() {
+        let (mut state, decoder) = with_fake_engine("video_replay_audio");
+        playing_video_with_audio(&mut state, &decoder);
+        let first = session(&state);
+        video(
+            &mut state,
+            VideoAction::Event(VideoEvent::Ended { session: first }),
+        );
+
+        video(&mut state, VideoAction::TogglePlay);
+        ready(&mut state, true);
+
+        assert!(wait_until(|| decoder.opened().len() >= 2));
+        assert_eq!(decoder.opened().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_video_audio_keeps_the_picture_playing() {
+        let (mut state, decoder) = with_fake_engine("video_audio_failed");
+        playing_video_with_audio(&mut state, &decoder);
+        let session = state.playback_engine.session();
+
+        let _ = state.update(Message::PlaybackFailed {
+            session,
+            error: PlaybackError::Device("unplugged".to_string()),
+        });
+
+        let viewer = state.video.as_ref().expect("viewer");
+        assert!(viewer.playing);
+        assert!(!state.video_audio_active());
+        assert_eq!(state.toast_error, None);
     }
 
     #[test]

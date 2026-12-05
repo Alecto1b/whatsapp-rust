@@ -3,11 +3,10 @@ use portable_atomic::{AtomicBool, Ordering};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use wacore::time::Instant;
 
-const CLOCK_POLL: Duration = Duration::from_millis(10);
 const MAX_FPS: f64 = 60.0;
 const RGBA_BYTES: usize = 4;
 
@@ -43,7 +42,7 @@ pub struct VideoFrame {
 #[derive(Debug, Clone)]
 pub enum VideoEvent {
     Ready { session: u64, info: VideoInfo },
-    Frame { session: u64, frame: VideoFrame },
+    FrameReady { session: u64 },
     Ended { session: u64 },
     Failed { session: u64, error: VideoError },
 }
@@ -52,7 +51,7 @@ impl VideoEvent {
     pub fn session(&self) -> u64 {
         match self {
             Self::Ready { session, .. }
-            | Self::Frame { session, .. }
+            | Self::FrameReady { session }
             | Self::Ended { session }
             | Self::Failed { session, .. } => *session,
         }
@@ -235,7 +234,9 @@ pub struct VideoRequest {
 struct Shared {
     stop: AtomicBool,
     clock: Mutex<VideoClock>,
+    clock_changed: Condvar,
     child: Mutex<Option<Child>>,
+    frame: Mutex<Option<VideoFrame>>,
 }
 
 impl Shared {
@@ -243,7 +244,9 @@ impl Shared {
         Self {
             stop: AtomicBool::new(false),
             clock: Mutex::new(VideoClock::started(start_ms, Instant::now())),
+            clock_changed: Condvar::new(),
             child: Mutex::new(None),
+            frame: Mutex::new(None),
         }
     }
 
@@ -255,13 +258,35 @@ impl Shared {
         self.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn frame(&self) -> MutexGuard<'_, Option<VideoFrame>> {
+        self.frame.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn update_clock(&self, change: impl FnOnce(VideoClock, Instant) -> VideoClock) {
         let mut clock = self.clock();
         *clock = change(*clock, Instant::now());
+        self.clock_changed.notify_all();
     }
 
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _clock = self.clock();
+        self.clock_changed.notify_all();
+    }
+
+    /// Replaces any frame the UI has not taken yet. Returns whether the slot was empty, the only
+    /// case that needs a `FrameReady`, so the UI never has more than one tick and one frame
+    /// waiting however far it lags behind.
+    fn offer_frame(&self, frame: VideoFrame) -> bool {
+        self.frame().replace(frame).is_none()
+    }
+
+    fn take_frame(&self) -> Option<VideoFrame> {
+        self.frame().take()
     }
 }
 
@@ -280,8 +305,7 @@ impl Drop for Reaper {
 #[derive(Clone)]
 pub struct VideoEvents {
     session: u64,
-    control: async_channel::Receiver<VideoEvent>,
-    frames: async_channel::Receiver<VideoEvent>,
+    events: async_channel::Receiver<VideoEvent>,
 }
 
 impl VideoEvents {
@@ -290,15 +314,12 @@ impl VideoEvents {
     }
 
     pub fn stream(&self) -> impl futures::Stream<Item = VideoEvent> + Send + use<> {
-        futures::stream::select(self.control.clone(), self.frames.clone())
+        self.events.clone()
     }
 
     #[cfg(test)]
     pub fn try_recv(&self) -> Option<VideoEvent> {
-        self.control
-            .try_recv()
-            .or_else(|_| self.frames.try_recv())
-            .ok()
+        self.events.try_recv().ok()
     }
 }
 
@@ -308,39 +329,39 @@ pub struct VideoPlayback {
     events: VideoEvents,
 }
 
+#[derive(Clone)]
 struct Senders {
     session: u64,
-    control: async_channel::Sender<VideoEvent>,
-    frames: async_channel::Sender<VideoEvent>,
+    events: async_channel::Sender<VideoEvent>,
 }
 
 impl Senders {
-    fn control(&self, event: VideoEvent) {
-        let _ = self.control.try_send(event);
+    fn send(&self, event: VideoEvent) -> bool {
+        self.events.try_send(event).is_ok()
     }
 
     fn fail(&self, error: VideoError) {
-        self.control(VideoEvent::Failed {
+        self.send(VideoEvent::Failed {
             session: self.session,
             error,
+        });
+    }
+
+    fn ended(&self) {
+        self.send(VideoEvent::Ended {
+            session: self.session,
         });
     }
 }
 
 fn channels(session: u64) -> (Senders, VideoEvents) {
-    let (control_tx, control) = async_channel::unbounded();
-    let (frames_tx, frames) = async_channel::bounded(1);
+    let (sender, events) = async_channel::unbounded();
     (
         Senders {
             session,
-            control: control_tx,
-            frames: frames_tx,
+            events: sender,
         },
-        VideoEvents {
-            session,
-            control,
-            frames,
-        },
+        VideoEvents { session, events },
     )
 }
 
@@ -348,12 +369,14 @@ impl VideoPlayback {
     pub fn open(decoder: VideoDecoder, request: VideoRequest) -> Self {
         let shared = Arc::new(Shared::new(request.start_ms));
         let (senders, events) = channels(request.session);
+        let on_spawn_error = senders.clone();
         let worker = Arc::clone(&shared);
         let spawned = std::thread::Builder::new()
             .name("wa-video-decode".to_string())
             .spawn(move || decode(decoder, &request, worker, &senders));
         if let Err(err) = spawned {
             log::error!("could not start the video decode thread: {err}");
+            on_spawn_error.fail(VideoError::Decode(err.to_string()));
         }
         Self { shared, events }
     }
@@ -364,6 +387,15 @@ impl VideoPlayback {
 
     pub fn events(&self) -> VideoEvents {
         self.events.clone()
+    }
+
+    pub fn take_frame(&self) -> Option<VideoFrame> {
+        self.shared.take_frame()
+    }
+
+    #[cfg(test)]
+    pub fn offer_frame(&self, frame: VideoFrame) -> bool {
+        self.shared.offer_frame(frame)
     }
 
     pub fn sync(&self, position_ms: u64) {
@@ -383,7 +415,7 @@ impl VideoPlayback {
 
 impl Drop for VideoPlayback {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.request_stop();
         if let Some(child) = self.shared.child().as_mut() {
             let _ = child.kill();
         }
@@ -466,7 +498,7 @@ fn decode(decoder: VideoDecoder, request: &VideoRequest, shared: Arc<Shared>, se
         Ok(info) => info,
         Err(error) => return senders.fail(error),
     };
-    senders.control(VideoEvent::Ready {
+    senders.send(VideoEvent::Ready {
         session: request.session,
         info,
     });
@@ -479,21 +511,22 @@ fn decode(decoder: VideoDecoder, request: &VideoRequest, shared: Arc<Shared>, se
     };
     shared.update_clock(|clock, now| clock.synced(request.start_ms, now));
     let outcome = pump_frames(stdout, size, fps, request.start_ms, shared, senders);
+    finish(outcome, shared, senders);
+}
+
+fn finish(outcome: Pumped, shared: &Shared, senders: &Senders) {
     if shared.stopped() {
         return;
     }
     match outcome {
-        Pumped::Ended { frames } => {
-            let status = shared.child().as_mut().map(Child::wait);
-            match status {
-                Some(Ok(status)) if frames == 0 && !status.success() => {
-                    senders.fail(decode_failure(status));
-                }
-                _ => senders.control(VideoEvent::Ended {
-                    session: request.session,
-                }),
+        Pumped::Ended { frames: 0 } => {
+            let child = shared.child().take();
+            match child.map(|mut child| child.wait()) {
+                Some(Ok(status)) if !status.success() => senders.fail(decode_failure(status)),
+                _ => senders.ended(),
             }
         }
+        Pumped::Ended { .. } => senders.ended(),
         Pumped::Stopped => {}
         Pumped::Failed(error) => senders.fail(error),
     }
@@ -514,22 +547,35 @@ fn frame_due_ms(start_ms: u64, index: u64, fps: f64) -> u64 {
 }
 
 fn wait_until_due(shared: &Shared, due_ms: u64) -> bool {
+    let mut clock = shared.clock();
     loop {
         if shared.stopped() {
             return false;
         }
-        let now_ms = shared.clock().at(Instant::now());
+        let now_ms = clock.at(Instant::now());
         if now_ms >= due_ms {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(due_ms - now_ms).min(CLOCK_POLL));
+        clock = if clock.running {
+            let wait = Duration::from_millis(due_ms - now_ms);
+            shared
+                .clock_changed
+                .wait_timeout(clock, wait)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0
+        } else {
+            shared
+                .clock_changed
+                .wait(clock)
+                .unwrap_or_else(PoisonError::into_inner)
+        };
     }
 }
 
-/// Reads each frame only once it is due, so the pipeline holds at most the frame in the
-/// channel plus the one on screen.
+/// Reads each frame only once it is due and leaves it in the shared slot, replacing a frame the
+/// UI has not taken yet, so at most that frame and the one on screen are held in memory.
 fn pump_frames(
-    mut stdout: ChildStdout,
+    mut stdout: impl Read,
     size: (u32, u32),
     fps: f64,
     start_ms: u64,
@@ -557,11 +603,10 @@ fn pump_frames(
             rgba: Bytes::from(rgba),
             position_ms,
         };
-        let sent = senders.frames.force_send(VideoEvent::Frame {
+        let ready = VideoEvent::FrameReady {
             session: senders.session,
-            frame,
-        });
-        if sent.is_err() {
+        };
+        if shared.offer_frame(frame) && !senders.send(ready) {
             return Pumped::Stopped;
         }
         frames += 1;
@@ -758,5 +803,69 @@ At least one output file must be specified
 
         assert!(wait_until(|| thread.is_finished()));
         assert!(!proc_dir.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_the_playback_does_not_wait_for_a_decoder_that_is_exiting() {
+        let shared = Arc::new(Shared::new(0));
+        let mut child = Command::new("sh")
+            .args(["-c", "exec 1>&-; sleep 2"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let stdout = child.stdout.take().expect("stdout");
+        *shared.child() = Some(child);
+        let (senders, events) = channels(1);
+        let worker = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let reaper = Reaper(worker);
+            let outcome = pump_frames(stdout, (2, 2), 25.0, 0, &reaper.0, &senders);
+            finish(outcome, &reaper.0, &senders);
+        });
+        std::thread::sleep(Duration::from_millis(300));
+
+        let dropping = Instant::now();
+        drop(VideoPlayback { shared, events });
+
+        assert!(dropping.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn frames_nobody_takes_leave_one_tick_and_only_the_latest_frame() {
+        let shared = Shared::new(10_000);
+        let (senders, events) = channels(3);
+        let frame_len = 2 * 2 * RGBA_BYTES;
+        let decoded: Vec<u8> = (0..5u8)
+            .flat_map(|index| std::iter::repeat_n(index, frame_len))
+            .collect();
+
+        let outcome = pump_frames(decoded.as_slice(), (2, 2), 25.0, 0, &shared, &senders);
+
+        assert!(matches!(outcome, Pumped::Ended { frames: 5 }));
+        assert!(matches!(
+            events.try_recv(),
+            Some(VideoEvent::FrameReady { session: 3 })
+        ));
+        assert!(events.try_recv().is_none());
+        let latest = shared.take_frame().expect("pending frame");
+        assert_eq!(latest.rgba.as_ref(), [4; 16]);
+        assert_eq!(latest.position_ms, frame_due_ms(0, 4, 25.0));
+        assert!(shared.take_frame().is_none());
+    }
+
+    #[test]
+    fn dropping_a_paused_playback_wakes_the_decoder_waiting_for_its_next_frame() {
+        let shared = Arc::new(Shared::new(0));
+        shared.update_clock(VideoClock::paused);
+        let (_senders, events) = channels(1);
+        let worker = Arc::clone(&shared);
+        let thread = std::thread::spawn(move || wait_until_due(&worker, 1_000));
+        std::thread::sleep(Duration::from_millis(50));
+
+        drop(VideoPlayback { shared, events });
+
+        assert!(wait_until(|| thread.is_finished()));
+        assert!(!thread.join().expect("decoder thread"));
     }
 }

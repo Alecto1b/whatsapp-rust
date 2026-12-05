@@ -4,21 +4,44 @@ use super::overlays::{progress_bar, viewer_button};
 use super::{FONT_MEDIUM, format_chat_timestamp};
 use crate::backend::video::fit_within;
 use crate::model::ThemeMode;
-use crate::state::Message;
 use crate::state::video::{VideoAction, VideoViewer};
+use crate::state::{AppState, Message};
 use crate::theme::{Icon, layout, spacing, typography, video};
 use iced::alignment::Vertical;
 use iced::widget::{column, container, image, mouse_area, opaque, row, space, stack, text};
 use iced::{Alignment, Background, ContentFit, Element, Length};
+use std::path::Path;
 
 fn clock(position_ms: u64) -> String {
     format_duration(u32::try_from(position_ms / 1_000).unwrap_or(u32::MAX))
 }
 
-fn header<'a>(mode: ThemeMode, viewer: &'a VideoViewer) -> Element<'a, Message> {
+/// Group senders have no avatar data here, so they get the placeholder the timeline shows them.
+fn sender_avatar<'a>(
+    state: &'a AppState,
+    viewer: &VideoViewer,
+) -> (AvatarSubject, Option<&'a Path>) {
+    if viewer.from_me {
+        return (
+            AvatarSubject::Person,
+            state.account.profile_photo.as_deref(),
+        );
+    }
+    state
+        .chats
+        .iter()
+        .find(|chat| chat.id == viewer.chat_id && !chat.is_group)
+        .map_or((AvatarSubject::Person, None), |chat| {
+            (AvatarSubject::of_summary(chat), chat.avatar_path.as_deref())
+        })
+}
+
+fn header<'a>(state: &'a AppState, viewer: &'a VideoViewer) -> Element<'a, Message> {
+    let mode = state.theme_mode;
     let now_ts = wacore::time::now_secs();
+    let (subject, photo) = sender_avatar(state, viewer);
     row![
-        avatar(mode, AvatarSubject::Person, None, layout::AVATAR_HEADER),
+        avatar(mode, subject, photo, layout::AVATAR_HEADER),
         column![
             text(viewer.title.as_ref())
                 .size(typography::SECTION_TITLE)
@@ -75,11 +98,9 @@ fn controls<'a>(mode: ThemeMode, viewer: &VideoViewer) -> Element<'a, Message> {
     .into()
 }
 
-pub fn video_viewer<'a>(
-    mode: ThemeMode,
-    viewer: &'a VideoViewer,
-    bounds: (u32, u32),
-) -> Element<'a, Message> {
+pub fn video_viewer<'a>(state: &'a AppState, viewer: &'a VideoViewer) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let bounds = state.video_bounds();
     let (width, height) = viewer.picture.as_ref().map_or(bounds, |picture| {
         fit_within((picture.width, picture.height), bounds)
     });
@@ -104,7 +125,7 @@ pub fn video_viewer<'a>(
     opaque(
         container(
             column![
-                header(mode, viewer),
+                header(state, viewer),
                 container(stage)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
@@ -123,8 +144,10 @@ pub fn video_viewer<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::avatar::AvatarSubject;
     use super::super::root;
     use super::super::test_support::{demo_state, interact};
+    use super::sender_avatar;
     use crate::backend::playback::fake::{FakeDecoder, engine};
     use crate::backend::video::VideoFrame;
     use crate::model::{ChatId, MediaDownloadState, MessageContent};
@@ -156,6 +179,31 @@ mod tests {
         let viewer = state.video.as_ref().expect("viewer");
         assert_eq!(viewer.message_id.as_ref(), "cl-2");
         let _ = state.update(Message::Video(VideoAction::Close));
+    }
+
+    #[test]
+    fn the_header_shows_the_avatar_of_whoever_sent_the_video() {
+        let mut state = demo_state("video_view_avatar");
+        let photo = PathBuf::from("/tmp/wa-video-view-me.jpg");
+        state.account.profile_photo = Some(photo.clone());
+        let frame = || VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![0; 16].into(),
+            position_ms: 0,
+        };
+        let from_contact = VideoViewer::preview("Clara", VideoPicture::from(frame()), 0, 1_000);
+        let from_me =
+            VideoViewer::preview("You", VideoPicture::from(frame()), 0, 1_000).sent_by_me();
+
+        assert!(matches!(
+            sender_avatar(&state, &from_contact),
+            (AvatarSubject::Initial { letter: 'C', .. }, None)
+        ));
+        assert_eq!(
+            sender_avatar(&state, &from_me),
+            (AvatarSubject::Person, Some(photo.as_path()))
+        );
     }
 
     #[test]

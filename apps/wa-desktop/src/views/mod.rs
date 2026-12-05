@@ -73,7 +73,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         state
             .video
             .as_ref()
-            .map(|viewer| video_viewer::video_viewer(mode, viewer, state.video_bounds())),
+            .map(|viewer| video_viewer::video_viewer(state, viewer)),
         conversation_dialogs::view(state),
         dialogs::view(state),
         status_compose::view(state),
