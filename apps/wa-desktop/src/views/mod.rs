@@ -25,6 +25,7 @@ mod popover;
 mod rich_text;
 pub mod secondary;
 pub mod settings;
+mod spinner;
 mod status_compose;
 #[cfg(test)]
 mod test_support;

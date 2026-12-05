@@ -103,6 +103,13 @@ fn render_parity_snapshots() {
         render_png(&state, size, &path).expect("render");
     }
 
+    let mut loading_state = sized_demo_state("parity_history_loading", ThemeMode::Dark, true, size);
+    loading_state.loading_older_messages = true;
+    loading_state.messages.truncate(6);
+    loading_state.spinner_frame = 3;
+    let path = dir.join(format!("history_loading_{}x{}_dark.png", size.0, size.1));
+    render_png(&loading_state, size, &path).expect("render");
+
     let mut status_state = sized_demo_state("parity_status", ThemeMode::Dark, false, size);
     let _ = status_state.update(Message::SelectNavTab(NavTab::Status));
     let path = dir.join(format!("status_{}x{}_dark.png", size.0, size.1));

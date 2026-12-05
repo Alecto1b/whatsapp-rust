@@ -53,9 +53,12 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use wacore::time::Instant;
 
 const GROUP_WINDOW_SECS: i64 = 300;
 const OLDER_HISTORY_PAGE_SIZE: usize = 40;
+const OLDER_HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
+const SPINNER_FRAME_MS: u64 = 50;
 const MEMORY_POLL_INTERVAL_SECS: u64 = 5;
 const TYPING_FRAME_MS: u64 = 300;
 const STATUS_TICK_MS: u64 = 50;
@@ -165,6 +168,7 @@ pub enum Message {
     TimelineScrolled(f32),
     JumpToBottom,
     AnimationTick,
+    SpinnerTick,
     MarkAllRead,
     OpenSettingsPage(SettingsPage),
     NewChatQueryChanged(String),
@@ -240,6 +244,8 @@ pub struct AppState {
     pub messages: Vec<UiMessage>,
     pub has_more_local_messages: bool,
     pub loading_older_messages: bool,
+    older_history_deadline: Option<Instant>,
+    pub spinner_frame: u8,
     pub composer: TextBuffer,
     pub composer_mode: ComposerMode,
     pub expression_tab: ExpressionTab,
@@ -374,6 +380,8 @@ impl AppState {
             messages: Vec::new(),
             has_more_local_messages: false,
             loading_older_messages: false,
+            older_history_deadline: None,
+            spinner_frame: 0,
             composer: TextBuffer::default(),
             composer_mode: ComposerMode::Normal,
             expression_tab: ExpressionTab::default(),
@@ -749,6 +757,7 @@ impl AppState {
             Message::AnimationTick => {
                 self.animation_frame = self.animation_frame.wrapping_add(1);
             }
+            Message::SpinnerTick => self.handle_spinner_tick(Instant::now()),
             Message::MarkAllRead => self.handle_mark_all_read(),
             Message::OpenSettingsPage(page) => {
                 self.settings_page = page;
@@ -884,6 +893,12 @@ impl AppState {
             subs.push(
                 iced::time::every(Duration::from_millis(TYPING_FRAME_MS))
                     .map(|_| Message::AnimationTick),
+            );
+        }
+        if self.loading_older_messages {
+            subs.push(
+                iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
+                    .map(|_| Message::SpinnerTick),
             );
         }
         if let Some(backend) = &self.backend {
@@ -1314,6 +1329,7 @@ impl AppState {
         }
 
         self.loading_older_messages = true;
+        self.older_history_deadline = None;
         if self.has_more_local_messages {
             self.send_backend(BackendCommand::LoadMessages {
                 chat_id,
@@ -1321,6 +1337,7 @@ impl AppState {
                 limit: OLDER_HISTORY_PAGE_SIZE,
             });
         } else if let Some((oldest_msg_id, oldest_ts)) = oldest {
+            self.older_history_deadline = Some(Instant::now() + OLDER_HISTORY_TIMEOUT);
             self.send_backend(BackendCommand::FetchOlderHistory {
                 chat_id,
                 oldest_msg_id,
@@ -1328,6 +1345,21 @@ impl AppState {
                 count: OLDER_HISTORY_PAGE_SIZE as u32,
             });
         } else {
+            self.loading_older_messages = false;
+        }
+    }
+
+    pub fn can_ask_phone_for_older_messages(&self) -> bool {
+        !self.is_demo_mode() && !self.messages.is_empty()
+    }
+
+    fn handle_spinner_tick(&mut self, now: Instant) {
+        self.spinner_frame = self.spinner_frame.wrapping_add(1);
+        if self
+            .older_history_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.older_history_deadline = None;
             self.loading_older_messages = false;
         }
     }

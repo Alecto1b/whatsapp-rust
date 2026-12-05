@@ -12,6 +12,7 @@ use super::info_drawer::peer_line;
 use super::menus;
 use super::popover::{Anchor, popover};
 use super::rich_text::{self, Segment, TextStyle};
+use super::spinner;
 use crate::model::{
     ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
@@ -383,23 +384,22 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
     let mut feed = column![].width(Length::Fill);
 
-    if state.has_more_local_messages {
-        let load_label = if state.loading_older_messages {
-            "Loading older messages..."
-        } else {
-            "Load older messages"
-        };
-        let mut load_btn = button(
-            text(load_label)
+    if state.loading_older_messages {
+        feed = feed.push(
+            container(spinner::spinner(mode, state.spinner_frame))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding(Padding::from([spacing::SM, 0.0])),
+        );
+    } else if state.has_more_local_messages || state.can_ask_phone_for_older_messages() {
+        let load_btn = button(
+            text("Load older messages")
                 .size(typography::DATE_PILL)
                 .font(medium_font()),
         )
         .padding(Padding::from([6.0, 14.0]))
-        .style(styles::secondary_pill_button(mode));
-
-        if !state.loading_older_messages {
-            load_btn = load_btn.on_press(Message::LoadOlderMessages);
-        }
+        .style(styles::secondary_pill_button(mode))
+        .on_press(Message::LoadOlderMessages);
 
         feed = feed.push(
             container(load_btn)

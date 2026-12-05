@@ -7,17 +7,19 @@ use super::recording::{CameraState, CaptureAction, VoiceState};
 use super::selection::{ForwardAction, SelectionAction};
 use super::shortcuts::Shortcut;
 use super::updates::UpdatesAction;
-use super::{AppState, Message};
+use super::{AppState, Message, OLDER_HISTORY_TIMEOUT};
 use crate::backend::BackendHandle;
 use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
     AppConfig, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
-    RightDrawerMode, ThemeMode,
+    ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::model::{AuthState, BackendCommand, BackendEvent, StatusItem};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use wacore::time::Instant;
 
 fn demo_state(label: &str) -> AppState {
     let dir = temp_dir(label);
@@ -677,4 +679,113 @@ fn shortcuts_stay_dead_without_a_shell() {
     };
     let _ = state.update(Message::Shortcut(Shortcut::Settings));
     assert_eq!(state.nav_tab, crate::model::NavTab::Chats);
+}
+
+fn older_message(chat: &ChatId, id: &str, timestamp: i64) -> UiMessage {
+    UiMessage {
+        id: Arc::from(id),
+        chat_id: chat.clone(),
+        sender_jid: Arc::from("15550100001@s.whatsapp.net"),
+        sender_name: Arc::from("Maya"),
+        sender_color_idx: 1,
+        from_me: false,
+        timestamp,
+        content: MessageContent::Text("older".into()),
+        receipt: ReceiptStatus::Read,
+        is_edited: false,
+        is_starred: false,
+        is_forwarded: false,
+        quoted: None,
+        reactions: Vec::new(),
+    }
+}
+
+fn state_asking_the_phone_for_older_history(
+    label: &str,
+) -> (AppState, async_channel::Receiver<BackendCommand>, ChatId) {
+    let mut state = demo_state(label);
+    state.demo_store = None;
+    state.has_more_local_messages = false;
+    let dir = temp_dir(label);
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+    let chat = state.active_chat_id.clone().expect("open chat");
+    let _ = state.update(Message::LoadOlderMessages);
+    assert!(state.loading_older_messages);
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(BackendCommand::FetchOlderHistory { .. })
+    ));
+    (state, commands, chat)
+}
+
+fn older_history_loaded(chat: &ChatId, messages: Vec<UiMessage>) -> Message {
+    Message::BackendEvent(Box::new(BackendEvent::MessagesLoaded {
+        chat_id: chat.clone(),
+        messages,
+        has_more_local: false,
+        prepend: true,
+    }))
+}
+
+#[test]
+fn older_history_for_another_chat_leaves_the_open_chat_waiting() {
+    let (mut state, _commands, open_chat) = state_asking_the_phone_for_older_history("older_other");
+    let other = ChatId::from(CHAT_OWEN);
+    let before = state.messages.len();
+
+    let _ = state.update(older_history_loaded(
+        &other,
+        vec![older_message(&other, "other-1", 1)],
+    ));
+    assert!(state.loading_older_messages);
+    assert_eq!(state.messages.len(), before);
+
+    let _ = state.update(older_history_loaded(
+        &open_chat,
+        vec![older_message(&open_chat, "older-1", 1)],
+    ));
+    assert!(!state.loading_older_messages);
+    assert_eq!(state.messages.len(), before + 1);
+    assert_eq!(state.messages[0].id.as_ref(), "older-1");
+}
+
+#[test]
+fn an_older_history_response_without_messages_stops_the_spinner() {
+    let (mut state, _commands, open_chat) = state_asking_the_phone_for_older_history("older_empty");
+    let before = state.messages.len();
+
+    let _ = state.update(older_history_loaded(&open_chat, Vec::new()));
+
+    assert!(!state.loading_older_messages);
+    assert_eq!(state.messages.len(), before);
+}
+
+#[test]
+fn an_unanswered_older_history_request_stops_the_spinner_after_the_timeout() {
+    let (mut state, _commands, _chat) = state_asking_the_phone_for_older_history("older_timeout");
+    state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT - Duration::from_secs(1));
+    assert!(state.loading_older_messages);
+
+    state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT);
+    assert!(!state.loading_older_messages);
+}
+
+#[test]
+fn the_timeout_does_not_cut_short_a_page_loaded_from_local_storage() {
+    let mut state = demo_state("older_local");
+    state.demo_store = None;
+    state.has_more_local_messages = true;
+    let dir = temp_dir("older_local_backend");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+
+    let _ = state.update(Message::LoadOlderMessages);
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(BackendCommand::LoadMessages { .. })
+    ));
+    state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT * 2);
+
+    assert!(state.loading_older_messages);
 }

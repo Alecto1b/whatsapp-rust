@@ -69,6 +69,7 @@ pub mod radius {
 }
 
 pub mod layout {
+    pub const HISTORY_SPINNER: f32 = 24.0;
     pub const NAV_RAIL_WIDTH: f32 = 64.0;
     pub const NAV_RAIL_COMPACT_WIDTH: f32 = 56.0;
     pub const HEADER_HEIGHT: f32 = 64.0;
@@ -141,6 +142,7 @@ pub struct WaPalette {
     pub pairing_bg: Color,
     pub pairing_card: Color,
     pub pairing_card_border: Color,
+    pub spinner: Color,
 }
 
 const fn rgb(hex: u32) -> Color {
@@ -210,6 +212,7 @@ pub const DARK_PALETTE: WaPalette = WaPalette {
     pairing_bg: rgb(0x0E0F0F),
     pairing_card: rgb(0x161717),
     pairing_card_border: rgba(0xFFFFFF, 0.12),
+    spinner: rgb(0x5C666B),
 };
 
 pub const LIGHT_PALETTE: WaPalette = WaPalette {
@@ -262,6 +265,7 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     pairing_bg: rgb(0xFCF5EB),
     pairing_card: rgb(0xFFFFFF),
     pairing_card_border: rgb(0x0A0A0A),
+    spinner: rgb(0xB8BBBC),
 };
 
 const DARK_AVATARS: [(Color, Color); AVATAR_COLOR_COUNT] = [
@@ -378,6 +382,7 @@ mod tests {
         assert_rgb_eq(p.text_primary, 0xFAFAFA);
         assert_rgb_eq(p.tick_read, 0x53BDEB);
         assert_rgb_eq(p.danger, 0xFB5061);
+        assert_rgb_eq(p.spinner, 0x5C666B);
         assert!((p.wallpaper_doodle.a - 0.06).abs() < 1e-5);
         assert!((p.border_divider.a - 0.10).abs() < 1e-5);
     }
@@ -402,6 +407,7 @@ mod tests {
         assert_rgb_eq(p.danger, 0xEA0038);
         assert_rgb_eq(p.pairing_bg, 0xFCF5EB);
         assert_rgb_eq(p.pairing_card_border, 0x0A0A0A);
+        assert_rgb_eq(p.spinner, 0xB8BBBC);
     }
 
     #[test]

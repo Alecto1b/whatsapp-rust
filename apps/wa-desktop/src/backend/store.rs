@@ -172,6 +172,7 @@ pub struct HistoryIngestSummary {
     pub messages_ingested: usize,
     pub contacts_updated: usize,
     pub statuses_ingested: usize,
+    pub chats_with_messages: Vec<ChatId>,
 }
 
 #[derive(Debug, Clone)]
@@ -546,6 +547,11 @@ impl UiCacheStore {
             let msg_count = self.ingest_single_conversation(&conv, own_jid)?;
             summary.conversations_ingested += 1;
             summary.messages_ingested += msg_count;
+            if msg_count > 0 {
+                summary
+                    .chats_with_messages
+                    .push(ChatId::from(conv.id.as_str()));
+            }
             drop(conv);
         }
 

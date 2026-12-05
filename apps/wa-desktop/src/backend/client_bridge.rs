@@ -15,6 +15,7 @@ use crate::model::{
 use std::path::PathBuf;
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
+use wacore::time::Instant;
 use wacore::types::events::{Event, EventHandler, EventInterest, EventKind};
 use wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use wacore_binary::{Jid, JidExt};
@@ -36,8 +37,13 @@ mod avatars;
 mod dispatch;
 mod inbound;
 mod names;
+mod older_history;
 mod send;
 mod social;
+
+use older_history::{
+    HistorySyncKind, PendingOlderHistories, PendingOlderHistory, history_sync_kind,
+};
 
 const STATUS_LIFETIME_SECS: i64 = 24 * 60 * 60;
 
@@ -168,6 +174,7 @@ struct BridgeContext {
     active_archived: bool,
     calls: Option<CallController>,
     requested_avatars: avatars::RequestedAvatars,
+    pending_older_history: PendingOlderHistories,
 }
 
 impl BridgeContext {
@@ -422,11 +429,15 @@ impl BridgeContext {
                 self.emit_current_chats_page().await;
             }
             Event::HistorySync(lazy_sync) => {
+                let kind = history_sync_kind(lazy_sync.sync_type());
+                let session_id = lazy_sync.peer_data_request_session_id().map(str::to_owned);
                 let progress = lazy_sync.progress().unwrap_or(50).min(100) as u8;
-                self.emit(BackendEvent::AuthChanged(AuthState::Syncing {
-                    progress,
-                    label: format!("Importing message history ({progress}%)..."),
-                }));
+                if kind == HistorySyncKind::Bootstrap {
+                    self.emit(BackendEvent::AuthChanged(AuthState::Syncing {
+                        progress,
+                        label: format!("Importing message history ({progress}%)..."),
+                    }));
+                }
                 let store = self.store.clone();
                 let sync_clone = (**lazy_sync).clone();
                 let own_jid = self.own_jid_string();
@@ -447,16 +458,32 @@ impl BridgeContext {
                         if summary.statuses_ingested > 0 {
                             self.emit_statuses_loaded().await;
                         }
-                        if progress >= 100 {
-                            self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
+                        match kind {
+                            HistorySyncKind::Bootstrap if progress >= 100 => {
+                                self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
+                            }
+                            HistorySyncKind::Bootstrap => {}
+                            HistorySyncKind::OnDemand => {
+                                self.release_older_history(
+                                    session_id.as_deref(),
+                                    &summary.chats_with_messages,
+                                )
+                                .await;
+                            }
                         }
                     }
                     Ok(Err(err)) => {
                         log::warn!("history sync ingest failed: {err}");
                         self.emit_error(err);
+                        if kind == HistorySyncKind::OnDemand {
+                            self.release_older_history(session_id.as_deref(), &[]).await;
+                        }
                     }
                     Err(err) => {
                         log::warn!("history sync join error: {err}");
+                        if kind == HistorySyncKind::OnDemand {
+                            self.release_older_history(session_id.as_deref(), &[]).await;
+                        }
                     }
                 }
             }
@@ -1089,7 +1116,7 @@ impl BridgeContext {
                 oldest_ts,
                 count,
             } => {
-                let Some(ref client) = self.client else {
+                let Some(client) = self.client.clone() else {
                     return true;
                 };
                 let Ok(jid) = chat_id.as_str().parse::<Jid>() else {
@@ -1105,17 +1132,36 @@ impl BridgeContext {
                 .ok()
                 .flatten()
                 .unwrap_or(false);
+                let count = count.min(100);
+                let request_id = client.generate_message_id();
+                self.pending_older_history.insert(
+                    request_id.as_str().to_owned(),
+                    PendingOlderHistory {
+                        chat_id: chat_id.clone(),
+                        before_ts: oldest_ts,
+                        limit: count as usize,
+                        requested_at: Instant::now(),
+                    },
+                );
                 if let Err(err) = client
-                    .fetch_message_history(
+                    .fetch_message_history_with_id(
                         &jid,
                         oldest_msg_id.as_ref(),
                         from_me,
                         oldest_ts.saturating_mul(1000),
-                        count.min(100) as i32,
+                        count as i32,
+                        &request_id,
                     )
                     .await
                 {
+                    self.pending_older_history.remove(request_id.as_str());
                     self.emit_error(AppError::Protocol(format!("fetch older history: {err}")));
+                    self.emit(BackendEvent::MessagesLoaded {
+                        chat_id,
+                        messages: Vec::new(),
+                        has_more_local: false,
+                        prepend: true,
+                    });
                 }
             }
             BackendCommand::SearchMessagesInChat {
@@ -2050,6 +2096,7 @@ pub async fn run_bridge(
         active_archived: false,
         calls: None,
         requested_avatars: Default::default(),
+        pending_older_history: Default::default(),
     };
 
     loop {
