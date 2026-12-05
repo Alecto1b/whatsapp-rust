@@ -39,6 +39,7 @@ mod inbound;
 mod names;
 mod older_history;
 mod send;
+mod session_end;
 mod social;
 
 use older_history::{
@@ -178,6 +179,33 @@ struct BridgeContext {
 }
 
 impl BridgeContext {
+    fn new(
+        config: AppConfig,
+        store: UiCacheStore,
+        media_cache: MediaCache,
+        evt_tx: async_channel::Sender<BackendEvent>,
+        sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+    ) -> Self {
+        Self {
+            config,
+            store,
+            media_cache,
+            http_client: Arc::new(UreqHttpClient::new()),
+            evt_tx,
+            sdk_evt_tx,
+            bot_handle: None,
+            client: None,
+            pairing: PairingUiState::default(),
+            self_about: String::new(),
+            active_filter: ChatFilter::All,
+            active_search: String::new(),
+            active_archived: false,
+            calls: None,
+            requested_avatars: Default::default(),
+            pending_older_history: Default::default(),
+        }
+    }
+
     fn emit(&self, event: BackendEvent) {
         if let Err(err) = self.evt_tx.try_send(event) {
             log::warn!("backend event queue full/closed: {err}");
@@ -386,9 +414,7 @@ impl BridgeContext {
                 }));
             }
             Event::LoggedOut(info) => {
-                self.emit(BackendEvent::AuthChanged(AuthState::LoggedOut {
-                    reason: format!("{:?}", info.reason),
-                }));
+                self.end_session(format!("{:?}", info.reason)).await;
             }
             Event::StreamReplaced(_) => {
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
@@ -404,6 +430,7 @@ impl BridgeContext {
                 }));
             }
             Event::TemporaryBan(ban) => {
+                self.shutdown_bot().await;
                 self.emit(BackendEvent::AuthChanged(AuthState::LoggedOut {
                     reason: format!("Temporarily banned: {}", ban.code),
                 }));
@@ -1943,15 +1970,7 @@ impl BridgeContext {
                 let stats = self.sample_memory_stats().await;
                 self.emit(BackendEvent::MemoryStatsUpdated(stats));
             }
-            BackendCommand::Logout => {
-                if let Some(ref client) = self.client {
-                    let _ = client.logout().await;
-                }
-                self.shutdown_bot().await;
-                self.emit(BackendEvent::AuthChanged(AuthState::LoggedOut {
-                    reason: "Logged out by user".to_string(),
-                }));
-            }
+            BackendCommand::Logout => self.log_out().await,
             BackendCommand::Shutdown => {
                 self.shutdown_bot().await;
                 return false;
@@ -2085,24 +2104,7 @@ pub async fn run_bridge(
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
     let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
-    let mut ctx = BridgeContext {
-        config,
-        store,
-        media_cache,
-        http_client: Arc::new(UreqHttpClient::new()),
-        evt_tx,
-        sdk_evt_tx,
-        bot_handle: None,
-        client: None,
-        pairing: PairingUiState::default(),
-        self_about: String::new(),
-        active_filter: ChatFilter::All,
-        active_search: String::new(),
-        active_archived: false,
-        calls: None,
-        requested_avatars: Default::default(),
-        pending_older_history: Default::default(),
-    };
+    let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
 
     loop {
         tokio::select! {

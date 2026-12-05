@@ -722,6 +722,7 @@ pub enum BackendEvent {
     MessagesPreloaded(Vec<MessagePage>),
     MessageUpserted(Box<UiMessage>),
     LiveMessageReceived(Box<UiMessage>),
+    AccountRemoved,
     MessageSentConfirmed {
         chat_id: ChatId,
         temp_id: Arc<str>,

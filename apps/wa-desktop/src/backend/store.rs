@@ -199,6 +199,12 @@ pub enum ExtractedProtoAction {
 }
 
 #[derive(QueryableByName)]
+struct TableName {
+    #[diesel(sql_type = Text)]
+    name: String,
+}
+
+#[derive(QueryableByName)]
 struct ChatRow {
     #[diesel(sql_type = Text)]
     jid: String,
@@ -517,6 +523,24 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
+    }
+
+    pub fn wipe_account_data(&self) -> Result<(), crate::model::AppError> {
+        let mut conn = self.conn()?;
+        let tables: Vec<TableName> = sql_query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .load(&mut conn)
+        .map_err(|e| crate::model::AppError::Database(format!("list tables: {e}")))?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            tables.iter().try_for_each(|table| {
+                sql_query(format!("DELETE FROM \"{}\"", table.name))
+                    .execute(conn)
+                    .map(|_| ())
+            })
+        })
+        .and_then(|()| conn.batch_execute("VACUUM"))
+        .map_err(|e| crate::model::AppError::Database(format!("wipe ui_cache: {e}")))
     }
 
     pub fn db_size_bytes(&self) -> u64 {

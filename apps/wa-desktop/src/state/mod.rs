@@ -13,6 +13,7 @@ pub mod preferences;
 mod preload;
 pub mod recording;
 pub mod selection;
+mod session_end;
 pub mod shortcuts;
 pub mod text_buffer;
 pub mod updates;
@@ -2415,6 +2416,7 @@ impl AppState {
                 self.refresh_local_memory_stats();
             }
             BackendEvent::LiveMessageReceived(msg) => self.notify_incoming(&msg),
+            BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::MessageSentConfirmed {
                 chat_id,
                 temp_id,

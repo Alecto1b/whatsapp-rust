@@ -204,6 +204,20 @@ impl MediaCache {
             .get(key)
     }
 
+    pub fn erase(&self) -> Result<(), AppError> {
+        *self
+            .lru
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            MediaImageLru::new(MEDIA_LRU_BUDGET_BYTES);
+        [&self.files_dir, &self.thumbs_dir, &self.avatars_dir]
+            .into_iter()
+            .try_for_each(|dir| {
+                std::fs::read_dir(dir)?.try_for_each(|entry| std::fs::remove_file(entry?.path()))
+            })
+            .map_err(|e: std::io::Error| AppError::Io(format!("erase media: {e}")))
+    }
+
     pub fn clear_chat_previews(&self, chat_id: Option<&ChatId>) {
         self.lru
             .lock()

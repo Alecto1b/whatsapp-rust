@@ -1,0 +1,65 @@
+use super::{Library, NavTab};
+use crate::model::ChatFilter;
+
+impl super::AppState {
+    pub(super) fn forget_account(&mut self) {
+        self.stop_playback();
+        self.handle_close_active_chat();
+        for chat_id in self.alerted_chats.keys() {
+            self.notifier.close_chat(chat_id);
+        }
+        self.alerted_chats.clear();
+        self.warm.clear();
+        self.chats.clear();
+        self.archived_count = 0;
+        self.total_unread = 0;
+        self.nav_tab = NavTab::Chats;
+        self.chat_filter = ChatFilter::All;
+        self.search_query.clear();
+        self.new_chat_query.clear();
+        self.statuses.clear();
+        self.active_status_id = None;
+        self.channels.clear();
+        self.communities.clear();
+        self.starred_messages.clear();
+        self.library = Library::default();
+        self.profile_name_draft.clear();
+        self.profile_about_draft.clear();
+        self.account.privacy.clear();
+        self.account.blocked.clear();
+        self.account.profile_photo = None;
+        self.refresh_local_memory_stats();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::{BackendEvent, ThemeMode};
+    use crate::state::Message;
+    use crate::views::test_support::demo_state_with;
+
+    #[test]
+    fn removing_the_account_clears_everything_that_belonged_to_it() {
+        let mut state = demo_state_with("forget_account", ThemeMode::Dark, true);
+        state.profile_name_draft = "Maya Chen".to_string();
+        state.search_query = "maya".to_string();
+        assert!(!state.chats.is_empty());
+        assert!(!state.messages.is_empty());
+        assert!(!state.statuses.is_empty());
+
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::AccountRemoved,
+        )));
+
+        assert!(state.chats.is_empty());
+        assert!(state.messages.is_empty());
+        assert!(state.statuses.is_empty());
+        assert!(state.starred_messages.is_empty());
+        assert!(state.channels.is_empty());
+        assert!(state.library.contacts.is_empty());
+        assert_eq!(state.active_chat_id, None);
+        assert_eq!(state.total_unread, 0);
+        assert!(state.profile_name_draft.is_empty());
+        assert!(state.search_query.is_empty());
+    }
+}
