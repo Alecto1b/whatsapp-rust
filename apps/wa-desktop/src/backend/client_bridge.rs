@@ -4,7 +4,7 @@ use crate::backend::media_cache::MediaCache;
 use crate::backend::sample_process_memory;
 use crate::backend::store::{
     ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore, extract_proto_message,
-    fallback_display_name, phone_display_from_jid,
+    fallback_display_name, phone_display_from_jid, revoked_message_id,
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
@@ -271,6 +271,19 @@ impl BridgeContext {
         }
     }
 
+    async fn remove_status(&self, status_id: &str, author: &Jid) {
+        let (id, author) = (status_id.to_string(), author.to_non_ad_string());
+        let removed_id: Arc<str> = Arc::from(status_id);
+        match self
+            .with_store(move |store| store.delete_status(&id, &author))
+            .await
+        {
+            Ok(true) => self.emit(BackendEvent::StatusRemoved(removed_id)),
+            Ok(false) => {}
+            Err(err) => self.emit_error(err),
+        }
+    }
+
     async fn emit_statuses_loaded(&self) {
         let oldest = wacore::time::now_secs() - STATUS_LIFETIME_SECS;
         match self
@@ -526,7 +539,9 @@ impl BridgeContext {
                 for inbound in batch.iter() {
                     let chat_str = inbound.info.source.chat.to_non_ad_string();
                     if chat_str == "status@broadcast" {
-                        if let Some(status) = inbound_to_status(inbound) {
+                        if let Some(id) = revoked_message_id(inbound.message.get_base_message()) {
+                            self.remove_status(id, &inbound.info.source.sender).await;
+                        } else if let Some(status) = inbound_to_status(inbound) {
                             let stored = status.clone();
                             match self
                                 .with_store(move |store| store.upsert_status(&stored))
@@ -2324,7 +2339,61 @@ fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<
 
 #[cfg(test)]
 mod tests {
+    use super::session_end::tests::{linked_account, run};
     use super::*;
+    use wacore::types::events::{BatchOrigin, InboundMessage, MessageBatch};
+    use wacore::types::message::{MessageInfo, MessageSource};
+
+    fn status_revoke(id: &str, sender: &str) -> Arc<Event> {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.to_string());
+        let mut revoke = wa::message::ProtocolMessage::default();
+        revoke.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        revoke.key = MessageField::some(key);
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some(revoke);
+        let info = MessageInfo {
+            id: "revoke-1".into(),
+            source: MessageSource {
+                chat: "status@broadcast".parse().expect("chat"),
+                sender: sender.parse().expect("sender"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let inbound = InboundMessage::builder()
+            .message(Arc::new(message))
+            .info(Arc::new(info))
+            .build();
+        Arc::new(Event::Messages(
+            MessageBatch::builder()
+                .messages(Arc::from(vec![inbound]))
+                .origin(BatchOrigin::Live)
+                .build(),
+        ))
+    }
+
+    #[test]
+    fn a_status_its_author_deleted_disappears() {
+        let mut account = linked_account("status_revoked");
+
+        run(account
+            .ctx
+            .handle_sdk_event(status_revoke("s-1", "15550100999@s.whatsapp.net")));
+        assert_eq!(account.ctx.store.load_statuses(0).expect("load").len(), 1);
+
+        run(account
+            .ctx
+            .handle_sdk_event(status_revoke("s-1", "15550100001@s.whatsapp.net")));
+
+        assert!(account.ctx.store.load_statuses(0).expect("load").is_empty());
+        assert!(
+            account
+                .drain()
+                .iter()
+                .any(|e| matches!(e, BackendEvent::StatusRemoved(id) if id.as_ref() == "s-1"))
+        );
+    }
 
     #[test]
     fn deleting_someone_elses_group_message_names_its_author() {

@@ -2060,6 +2060,21 @@ impl UiCacheStore {
             .map_err(|e| crate::model::AppError::Database(format!("upsert_status: {e}")))
     }
 
+    /// Only the author can delete a status. Returns whether one was removed.
+    pub fn delete_status(
+        &self,
+        status_id: &str,
+        author_jid: &str,
+    ) -> Result<bool, crate::model::AppError> {
+        let mut conn = self.conn()?;
+        sql_query("DELETE FROM statuses WHERE id = ?1 AND author_jid = ?2")
+            .bind::<Text, _>(status_id)
+            .bind::<Text, _>(author_jid)
+            .execute(&mut conn)
+            .map(|removed| removed > 0)
+            .map_err(|e| crate::model::AppError::Database(format!("delete_status: {e}")))
+    }
+
     pub fn mark_status_seen(&self, status_id: &str) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
         sql_query("UPDATE statuses SET seen = 1 WHERE id = ?1")
@@ -2678,9 +2693,7 @@ pub fn extract_proto_message(
 
     if let Some(proto_msg) = base.protocol_message.as_option() {
         let proto_type = proto_msg.r#type;
-        if let Some(wa::message::protocol_message::Type::REVOKE) = proto_type
-            && let Some(target_id) = proto_msg.key.as_option().and_then(|k| k.id.as_deref())
-        {
+        if let Some(target_id) = revoked_message_id(base) {
             return ExtractedProtoAction::Revoke {
                 chat_id,
                 target_id: Arc::from(target_id),
@@ -2829,6 +2842,14 @@ fn extract_web_message_info(
         },
         proto_msg,
     )
+}
+
+pub fn revoked_message_id(base: &wa::Message) -> Option<&str> {
+    let protocol = base.protocol_message.as_option()?;
+    if protocol.r#type != Some(wa::message::protocol_message::Type::REVOKE) {
+        return None;
+    }
+    protocol.key.as_option()?.id.as_deref()
 }
 
 fn extract_status_item(web_msg: &wa::WebMessageInfo, own_jid: Option<&str>) -> Option<StatusItem> {

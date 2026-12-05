@@ -2417,6 +2417,12 @@ impl AppState {
             }
             BackendEvent::LiveMessageReceived(msg) => self.notify_incoming(&msg),
             BackendEvent::AccountRemoved => self.forget_account(),
+            BackendEvent::StatusRemoved(status_id) => {
+                if self.active_status_id.as_ref() == Some(&status_id) {
+                    self.show_status(None);
+                }
+                self.statuses.retain(|status| status.id != status_id);
+            }
             BackendEvent::MessageSentConfirmed {
                 chat_id,
                 temp_id,

@@ -39,6 +39,20 @@ mod tests {
     use crate::views::test_support::demo_state_with;
 
     #[test]
+    fn a_deleted_status_leaves_the_list_and_closes_if_it_is_on_screen() {
+        let mut state = demo_state_with("status_removed", ThemeMode::Dark, true);
+        let id = state.statuses[0].id.clone();
+        let _ = state.update(Message::SelectStatus(id.clone()));
+
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::StatusRemoved(id.clone()),
+        )));
+
+        assert!(state.statuses.iter().all(|s| s.id != id));
+        assert_eq!(state.active_status_id, None);
+    }
+
+    #[test]
     fn removing_the_account_clears_everything_that_belonged_to_it() {
         let mut state = demo_state_with("forget_account", ThemeMode::Dark, true);
         state.profile_name_draft = "Maya Chen".to_string();

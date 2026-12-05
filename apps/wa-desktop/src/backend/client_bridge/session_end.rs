@@ -81,7 +81,7 @@ fn removed(result: std::io::Result<()>) -> Result<(), AppError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::BridgeContext;
     use crate::backend::media_cache::MediaCache;
     use crate::backend::store::UiCacheStore;
@@ -94,8 +94,8 @@ mod tests {
     use std::sync::Arc;
     use wacore::types::events::{ConnectFailureReason, Event, LoggedOut};
 
-    struct Account {
-        ctx: BridgeContext,
+    pub(in crate::backend::client_bridge) struct Account {
+        pub(in crate::backend::client_bridge) ctx: BridgeContext,
         events: async_channel::Receiver<BackendEvent>,
         data: PathBuf,
         cache: PathBuf,
@@ -122,12 +122,12 @@ mod tests {
             (chats.chats.len(), statuses.len())
         }
 
-        fn drain(&self) -> Vec<BackendEvent> {
+        pub(in crate::backend::client_bridge) fn drain(&self) -> Vec<BackendEvent> {
             std::iter::from_fn(|| self.events.try_recv().ok()).collect()
         }
     }
 
-    fn linked_account(label: &str) -> Account {
+    pub(in crate::backend::client_bridge) fn linked_account(label: &str) -> Account {
         let root = temp_dir(label);
         let (data, cache) = (root.join("data"), root.join("cache"));
         std::fs::create_dir_all(cache.join("stickers")).expect("cache dir");
@@ -190,7 +190,7 @@ mod tests {
         account
     }
 
-    fn run<F: Future>(future: F) -> F::Output {
+    pub(in crate::backend::client_bridge) fn run<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
