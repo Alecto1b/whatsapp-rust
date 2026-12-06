@@ -633,11 +633,12 @@ pub fn context_menu(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn modal_scrim(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+/// `opacity` fades the scrim in with its modal or drawer.
+pub fn modal_scrim(mode: ThemeMode, opacity: f32) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);
         container::Style {
-            background: Some(Background::Color(p.overlay_scrim)),
+            background: Some(Background::Color(p.overlay_scrim.scale_alpha(opacity))),
             text_color: Some(p.text_primary),
             ..Default::default()
         }

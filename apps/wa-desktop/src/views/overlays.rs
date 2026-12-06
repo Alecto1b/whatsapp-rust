@@ -269,7 +269,8 @@ pub fn pill_button<'a>(label: &'static str) -> Button<'a, Message> {
         .padding(Padding::from([9.0, spacing::XL]))
 }
 
-/// A card centred over a scrim that blocks the pointer from everything below.
+/// A card centred in a layer that blocks the pointer from everything below. The root view
+/// draws the scrim behind it.
 pub fn modal<'a>(
     mode: ThemeMode,
     width: f32,
@@ -287,8 +288,7 @@ pub fn modal<'a>(
             .height(Length::Fill)
             .padding(spacing::LG)
             .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(styles::modal_scrim(mode)),
+            .center_y(Length::Fill),
     )
 }
 

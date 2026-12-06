@@ -1,3 +1,4 @@
+use super::super::motion::{Effect, reveal};
 use super::super::overlays::check_indicator;
 use crate::model::ThemeMode;
 use crate::state::Message;
@@ -10,19 +11,19 @@ use std::sync::Arc;
 
 const CHECKBOX_COLUMN: f32 = 40.0;
 
-/// A timeline row in selection mode: a checkbox, and the whole row toggles it.
+/// A timeline row in selection mode: a checkbox, and the whole row toggles it. `lane` is how far
+/// the checkbox column has opened.
 pub fn selectable<'a>(
     mode: ThemeMode,
     selected: bool,
     message_id: Arc<str>,
     content: Element<'a, Message>,
+    lane: f32,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let marked = row![
-        container(check_indicator(mode, selected, false)).center_x(Length::Fixed(CHECKBOX_COLUMN)),
-        content,
-    ]
-    .align_y(Alignment::Center);
+    let checkbox =
+        container(check_indicator(mode, selected, false)).center_x(Length::Fixed(CHECKBOX_COLUMN));
+    let marked = row![reveal(checkbox, Effect::GrowX, lane), content,].align_y(Alignment::Center);
 
     let toggle = button(space().width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)

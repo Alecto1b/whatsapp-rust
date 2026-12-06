@@ -1,4 +1,5 @@
 pub mod icons;
+pub mod motion;
 pub mod styles;
 pub mod wallpaper;
 

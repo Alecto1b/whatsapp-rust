@@ -12,6 +12,7 @@ pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
 pub(crate) mod media_send;
+pub mod motion;
 pub mod notifications;
 mod people_photos;
 pub mod playback;
@@ -255,6 +256,7 @@ pub enum Message {
     Calls(CallsMessage),
     Video(VideoAction),
     Desktop(desktop::DesktopAction),
+    Motion(motion::MotionAction),
 }
 
 pub struct AppState {
@@ -341,6 +343,7 @@ pub struct AppState {
     backend_session_id: u64,
     next_temp_id: u64,
     typing_sent_for: Option<ChatId>,
+    pub motion: motion::Motion,
 }
 
 struct BackendEventFeed {
@@ -538,6 +541,7 @@ impl AppState {
             backend_session_id: 1,
             next_temp_id: u64::try_from(wacore::time::now_millis()).unwrap_or(1),
             typing_sent_for: None,
+            motion: motion::Motion::new(preferences.reduce_motion),
         };
 
         match state.config.demo_mode {
@@ -547,7 +551,7 @@ impl AppState {
         }
 
         state.refresh_local_memory_stats();
-        (state, Task::none())
+        (state, motion::read_desktop_setting())
     }
 
     fn init_demo_chats(&mut self) {
@@ -787,6 +791,7 @@ impl AppState {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
+        self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [self.take_timeline_snap(), self.take_draft_save()]
             .into_iter()
             .flatten()
@@ -1029,6 +1034,7 @@ impl AppState {
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::Calls(action) => self.handle_calls(action),
             Message::Desktop(action) => return self.handle_desktop(action),
+            Message::Motion(action) => self.handle_motion(action),
         }
         Task::none()
     }
@@ -1113,6 +1119,7 @@ impl AppState {
             };
             subs.push(Subscription::run_with(feed, backend_event_stream));
         }
+        subs.extend(self.motion_frames());
         Subscription::batch(subs)
     }
 
@@ -1669,7 +1676,7 @@ impl AppState {
             .find(|m| m.id == message_id)
             .map(|m| (Arc::clone(&m.sender_jid), m.from_me));
 
-        self.with_chat_window(|win| {
+        self.change_reactions(&message_id, |win| {
             win.toggle_local_reaction(&chat_id, message_id.as_ref(), &emoji);
         });
 
@@ -2534,7 +2541,7 @@ impl AppState {
                 message_id,
                 reactions,
             } => {
-                self.with_chat_window(|win| {
+                self.change_reactions(&message_id, |win| {
                     win.set_reactions(&chat_id, message_id.as_ref(), reactions);
                 });
             }

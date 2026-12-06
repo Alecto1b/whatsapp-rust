@@ -6,6 +6,7 @@ mod tests;
 
 use super::emoji_panel;
 use super::menus;
+use super::motion::{Effect, reveal};
 use super::popover::{Anchor, popover};
 use crate::model::{ComposerMode, Popup, QuotedMessage, ThemeMode};
 use crate::state::recording::CaptureAction;
@@ -39,9 +40,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // The input keeps its tree position, and with it focus, when the strip appears.
     let strip = match &state.composer_mode {
         ComposerMode::Normal => Element::from(space()),
-        ComposerMode::ReplyingTo(quoted) => container(reply_strip(mode, quoted))
-            .padding(Padding::ZERO.bottom(spacing::XS))
-            .into(),
+        ComposerMode::ReplyingTo(quoted) => reveal(
+            container(reply_strip(mode, quoted)).padding(Padding::ZERO.bottom(spacing::XS)),
+            Effect::GrowY {
+                rise: theme::motion::REPLY_BANNER_RISE,
+            },
+            state.motion.reply(),
+        )
+        .into(),
     };
     pill(mode, column![strip, input_row(state)])
 }
@@ -75,7 +81,8 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::AttachMenu).then(|| attach_menu::view(mode)),
         Anchor::AboveLeft,
         menus::MENU_WIDTH,
-    );
+    )
+    .reveal(state.motion.menu());
 
     let window = Size::new(state.window_width, state.window_height);
     let emoji = popover(
