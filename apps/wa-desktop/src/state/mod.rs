@@ -11,6 +11,7 @@ pub mod notifications;
 pub mod playback;
 pub mod preferences;
 mod preload;
+mod read_receipts;
 pub mod recording;
 pub mod selection;
 mod session_end;
@@ -310,6 +311,8 @@ pub struct AppState {
     launcher: Arc<dyn ProcessLauncher>,
     notifier: Arc<dyn Notifier>,
     window_focused: bool,
+    pending_reads: read_receipts::PendingReads,
+    timeline_snap_pending: bool,
     alerted_chats: HashMap<ChatId, ChatSummary>,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
@@ -446,6 +449,8 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => Arc::new(NoopNotifier),
             },
             window_focused: true,
+            pending_reads: read_receipts::PendingReads::default(),
+            timeline_snap_pending: false,
             alerted_chats: HashMap::new(),
             config,
             backend,
@@ -747,6 +752,14 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle_message(message);
+        match self.take_timeline_snap() {
+            Some(snap) => Task::batch([task, snap]),
+            None => task,
+        }
+    }
+
+    fn handle_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::BackendEvent(event) => self.handle_backend_event(*event),
             Message::WindowResized(width, height) => {
@@ -836,9 +849,13 @@ impl AppState {
                     self.handle_send_attachment(chat_id, path, None);
                 }
             }
-            Message::TimelineScrolled(from_bottom) => self.scrolled_from_bottom = from_bottom,
+            Message::TimelineScrolled(from_bottom) => {
+                self.scrolled_from_bottom = from_bottom;
+                self.flush_pending_reads();
+            }
             Message::JumpToBottom => {
                 self.scrolled_from_bottom = 0.0;
+                self.flush_pending_reads();
                 return iced::widget::operation::snap_to(
                     TIMELINE_ID,
                     iced::widget::operation::RelativeOffset::START,
@@ -1379,7 +1396,7 @@ impl AppState {
             self.composer_mode = ComposerMode::Normal;
             self.popup = Popup::None;
             self.confirm = None;
-            self.scrolled_from_bottom = 0.0;
+            self.reset_timeline_for_new_chat();
             self.search_in_chat_query.clear();
             self.search_in_chat_results.clear();
             self.active_details = None;
@@ -1435,7 +1452,7 @@ impl AppState {
         self.composer_mode = ComposerMode::Normal;
         self.popup = Popup::None;
         self.confirm = None;
-        self.scrolled_from_bottom = 0.0;
+        self.reset_timeline_for_new_chat();
         self.right_drawer = RightDrawerMode::Closed;
         self.active_details = None;
         self.search_in_chat_query.clear();
@@ -2358,10 +2375,7 @@ impl AppState {
                             .map(|m| Arc::clone(&m.id))
                             .collect();
                         if !unread_ids.is_empty() {
-                            self.send_backend(BackendCommand::MarkChatRead {
-                                chat_id,
-                                message_ids: unread_ids,
-                            });
+                            self.request_mark_read(chat_id, &unread_ids);
                         }
                     }
                 }
@@ -2380,10 +2394,7 @@ impl AppState {
                         win.upsert_message(incoming.clone());
                     });
                     if !incoming.from_me {
-                        self.send_backend(BackendCommand::MarkChatRead {
-                            chat_id: chat_id.clone(),
-                            message_ids: vec![Arc::clone(&incoming.id)],
-                        });
+                        self.request_mark_read(chat_id.clone(), &[Arc::clone(&incoming.id)]);
                     }
                 }
 

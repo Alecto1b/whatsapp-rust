@@ -103,6 +103,7 @@ impl super::AppState {
         self.window_focused = focused;
         if focused && let Some(chat_id) = &self.active_chat_id {
             self.notifier.close_chat(chat_id);
+            self.flush_pending_reads();
         }
     }
 

@@ -37,7 +37,7 @@ use std::path::Path;
 const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 const GROUP_AVATAR_SIZE: f32 = 28.0;
-const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
+pub(crate) const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
 const JUMP_BUTTON_SIZE: f32 = 44.0;
 const REACTION_PILL_HEIGHT: f32 = 24.0;
 const DATE_PILL_PADDING: Padding = Padding {
