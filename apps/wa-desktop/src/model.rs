@@ -648,6 +648,7 @@ pub enum BackendCommand {
         path: PathBuf,
         caption: Option<String>,
         send_as: SendAs,
+        temp_id: Arc<str>,
     },
     DownloadMedia {
         chat_id: ChatId,

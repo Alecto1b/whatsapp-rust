@@ -3,6 +3,7 @@ mod poll;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
+mod upload_state;
 mod voice;
 #[cfg(test)]
 mod voice_tests;
@@ -121,6 +122,7 @@ enum QuoteArt<'a> {
 struct RowExtras<'a> {
     playback: NotePlayback<'a>,
     quote_art: QuoteArt<'a>,
+    spinner_frame: u8,
 }
 
 /// A picture is only known while the quoted message is loaded and its media is on disk.
@@ -602,6 +604,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             RowExtras {
                 playback: state.note_playback(&msg.id),
                 quote_art: quote_art(&state.messages, msg.quoted.as_ref()),
+                spinner_frame: state.spinner_frame,
             },
         );
         let row_widget = match &state.selection {
@@ -820,6 +823,7 @@ fn message_bubble<'a>(
     let RowExtras {
         playback,
         quote_art,
+        spinner_frame,
     } = extras;
     let p = palette(mode);
     let mut sections: Vec<Element<'a, Message>> = Vec::new();
@@ -885,7 +889,7 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback),
+                    message_content_view(mode, msg, playback, spinner_frame),
                     space().width(Length::Fill),
                     metadata_row(mode, msg)
                 ]
@@ -898,7 +902,7 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback),
+                    message_content_view(mode, msg, playback, spinner_frame),
                     metadata_row(mode, msg)
                 ]
                 .spacing(spacing::MD)
@@ -911,7 +915,7 @@ fn message_bubble<'a>(
             .into(),
         );
     } else {
-        sections.push(message_content_view(mode, msg, playback));
+        sections.push(message_content_view(mode, msg, playback, spinner_frame));
         sections.push(
             container(metadata_row(mode, msg))
                 .width(Length::Fill)
@@ -1078,6 +1082,7 @@ fn message_content_view<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     playback: NotePlayback<'a>,
+    spinner_frame: u8,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
@@ -1085,7 +1090,13 @@ fn message_content_view<'a>(
         MessageContent::Media {
             attachment,
             caption,
-        } => media_content_view(mode, msg, attachment, caption.as_deref(), playback),
+        } => media_content_view(
+            mode,
+            msg,
+            attachment,
+            caption.as_deref(),
+            (playback, spinner_frame),
+        ),
         MessageContent::Poll { .. } => poll::view(mode, msg).unwrap_or_else(|| space().into()),
         MessageContent::Revoked => row![
             icon(Icon::Block, 14.0, p.text_muted),
@@ -1143,7 +1154,7 @@ fn media_content_view<'a>(
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
-    playback: NotePlayback<'a>,
+    (playback, spinner_frame): (NotePlayback<'a>, u8),
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let card: Element<'a, Message> = match attachment.kind {
@@ -1154,6 +1165,7 @@ fn media_content_view<'a>(
         }
         MediaKind::Document => document_media_card(mode, msg, attachment),
     };
+    let card = upload_state::over_card(msg, attachment.kind, spinner_frame, card);
 
     let Some(cap) = caption.filter(|c| !c.trim().is_empty()) else {
         return card;

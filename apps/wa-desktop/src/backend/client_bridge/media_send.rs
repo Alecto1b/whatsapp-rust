@@ -1,6 +1,6 @@
 use crate::backend::media_prep::{VisualMeta, image_meta};
 use crate::backend::video::{self, VideoDecoder};
-use crate::model::{AppError, MediaAttachment, MediaKind, SendAs};
+use crate::model::{AppError, MediaAttachment, MediaDownloadState, MediaKind, SendAs};
 use std::path::Path;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
@@ -61,9 +61,32 @@ impl MediaMeta {
     }
 }
 
-pub(crate) fn local_file_kind(path: &Path, send_as: SendAs) -> (MediaKind, String) {
+/// What an own media message shows before it has been uploaded.
+pub(crate) fn local_attachment(
+    path: &Path,
+    send_as: SendAs,
+    file_size_bytes: Option<u64>,
+) -> MediaAttachment {
     let (kind, _, mime_type) = classify(path, send_as);
-    (kind, mime_type)
+    MediaAttachment {
+        kind,
+        mime_type,
+        file_name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        file_size_bytes,
+        duration_secs: None,
+        width: None,
+        height: None,
+        waveform: Vec::new(),
+        local_path: Some(path.to_path_buf()),
+        thumb_path: None,
+        download_state: MediaDownloadState::Ready,
+        direct_path: None,
+        media_key: None,
+        file_sha256: None,
+        file_enc_sha256: None,
+    }
 }
 
 pub(super) const MAX_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;

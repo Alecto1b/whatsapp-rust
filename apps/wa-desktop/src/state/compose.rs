@@ -134,6 +134,7 @@ pub enum ComposeAction {
     ToggleContact(ChatId),
     SendContacts,
     PickAudio,
+    RetryMediaSend(Arc<str>),
     PickSticker,
     StickerPicked(ChatId, Option<PathBuf>),
     ShowExpressions(ExpressionTab),
@@ -320,6 +321,7 @@ impl AppState {
                     return iced::widget::operation::focus(COMPOSER_ID);
                 }
             }
+            ComposeAction::RetryMediaSend(message_id) => self.retry_media_send(&message_id),
             ComposeAction::PickAudio => {
                 self.popup = Popup::None;
                 if let Some(chat_id) = self.active_chat_id.clone() {

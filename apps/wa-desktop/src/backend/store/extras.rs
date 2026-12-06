@@ -266,6 +266,24 @@ fn prune_stickers_tx(conn: &mut SqliteConnection) -> QueryResult<usize> {
 }
 
 impl UiCacheStore {
+    /// A send cut short by quitting the app never finished.
+    pub fn fail_interrupted_sends(&self) -> Result<usize, AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            let failed = sql_query(
+                "UPDATE messages SET receipt = 'Failed' WHERE from_me = 1 AND receipt = 'Pending'",
+            )
+            .execute(conn)?;
+            sql_query(
+                "UPDATE chats SET last_message_receipt = 'Failed'
+                 WHERE last_message_from_me = 1 AND last_message_receipt = 'Pending'",
+            )
+            .execute(conn)?;
+            Ok(failed)
+        })
+        .map_err(database("fail_interrupted_sends"))
+    }
+
     pub fn save_payload(
         &self,
         chat_id: &ChatId,

@@ -281,6 +281,18 @@ impl ChatWindow {
         false
     }
 
+    pub fn mark_resending(&mut self, message_id: &str) -> bool {
+        let Some(msg) = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id.as_ref() == message_id && m.receipt == ReceiptStatus::Failed)
+        else {
+            return false;
+        };
+        msg.receipt = ReceiptStatus::Pending;
+        true
+    }
+
     pub fn patch_receipt(
         &mut self,
         chat_id: &ChatId,

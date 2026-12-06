@@ -9,10 +9,9 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage, ReceiptStatus, SendAs,
+    MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage, ReceiptStatus,
     StatusItem, UiMessage, avatar_color_index_for,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
 use wacore::time::Instant;
@@ -28,13 +27,15 @@ use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use whatsapp_rust::{
     ClearChatOptions, Client, EditRequest, MessageId, MessageRef, SendRequest, TextStatusExpiry,
-    UploadOptions,
 };
 
 mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_job;
+#[cfg(test)]
+mod media_job_tests;
 mod media_send;
 mod names;
 mod older_history;
@@ -42,7 +43,7 @@ mod send;
 mod session_end;
 mod social;
 
-pub(crate) use media_send::local_file_kind;
+pub(crate) use media_send::local_attachment;
 use older_history::{
     HistorySyncKind, PendingOlderHistories, PendingOlderHistory, history_sync_kind,
 };
@@ -177,6 +178,7 @@ struct BridgeContext {
     calls: Option<CallController>,
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
+    media_sends: tokio::task::JoinSet<()>,
 }
 
 impl BridgeContext {
@@ -204,6 +206,7 @@ impl BridgeContext {
             calls: None,
             requested_avatars: Default::default(),
             pending_older_history: Default::default(),
+            media_sends: tokio::task::JoinSet::new(),
         }
     }
 
@@ -1626,10 +1629,14 @@ impl BridgeContext {
                 path,
                 caption,
                 send_as,
-            } => {
-                self.handle_send_media_file(chat_id, path, caption, send_as)
-                    .await;
-            }
+                temp_id,
+            } => self.start_media_send(media_job::MediaSendJob {
+                chat_id,
+                temp_id,
+                path,
+                caption,
+                send_as,
+            }),
             BackendCommand::DownloadMedia {
                 chat_id,
                 message_id,
@@ -2006,104 +2013,6 @@ impl BridgeContext {
         true
     }
 
-    async fn handle_send_media_file(
-        &self,
-        chat_id: ChatId,
-        path: PathBuf,
-        caption: Option<String>,
-        send_as: SendAs,
-    ) {
-        let Some(ref client) = self.client else {
-            self.emit_error(AppError::Send("Not connected".to_string()));
-            return;
-        };
-        let Ok(jid) = chat_id.as_str().parse::<Jid>() else {
-            self.emit_error(AppError::Send("Invalid chat JID".to_string()));
-            return;
-        };
-
-        let path_for_read = path.clone();
-        let read =
-            tokio::task::spawn_blocking(move || media_send::read_local(&path_for_read, send_as))
-                .await;
-        let media_send::LocalMedia {
-            kind,
-            media_type,
-            mime_type,
-            bytes,
-            meta,
-        } = match read {
-            Ok(Ok(read)) => read,
-            Ok(Err(err)) => {
-                self.emit_error(err);
-                return;
-            }
-            Err(err) => {
-                self.emit_error(AppError::Io(format!("read media join: {err}")));
-                return;
-            }
-        };
-
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "attachment".to_string());
-
-        let upload = match client
-            .upload(bytes, media_type, UploadOptions::default())
-            .await
-        {
-            Ok(resp) => resp,
-            Err(err) => {
-                self.emit_error(AppError::Media(format!("upload failed: {err}")));
-                return;
-            }
-        };
-
-        let attachment = meta.describe(send::uploaded_attachment(kind, &mime_type, &upload, path));
-        let proto =
-            media_send::OutboundMedia::new(kind, &mime_type, &file_name, caption.as_deref(), &meta)
-                .into_message(upload);
-        match client.send(SendRequest::new(&jid, proto)).await {
-            Ok(sent) => {
-                let own_jid: Arc<str> =
-                    Arc::from(self.own_jid_string().unwrap_or_else(|| "me".to_string()));
-                let ui_msg = UiMessage {
-                    id: Arc::from(sent.message_id.as_str()),
-                    chat_id: chat_id.clone(),
-                    sender_jid: Arc::clone(&own_jid),
-                    sender_name: Arc::from("You"),
-                    sender_color_idx: avatar_color_index_for(&own_jid),
-                    from_me: true,
-                    timestamp: wacore::time::now_secs(),
-                    content: MessageContent::Media {
-                        attachment: Box::new(attachment),
-                        caption,
-                    },
-                    receipt: ReceiptStatus::Sent,
-                    is_edited: false,
-                    is_starred: false,
-                    is_forwarded: false,
-                    quoted: None,
-                    reactions: Vec::new(),
-                };
-                let store = self.store.clone();
-                let msg_clone = ui_msg.clone();
-                if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
-                    let summary = store.upsert_message(&msg_clone, false)?;
-                    store.save_payload(&msg_clone.chat_id, &msg_clone.id, &sent.message)?;
-                    Ok::<_, AppError>(summary)
-                })
-                .await
-                {
-                    self.emit(BackendEvent::MessageUpserted(Box::new(ui_msg)));
-                    self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
-                }
-            }
-            Err(err) => self.emit_error(AppError::Send(format!("send media failed: {err}"))),
-        }
-    }
-
     async fn sample_memory_stats(&self) -> MemoryStats {
         let (vm_rss_kib, rss_anon_kib, rss_file_kib) = sample_process_memory();
         let sdk_estimated_bytes = match self.client {
@@ -2137,6 +2046,10 @@ pub async fn run_bridge(
 ) {
     let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
     let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
+    let store = ctx.store.clone();
+    if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
+        log::warn!("{err}");
+    }
 
     loop {
         tokio::select! {

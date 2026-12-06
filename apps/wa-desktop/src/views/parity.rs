@@ -5,7 +5,7 @@ use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
     AuthState, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent,
-    NavTab, QuotedMessage, ThemeMode,
+    NavTab, QuotedMessage, ReceiptStatus, ThemeMode,
 };
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::playback::PlaybackState;
@@ -229,7 +229,7 @@ fn render_parity_snapshots() {
             })
         };
         let mut attachment = document_attachment("invoice.pdf", "application/pdf", 96_256);
-        attachment.thumb_path = Some(thumb);
+        attachment.thumb_path = Some(thumb.clone());
         original.content = MessageContent::Media {
             attachment: Box::new(attachment),
             caption: None,
@@ -250,6 +250,32 @@ fn render_parity_snapshots() {
     }
     let path = dir.join(format!("reply_{}x{}_dark.png", size.0, size.1));
     render_png(&reply_state, size, &path).expect("render");
+
+    let mut upload_state = sized_demo_state("parity_upload", ThemeMode::Dark, true, size);
+    let start = upload_state.messages.len().saturating_sub(3);
+    for (offset, message) in upload_state.messages[start..].iter_mut().enumerate() {
+        let mut attachment = match offset {
+            1 => document_attachment("budget.pdf", "application/pdf", 428_032),
+            _ => MediaAttachment {
+                kind: MediaKind::Image,
+                width: Some(120),
+                height: Some(160),
+                ..document_attachment("bars.png", "image/png", 4_096)
+            },
+        };
+        attachment.local_path = Some(thumb.clone());
+        message.from_me = true;
+        message.receipt = match offset {
+            0 => ReceiptStatus::Pending,
+            _ => ReceiptStatus::Failed,
+        };
+        message.content = MessageContent::Media {
+            attachment: Box::new(attachment),
+            caption: None,
+        };
+    }
+    let path = dir.join(format!("upload_{}x{}_dark.png", size.0, size.1));
+    render_png(&upload_state, size, &path).expect("render");
 
     let mut video_state = sized_demo_state("parity_video", ThemeMode::Dark, false, size);
     let _ = video_state.update(Message::SelectChat(ChatId::from(CHAT_CLARA)));

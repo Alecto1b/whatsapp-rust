@@ -7,6 +7,7 @@ mod demo_actions;
 pub mod demo_seed;
 pub mod edit_draft;
 mod feature_events;
+pub(crate) mod media_send;
 pub mod notifications;
 pub mod playback;
 pub mod preferences;
@@ -27,7 +28,6 @@ use crate::backend::api::{
     ChannelPreview, ChatList, ChatMediaIndex, ContactEntry, FeatureCommand, StickerItem,
 };
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
-use crate::backend::client_bridge::local_file_kind;
 use crate::backend::notifier::{NoopNotifier, Notifier, SystemNotifier};
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
@@ -35,10 +35,10 @@ use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    ComposerMode, Confirmation, DemoMode, MediaAttachment, MediaBadge, MediaDownloadState,
-    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
-    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
-    ThemeMode, UiMessage, avatar_color_index_for,
+    ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState, MemoryStats,
+    MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage, ReceiptStatus,
+    RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
+    avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -502,7 +502,7 @@ impl AppState {
             demo_store: None,
             warm: preload::WarmChats::new(),
             backend_session_id: 1,
-            next_temp_id: 1,
+            next_temp_id: u64::try_from(wacore::time::now_millis()).unwrap_or(1),
             typing_sent_for: None,
         };
 
@@ -1032,7 +1032,7 @@ impl AppState {
                     .map(|_| Message::AnimationTick),
             );
         }
-        if self.loading_older_messages {
+        if self.loading_older_messages || self.has_media_upload_in_flight() {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
                     .map(|_| Message::SpinnerTick),
@@ -1289,49 +1289,6 @@ impl AppState {
         for chat_id in unread {
             self.handle_toggle_mark_unread(chat_id);
         }
-    }
-
-    fn handle_send_attachment(
-        &mut self,
-        chat_id: ChatId,
-        path: PathBuf,
-        caption: Option<String>,
-        send_as: SendAs,
-    ) {
-        if self.demo_store.is_none() {
-            self.send_backend(BackendCommand::SendMediaFile {
-                chat_id,
-                path,
-                caption,
-                send_as,
-            });
-            return;
-        }
-
-        let (kind, mime_type) = local_file_kind(&path, send_as);
-        let content = MessageContent::Media {
-            attachment: Box::new(MediaAttachment {
-                kind,
-                mime_type,
-                file_name: path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned()),
-                file_size_bytes: std::fs::metadata(&path).ok().map(|meta| meta.len()),
-                duration_secs: None,
-                width: None,
-                height: None,
-                waveform: Vec::new(),
-                local_path: Some(path),
-                thumb_path: None,
-                download_state: MediaDownloadState::Ready,
-                direct_path: None,
-                media_key: None,
-                file_sha256: None,
-                file_enc_sha256: None,
-            }),
-            caption,
-        };
-        self.deliver_demo(chat_id, content, false);
     }
 
     fn self_sender(&self) -> (Arc<str>, Arc<str>) {

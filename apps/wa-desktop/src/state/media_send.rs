@@ -1,0 +1,115 @@
+use super::AppState;
+use crate::backend::client_bridge::local_attachment;
+use crate::model::{
+    BackendCommand, ChatId, MediaKind, MessageContent, ReceiptStatus, SendAs, UiMessage,
+    avatar_color_index_for,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+impl AppState {
+    pub(super) fn handle_send_attachment(
+        &mut self,
+        chat_id: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        send_as: SendAs,
+    ) {
+        let size = std::fs::metadata(&path).ok().map(|meta| meta.len());
+        let content = MessageContent::Media {
+            attachment: Box::new(local_attachment(&path, send_as, size)),
+            caption: caption.clone(),
+        };
+        if self.demo_store.is_some() {
+            self.deliver_demo(chat_id, content, false);
+            return;
+        }
+
+        let temp_id = self.next_optimistic_id();
+        let (sender_jid, sender_name) = self.self_sender();
+        let pending = UiMessage {
+            id: Arc::clone(&temp_id),
+            chat_id: chat_id.clone(),
+            sender_color_idx: avatar_color_index_for(&sender_jid),
+            sender_jid,
+            sender_name,
+            from_me: true,
+            timestamp: wacore::time::now_secs(),
+            content,
+            receipt: ReceiptStatus::Pending,
+            is_edited: false,
+            is_starred: false,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        };
+        if self.active_chat_id.as_ref() == Some(&chat_id) {
+            self.with_chat_window(|win| win.upsert_message(pending));
+        }
+        self.send_backend(BackendCommand::SendMediaFile {
+            chat_id,
+            path,
+            caption,
+            send_as,
+            temp_id,
+        });
+    }
+
+    pub(super) fn retry_media_send(&mut self, message_id: &Arc<str>) {
+        let Some(command) = self
+            .messages
+            .iter()
+            .find(|m| &m.id == message_id)
+            .and_then(resend_command)
+        else {
+            return;
+        };
+        self.with_chat_window(|win| {
+            win.mark_resending(message_id);
+        });
+        self.send_backend(command);
+    }
+
+    pub(super) fn has_media_upload_in_flight(&self) -> bool {
+        self.messages.iter().any(|m| {
+            m.from_me
+                && m.receipt == ReceiptStatus::Pending
+                && matches!(m.content, MessageContent::Media { .. })
+        })
+    }
+}
+
+/// Voice notes and stickers have their own send paths, so only files picked
+/// from the attach menu are resent from here.
+pub(crate) fn can_retry_media(message: &UiMessage) -> bool {
+    resend_command(message).is_some()
+}
+
+fn resend_command(message: &UiMessage) -> Option<BackendCommand> {
+    let MessageContent::Media {
+        attachment,
+        caption,
+    } = &message.content
+    else {
+        return None;
+    };
+    if !message.from_me || message.receipt != ReceiptStatus::Failed {
+        return None;
+    }
+    let send_as = match attachment.kind {
+        MediaKind::Document => SendAs::Document,
+        MediaKind::Image | MediaKind::Video | MediaKind::Audio => SendAs::Detect,
+        MediaKind::VoiceNote | MediaKind::Sticker => return None,
+    };
+    Some(BackendCommand::SendMediaFile {
+        chat_id: message.chat_id.clone(),
+        path: attachment.local_path.clone()?,
+        caption: caption.clone(),
+        send_as,
+        temp_id: Arc::clone(&message.id),
+    })
+}
+
+#[cfg(test)]
+#[path = "media_send_tests.rs"]
+mod tests;
