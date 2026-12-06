@@ -6,6 +6,7 @@ pub mod chats;
 pub mod compose;
 mod demo_actions;
 pub mod demo_seed;
+pub mod desktop;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
@@ -252,6 +253,7 @@ pub enum Message {
     Shortcut(Shortcut),
     Calls(CallsMessage),
     Video(VideoAction),
+    Desktop(desktop::DesktopAction),
 }
 
 pub struct AppState {
@@ -325,6 +327,7 @@ pub struct AppState {
     launcher: Arc<dyn ProcessLauncher>,
     notifier: Arc<dyn Notifier>,
     window_focused: bool,
+    desktop: desktop::DesktopShell,
     pending_reads: read_receipts::PendingReads,
     timeline_snap_pending: bool,
     alerted_chats: HashMap<ChatId, ChatSummary>,
@@ -464,14 +467,15 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => Arc::new(NoopNotifier),
             },
             window_focused: true,
+            desktop: desktop::DesktopShell::default(),
             pending_reads: read_receipts::PendingReads::default(),
             timeline_snap_pending: false,
             alerted_chats: HashMap::new(),
             config,
             backend,
             theme_mode,
-            window_width: 1360.0,
-            window_height: 840.0,
+            window_width: crate::desktop::window_prefs::DEFAULT_SIZE.width,
+            window_height: crate::desktop::window_prefs::DEFAULT_SIZE.height,
             auth: AuthState::Initializing,
             pairing_tab: initial_pairing_tab,
             country_code: "+1".to_string(),
@@ -1008,6 +1012,7 @@ impl AppState {
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::Calls(action) => self.handle_calls(action),
+            Message::Desktop(action) => return self.handle_desktop(action),
         }
         Task::none()
     }
@@ -1047,6 +1052,7 @@ impl AppState {
             );
         }
         subs.push(iced::event::listen_with(shortcuts::from_event));
+        subs.extend(self.desktop_subscriptions());
         subs.extend(self.call_ticks());
         if self.is_recording_voice() {
             subs.push(

@@ -41,6 +41,7 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "gif",
 ] }
+ksni = { version = "0.3.8", default-features = false, features = ["tokio"] }
 log = { workspace = true }
 notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 open = "5"
@@ -48,10 +49,12 @@ portable-atomic = { workspace = true }
 rfd = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
 phonenumber = "0.3.10"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 unicode-segmentation = "1"
+url = "2.5"
 wacore = { workspace = true }
 wacore-binary = { workspace = true }
 waproto = { workspace = true }

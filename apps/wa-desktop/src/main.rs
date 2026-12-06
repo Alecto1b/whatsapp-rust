@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod desktop;
 pub mod model;
 pub mod phone;
 pub mod state;
@@ -7,8 +8,11 @@ pub mod timefmt;
 pub mod views;
 
 use clap::Parser;
+use desktop::Instance;
+use desktop::link::LaunchRequest;
 use model::{AppConfig, DemoMode, ThemeMode};
 use state::AppState;
+use state::desktop::DesktopLaunch;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -31,6 +35,13 @@ struct Cli {
         help = "Optional phone number for pair-code login"
     )]
     phone: Option<String>,
+    #[arg(long, help = "Start in the tray without opening the window")]
+    start_hidden: bool,
+    #[arg(
+        value_name = "LINK",
+        help = "A whatsapp://send?phone= or https://wa.me/ link to open"
+    )]
+    link: Option<String>,
 }
 
 fn default_xdg_dir(env_key: &str, fallback_suffix: &str) -> PathBuf {
@@ -43,6 +54,10 @@ fn default_xdg_dir(env_key: &str, fallback_suffix: &str) -> PathBuf {
     PathBuf::from(".wa-desktop")
 }
 
+fn view(state: &AppState, _window: iced::window::Id) -> iced::Element<'_, state::Message> {
+    views::root(state)
+}
+
 fn main() -> iced::Result {
     let cli = Cli::parse();
 
@@ -52,6 +67,19 @@ fn main() -> iced::Result {
         .data_dir
         .unwrap_or_else(|| default_xdg_dir("XDG_DATA_HOME", ".local/share"));
     let cache_dir = default_xdg_dir("XDG_CACHE_HOME", ".cache");
+    let request = LaunchRequest::from_arg(cli.link.as_deref());
+    let later_requests = match desktop::claim_instance(&data_dir, &request) {
+        Instance::Primary(requests) => requests,
+        Instance::Forwarded => {
+            log::info!("wa-desktop is already running for this data directory, handed it over");
+            return Ok(());
+        }
+    };
+    let launch = DesktopLaunch {
+        start_hidden: cli.start_hidden,
+        request,
+        later_requests,
+    };
     let demo_mode = if cli.demo_pairing {
         DemoMode::DemoPairing
     } else if cli.demo {
@@ -73,20 +101,16 @@ fn main() -> iced::Result {
         phone_pair: cli.phone,
     };
 
-    iced::application(
-        move || AppState::boot(config.clone()),
-        AppState::update,
-        views::root,
+    iced::daemon(
+        move || AppState::boot_desktop(config.clone(), launch.clone()),
+        state::desktop::update,
+        view,
     )
-    .title(AppState::title)
+    .title(|state: &AppState, _window| state.title())
     .subscription(AppState::subscription)
-    .theme(AppState::theme)
+    .theme(|state: &AppState, _window| state.theme())
+    .scale_factor(AppState::window_scale)
     .default_font(theme::UI_FONT)
     .antialiasing(true)
-    .window(iced::window::Settings {
-        size: iced::Size::new(1360.0, 840.0),
-        min_size: Some(iced::Size::new(420.0, 560.0)),
-        ..Default::default()
-    })
     .run()
 }

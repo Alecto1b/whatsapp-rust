@@ -135,7 +135,7 @@ impl super::AppState {
         }
         Task::batch([
             iced::widget::operation::focus(super::COMPOSER_ID),
-            iced::window::latest().and_then(iced::window::gain_focus),
+            self.show_window(),
         ])
     }
 }
