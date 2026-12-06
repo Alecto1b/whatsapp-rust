@@ -279,6 +279,26 @@ pub fn quoted_reply_bar(
     }
 }
 
+pub fn quoted_contact_tile(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: Radius {
+                    top_left: 0.0,
+                    top_right: radius::QUOTE,
+                    bottom_right: radius::QUOTE,
+                    bottom_left: 0.0,
+                },
+            },
+            ..Default::default()
+        }
+    }
+}
+
 pub fn media_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);
@@ -307,11 +327,7 @@ pub fn document_card(mode: ThemeMode, from_me: bool) -> impl Fn(&Theme) -> conta
         container::Style {
             background: Some(Background::Color(bg)),
             text_color: Some(p.text_primary),
-            border: Border {
-                color: p.border_divider,
-                width: 1.0,
-                radius: radius::BUBBLE.into(),
-            },
+            border: border::rounded(radius::QUOTE),
             ..Default::default()
         }
     }
@@ -764,6 +780,27 @@ pub fn ptt_dot(color: Color) -> impl Fn(&Theme) -> container::Style {
         background: Some(Background::Color(color)),
         border: border::rounded(radius::PILL),
         ..Default::default()
+    }
+}
+
+pub fn new_chat_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let fg = match mode {
+            ThemeMode::Dark => p.on_accent,
+            ThemeMode::Light => p.surface_default,
+        };
+        let bg = match status {
+            button::Status::Hovered => p.text_primary.scale_alpha(0.88),
+            button::Status::Pressed => p.text_primary.scale_alpha(0.76),
+            button::Status::Active | button::Status::Disabled => p.text_primary,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
     }
 }
 

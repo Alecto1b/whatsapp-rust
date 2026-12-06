@@ -25,13 +25,14 @@ use crate::state::video::VideoAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
-use iced::border::{self, Border};
+use iced::border::{self, Border, Radius};
 use iced::font::{self, Font};
 use iced::widget::{
     button, column, container, image, rich_text as rich, row, scrollable, space, span, stack, text,
     tooltip,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Pixels};
+use std::path::Path;
 
 const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
@@ -51,6 +52,104 @@ const BUBBLE_PADDING: Padding = Padding {
     bottom: 8.0,
     left: 9.0,
 };
+const DOCUMENT_BUBBLE_PADDING: Padding = Padding {
+    top: 3.0,
+    right: 3.0,
+    bottom: 5.0,
+    left: 3.0,
+};
+const DOCUMENT_TEXT_INSET: f32 = 5.0;
+const DOCUMENT_CARD_WIDTH: f32 = 330.0;
+const DOCUMENT_CARD_PADDING: Padding = Padding {
+    top: 13.0,
+    right: 14.0,
+    bottom: 13.0,
+    left: 19.0,
+};
+const FILE_ICON_SIZE: f32 = 30.0;
+const FILE_LABEL_SIZE: f32 = 8.0;
+const QUOTE_ART_SIZE: f32 = 58.0;
+const QUOTE_ART_ICON_SIZE: f32 = 30.0;
+const QUOTE_CHAR_WIDTH: f32 = 6.4;
+const QUOTE_CHROME_WIDTH: f32 = 28.0;
+const QUOTE_BADGE_WIDTH: f32 = 18.0;
+const QUOTE_MAX_WIDTH: f32 = 420.0;
+const QUOTE_PREVIEW_CHARS: usize = 96;
+const MESSAGE_CHAR_WIDTH: f32 = 9.0;
+const INLINE_META_WIDTH: f32 = 84.0;
+const INLINE_EDITED_META_WIDTH: f32 = 120.0;
+
+fn fits_beside_time(body: &str, is_edited: bool, width: f32) -> bool {
+    let meta_width = if is_edited {
+        INLINE_EDITED_META_WIDTH
+    } else {
+        INLINE_META_WIDTH
+    };
+    !body.contains('\n')
+        && rich_text::large_emoji_size(body).is_none()
+        && body.chars().count() as f32 * MESSAGE_CHAR_WIDTH + meta_width <= width
+}
+
+/// Iced ignores `Fill` children when it sizes a shrinking column, so the quote cannot widen the bubble itself.
+fn quote_min_width(quoted: &QuotedMessage, art: QuoteArt<'_>) -> f32 {
+    let chars = quoted
+        .sender_name
+        .chars()
+        .count()
+        .max(quoted.preview.chars().take(QUOTE_PREVIEW_CHARS).count());
+    let badge_width = if quoted.media_badge.is_some() {
+        QUOTE_BADGE_WIDTH
+    } else {
+        0.0
+    };
+    let art_width = match art {
+        QuoteArt::None => 0.0,
+        QuoteArt::Contact | QuoteArt::Picture(_) => QUOTE_ART_SIZE,
+    };
+    (chars as f32 * QUOTE_CHAR_WIDTH + QUOTE_CHROME_WIDTH + badge_width + art_width)
+        .min(QUOTE_MAX_WIDTH)
+}
+
+/// The square on the right of a reply quote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuoteArt<'a> {
+    None,
+    Contact,
+    Picture(&'a Path),
+}
+
+struct RowExtras<'a> {
+    playback: NotePlayback<'a>,
+    quote_art: QuoteArt<'a>,
+}
+
+/// A picture is only known while the quoted message is loaded and its media is on disk.
+fn quote_art<'a>(messages: &'a [UiMessage], quoted: Option<&QuotedMessage>) -> QuoteArt<'a> {
+    let Some(quoted) = quoted else {
+        return QuoteArt::None;
+    };
+    if quoted.media_badge == Some(MediaBadge::Contact) {
+        return QuoteArt::Contact;
+    }
+    messages
+        .iter()
+        .find(|message| message.id == quoted.message_id)
+        .and_then(|message| match &message.content {
+            MessageContent::Media { attachment, .. } => {
+                attachment.thumb_path.as_deref().or_else(|| {
+                    (attachment.kind == MediaKind::Image)
+                        .then_some(attachment.local_path.as_deref())
+                        .flatten()
+                })
+            }
+            _ => None,
+        })
+        .map_or(QuoteArt::None, QuoteArt::Picture)
+}
+
+fn side_inset(inset: f32) -> Padding {
+    Padding::ZERO.left(inset).right(inset)
+}
 
 const fn medium_font() -> Font {
     Font {
@@ -500,7 +599,10 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             is_first_in_group,
             max_bubble_width,
             menu,
-            state.note_playback(&msg.id),
+            RowExtras {
+                playback: state.note_playback(&msg.id),
+                quote_art: quote_art(&state.messages, msg.quoted.as_ref()),
+            },
         );
         let row_widget = match &state.selection {
             Some(selection) => selectable::selectable(
@@ -630,7 +732,7 @@ fn message_row<'a>(
     is_first_in_group: bool,
     max_bubble_width: f32,
     menu: Option<bool>,
-    playback: NotePlayback<'a>,
+    extras: RowExtras<'a>,
 ) -> Element<'a, Message> {
     let bubble = message_bubble(
         mode,
@@ -638,7 +740,7 @@ fn message_row<'a>(
         msg,
         is_first_in_group,
         max_bubble_width,
-        playback,
+        extras,
     );
     let bubble = match menu {
         Some(open) if !matches!(msg.content, MessageContent::Revoked) => {
@@ -713,64 +815,127 @@ fn message_bubble<'a>(
     msg: &'a UiMessage,
     is_first_in_group: bool,
     max_bubble_width: f32,
-    playback: NotePlayback<'a>,
+    extras: RowExtras<'a>,
 ) -> Element<'a, Message> {
+    let RowExtras {
+        playback,
+        quote_art,
+    } = extras;
     let p = palette(mode);
-    let mut body = column![].spacing(spacing::XS);
+    let mut sections: Vec<Element<'a, Message>> = Vec::new();
+    let is_document = matches!(
+        &msg.content,
+        MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Document
+    );
+    let has_inset_card = is_document || msg.quoted.is_some();
+    let (padding, inset) = if has_inset_card {
+        (DOCUMENT_BUBBLE_PADDING, DOCUMENT_TEXT_INSET)
+    } else {
+        (BUBBLE_PADDING, 0.0)
+    };
 
     if msg.is_forwarded {
-        body = body.push(
-            row![
-                icon(Icon::Forward, 12.0, p.text_muted),
-                text("Forwarded")
-                    .size(11.5)
-                    .font(italic_font())
-                    .color(p.text_muted),
-            ]
-            .spacing(spacing::XS)
-            .align_y(Alignment::Center),
+        sections.push(
+            container(
+                row![
+                    icon(Icon::Forward, 12.0, p.text_muted),
+                    text("Forwarded")
+                        .size(11.5)
+                        .font(italic_font())
+                        .color(p.text_muted),
+                ]
+                .spacing(spacing::XS)
+                .align_y(Alignment::Center),
+            )
+            .padding(side_inset(inset))
+            .into(),
         );
     }
 
     if is_group && !msg.from_me && is_first_in_group {
-        body = body.push(
-            text(msg.sender_name.as_ref())
-                .size(typography::QUOTE_SENDER)
-                .font(medium_font())
-                .color(theme::sender_name_color(mode, msg.sender_color_idx))
-                .shaping(text::Shaping::Advanced),
+        sections.push(
+            container(
+                text(msg.sender_name.as_ref())
+                    .size(typography::QUOTE_SENDER)
+                    .font(medium_font())
+                    .color(theme::sender_name_color(mode, msg.sender_color_idx))
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding(side_inset(inset))
+            .into(),
         );
     }
 
     if let Some(quoted) = &msg.quoted {
-        body = body.push(quoted_reply_box(mode, msg.from_me, quoted));
+        sections.push(quoted_reply_box(mode, msg.from_me, quoted, quote_art));
     }
 
-    if matches!(msg.content, MessageContent::Text(_)) {
-        body = body.push(
-            row![
-                message_content_view(mode, msg, playback),
-                metadata_row(mode, msg)
-            ]
-            .spacing(spacing::MD)
-            .align_y(Alignment::End)
-            .wrap()
-            .vertical_spacing(spacing::XXS)
-            .align_x(Alignment::End),
+    let quote_width = msg.quoted.as_ref().map(|quoted| {
+        let card_width =
+            quote_min_width(quoted, quote_art).min(max_bubble_width - padding.left - padding.right);
+        (card_width - 2.0 * inset).max(0.0)
+    });
+    let time_fills_quote_line = matches!(
+        (&msg.content, quote_width),
+        (MessageContent::Text(content), Some(width))
+            if fits_beside_time(content, msg.is_edited, width)
+    );
+
+    if time_fills_quote_line {
+        sections.push(
+            container(
+                row![
+                    message_content_view(mode, msg, playback),
+                    space().width(Length::Fill),
+                    metadata_row(mode, msg)
+                ]
+                .align_y(Alignment::End),
+            )
+            .padding(side_inset(inset))
+            .into(),
+        );
+    } else if matches!(msg.content, MessageContent::Text(_)) {
+        sections.push(
+            container(
+                row![
+                    message_content_view(mode, msg, playback),
+                    metadata_row(mode, msg)
+                ]
+                .spacing(spacing::MD)
+                .align_y(Alignment::End)
+                .wrap()
+                .vertical_spacing(spacing::XXS)
+                .align_x(Alignment::End),
+            )
+            .padding(side_inset(inset))
+            .into(),
         );
     } else {
-        body = body.push(message_content_view(mode, msg, playback));
-        body = body.push(
+        sections.push(message_content_view(mode, msg, playback));
+        sections.push(
             container(metadata_row(mode, msg))
                 .width(Length::Fill)
-                .align_x(Alignment::End),
+                .align_x(Alignment::End)
+                .padding(side_inset(inset))
+                .into(),
         );
+    }
+
+    let mut body = column![];
+    if let Some(quoted) = &msg.quoted {
+        body = body.push(space().width(Length::Fixed(quote_min_width(quoted, quote_art))));
+    }
+    for (idx, section) in sections.into_iter().enumerate() {
+        if idx > 0 {
+            body = body.push(space().height(Length::Fixed(spacing::XS)));
+        }
+        body = body.push(section);
     }
 
     container(body)
         .width(Length::Shrink)
         .max_width(max_bubble_width)
-        .padding(BUBBLE_PADDING)
+        .padding(padding)
         .style(styles::message_bubble(mode, msg.from_me, is_first_in_group))
         .into()
 }
@@ -832,23 +997,20 @@ fn quoted_reply_box<'a>(
     mode: ThemeMode,
     from_me: bool,
     quoted: &'a QuotedMessage,
+    art: QuoteArt<'a>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let bar = container(
-        space()
-            .width(Length::Fixed(layout::QUOTE_BAR_WIDTH))
-            .height(Length::Fixed(36.0)),
-    )
-    .width(Length::Fixed(layout::QUOTE_BAR_WIDTH))
-    .height(Length::Fixed(36.0))
-    .style(styles::quoted_reply_bar(mode, quoted.sender_color_idx));
+    let bar = container(space())
+        .width(Length::Fixed(layout::QUOTE_BAR_WIDTH))
+        .height(Length::Fill)
+        .style(styles::quoted_reply_bar(mode, quoted.sender_color_idx));
 
     let mut preview_row = row![].spacing(spacing::XS).align_y(Alignment::Center);
     if let Some(badge) = quoted.media_badge {
-        preview_row = preview_row.push(icon(media_badge_icon(badge), 12.0, p.text_secondary));
+        preview_row = preview_row.push(icon(media_badge_icon(badge), 14.0, p.text_secondary));
     }
     preview_row = preview_row.push(
-        text(truncate_preview(&quoted.preview, 96))
+        text(truncate_preview(&quoted.preview, QUOTE_PREVIEW_CHARS))
             .size(typography::QUOTE_BODY)
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced)
@@ -863,12 +1025,53 @@ fn quoted_reply_box<'a>(
             .shaping(text::Shaping::Advanced),
         preview_row,
     ]
-    .spacing(2.0)
-    .padding(Padding::from([4.0, 8.0]));
+    .spacing(3.0)
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 6.0,
+        left: 8.0,
+    });
 
-    container(row![bar, text_col].align_y(Alignment::Center))
-        .style(styles::quoted_reply_box(mode, from_me))
-        .into()
+    let right_radius = Radius {
+        top_left: 0.0,
+        top_right: radius::QUOTE,
+        bottom_right: radius::QUOTE,
+        bottom_left: 0.0,
+    };
+
+    let picture: Option<Element<'a, Message>> = match art {
+        QuoteArt::None => None,
+        QuoteArt::Picture(path) => Some(
+            image(path)
+                .width(Length::Fixed(QUOTE_ART_SIZE))
+                .height(Length::Fixed(QUOTE_ART_SIZE))
+                .content_fit(ContentFit::Cover)
+                .border_radius(right_radius)
+                .into(),
+        ),
+        QuoteArt::Contact => Some(
+            container(icon(
+                Icon::PersonSilhouette,
+                QUOTE_ART_ICON_SIZE,
+                p.text_secondary,
+            ))
+            .center_x(Length::Fixed(QUOTE_ART_SIZE))
+            .center_y(Length::Fixed(QUOTE_ART_SIZE))
+            .style(styles::quoted_contact_tile(mode))
+            .into(),
+        ),
+    };
+
+    container(
+        row![bar, text_col, picture]
+            .height(Length::Shrink)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .style(styles::quoted_reply_box(mode, from_me))
+    .into()
 }
 
 fn message_content_view<'a>(
@@ -956,14 +1159,22 @@ fn media_content_view<'a>(
         return card;
     };
 
+    let inset = if attachment.kind == MediaKind::Document {
+        DOCUMENT_TEXT_INSET
+    } else {
+        0.0
+    };
     column![
         card,
-        text(cap)
-            .size(typography::MESSAGE_BODY)
-            .line_height(Pixels(typography::MESSAGE_LINE_HEIGHT))
-            .color(p.text_primary)
-            .shaping(text::Shaping::Advanced)
-            .wrapping(text::Wrapping::WordOrGlyph),
+        container(
+            text(cap)
+                .size(typography::MESSAGE_BODY)
+                .line_height(Pixels(typography::MESSAGE_LINE_HEIGHT))
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced)
+                .wrapping(text::Wrapping::WordOrGlyph)
+        )
+        .padding(side_inset(inset)),
     ]
     .spacing(spacing::XS)
     .into()
@@ -1153,70 +1364,69 @@ fn document_media_card<'a>(
     let p = palette(mode);
     let file_name = attachment.file_name.as_deref().unwrap_or("Document");
     let ext = document_extension(file_name, &attachment.mime_type);
-    let badge_bg = document_badge_color(&ext, p);
+    let label: String = ext.chars().take(3).collect();
+    let badge = stack![
+        icon(
+            Icon::FileShape,
+            FILE_ICON_SIZE,
+            document_badge_color(&ext, p)
+        ),
+        container(
+            text(label)
+                .size(FILE_LABEL_SIZE)
+                .font(medium_font())
+                .color(Color::WHITE),
+        )
+        .width(Length::Fixed(FILE_ICON_SIZE))
+        .height(Length::Fixed(FILE_ICON_SIZE))
+        .center_x(Length::Fixed(FILE_ICON_SIZE))
+        .align_bottom(Length::Fixed(FILE_ICON_SIZE))
+        .padding(Padding::ZERO.bottom(5.0)),
+    ];
 
-    let badge = container(
-        text(ext.clone())
-            .size(10.5)
-            .font(medium_font())
-            .color(Color::WHITE),
-    )
-    .width(Length::Fixed(38.0))
-    .height(Length::Fixed(42.0))
-    .align_x(Alignment::Center)
-    .align_y(Alignment::Center)
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(badge_bg)),
-        border: border::rounded(radius::QUOTE),
-        ..Default::default()
-    });
-
-    let size_part = attachment
-        .file_size_bytes
-        .map(format_file_size)
-        .unwrap_or_else(|| "File".to_string());
-    let subtitle = format!("{size_part} · {ext}");
+    let subtitle = match attachment.file_size_bytes {
+        Some(bytes) => format!("{ext} • {}", format_file_size(bytes)),
+        None => ext.clone(),
+    };
 
     let info_col = column![
         text(file_name)
             .size(typography::CHAT_PREVIEW)
-            .font(medium_font())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
             .wrapping(text::Wrapping::WordOrGlyph),
         text(subtitle)
-            .size(typography::DATE_PILL)
+            .size(typography::BUBBLE_TIME)
             .color(p.text_secondary),
     ]
-    .spacing(2.0)
+    .spacing(spacing::XXS)
     .width(Length::Fill);
 
-    let trailing: Element<'a, Message> = match &attachment.download_state {
-        MediaDownloadState::Ready => container(icon(Icon::CheckSingle, 16.0, p.accent))
+    let trailing: Option<Element<'a, Message>> = match &attachment.download_state {
+        MediaDownloadState::Ready => None,
+        MediaDownloadState::Downloading => Some(
+            container(icon(Icon::Clock, 16.0, p.text_secondary))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .into(),
+        ),
+        MediaDownloadState::RemoteAvailable | MediaDownloadState::Failed(_) => Some(
+            button(
+                container(icon(Icon::Download, 16.0, p.text_secondary))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
             .width(Length::Fixed(32.0))
             .height(Length::Fixed(32.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
+            .padding(0)
+            .style(styles::icon_button(mode))
+            .on_press(Message::DownloadMedia(msg.id.clone()))
             .into(),
-        MediaDownloadState::Downloading => container(icon(Icon::Clock, 16.0, p.text_secondary))
-            .width(Length::Fixed(32.0))
-            .height(Length::Fixed(32.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .into(),
-        MediaDownloadState::RemoteAvailable | MediaDownloadState::Failed(_) => button(
-            container(icon(Icon::Download, 16.0, p.text_secondary))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-        )
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
-        .padding(0)
-        .style(styles::icon_button(mode))
-        .on_press(Message::DownloadMedia(msg.id.clone()))
-        .into(),
+        ),
     };
 
     container(
@@ -1224,8 +1434,8 @@ fn document_media_card<'a>(
             .spacing(spacing::MD)
             .align_y(Alignment::Center),
     )
-    .width(Length::Fixed(292.0))
-    .padding(Padding::from([10.0, 12.0]))
+    .width(Length::Fixed(DOCUMENT_CARD_WIDTH))
+    .padding(DOCUMENT_CARD_PADDING)
     .style(styles::document_card(mode, msg.from_me))
     .into()
 }
@@ -1337,7 +1547,8 @@ const fn media_badge_icon(badge: MediaBadge) -> Icon {
         MediaBadge::VoiceNote => Icon::Mic,
         MediaBadge::Document => Icon::Document,
         MediaBadge::Poll => Icon::Poll,
-        MediaBadge::Location | MediaBadge::Contact => Icon::Info,
+        MediaBadge::Contact => Icon::Person,
+        MediaBadge::Location => Icon::Info,
         MediaBadge::Deleted => Icon::Block,
         MediaBadge::Passcode => Icon::Key,
     }
@@ -1366,7 +1577,7 @@ fn document_badge_color(ext: &str, p: &theme::WaPalette) -> Color {
         "DOC" | "DOCX" | "TXT" | "MD" => Color::from_rgb(0.16, 0.45, 0.85),
         "XLS" | "XLSX" | "CSV" => p.accent_alt,
         "ZIP" | "TAR" | "GZ" | "7Z" => Color::from_rgb(0.67, 0.45, 0.16),
-        _ => Color::from_rgb(0.36, 0.40, 0.44),
+        _ => p.text_secondary,
     }
 }
 
@@ -1403,9 +1614,9 @@ fn format_file_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else if b < MB {
         if b < 10.0 * KB {
-            format!("{:.1} KB", b / KB)
+            format!("{:.1} kB", b / KB)
         } else {
-            format!("{:.0} KB", b / KB)
+            format!("{:.0} kB", b / KB)
         }
     } else if b < GB {
         format!("{:.1} MB", b / MB)
@@ -1488,10 +1699,141 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_quote_gets_the_picture_of_its_loaded_original() {
+        let state = crate::views::test_support::demo_state("quote_art");
+        let mut original = state.messages[0].clone();
+        original.content = MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind: MediaKind::Image,
+                mime_type: "image/jpeg".to_string(),
+                file_name: None,
+                file_size_bytes: None,
+                duration_secs: None,
+                width: None,
+                height: None,
+                waveform: Vec::new(),
+                local_path: Some(PathBuf::from("photo.jpg")),
+                thumb_path: None,
+                download_state: MediaDownloadState::Ready,
+                direct_path: None,
+                media_key: None,
+                file_sha256: None,
+                file_enc_sha256: None,
+            }),
+            caption: None,
+        };
+        let quoted = |message_id: &Arc<str>, media_badge| QuotedMessage {
+            message_id: Arc::clone(message_id),
+            sender_name: Arc::from("Maya Lin"),
+            sender_color_idx: 0,
+            preview: "preview".to_string(),
+            media_badge,
+        };
+        let loaded = [original];
+        let id = Arc::clone(&loaded[0].id);
+        let missing: Arc<str> = Arc::from("not-loaded");
+
+        assert_eq!(
+            quote_art(&loaded, Some(&quoted(&id, Some(MediaBadge::Image)))),
+            QuoteArt::Picture(Path::new("photo.jpg"))
+        );
+        assert_eq!(
+            quote_art(&loaded, Some(&quoted(&missing, Some(MediaBadge::Image)))),
+            QuoteArt::None
+        );
+        assert_eq!(
+            quote_art(&loaded, Some(&quoted(&missing, Some(MediaBadge::Contact)))),
+            QuoteArt::Contact
+        );
+    }
+
+    #[test]
+    fn a_short_reply_keeps_its_time_on_the_message_line() {
+        let mut state = crate::views::test_support::demo_state("quote_time");
+        state.messages.truncate(1);
+        state.messages[0].content = MessageContent::Text("ok".to_string());
+        state.messages[0].is_edited = true;
+        state.messages[0].quoted = Some(QuotedMessage {
+            message_id: Arc::from("not-loaded"),
+            sender_name: Arc::from("Maya Lin"),
+            sender_color_idx: 0,
+            preview: "The venue opens at nine".to_string(),
+            media_badge: None,
+        });
+
+        crate::views::test_support::interact(&mut state, view, |ui| {
+            let preview = ui
+                .find("The venue opens at nine")
+                .expect("quote preview")
+                .bounds();
+            let meta = ui.find("Edited").expect("metadata").bounds();
+            let gap = meta.y - (preview.y + preview.height);
+            assert!(
+                gap < typography::MESSAGE_LINE_HEIGHT + spacing::XS,
+                "time sits on its own line, {gap} below the quote"
+            );
+        });
+    }
+
+    #[test]
+    fn a_short_reply_does_not_squeeze_its_quote() {
+        let mut state = crate::views::test_support::demo_state("quote_width");
+        state.messages.truncate(1);
+        state.messages[0].content = MessageContent::Text("ok".to_string());
+        state.messages[0].quoted = Some(QuotedMessage {
+            message_id: Arc::from("not-loaded"),
+            sender_name: Arc::from("Maya Lin"),
+            sender_color_idx: 0,
+            preview: "Jordan Vale".to_string(),
+            media_badge: Some(MediaBadge::Contact),
+        });
+
+        crate::views::test_support::interact(&mut state, view, |ui| {
+            let preview = ui.find("Jordan Vale").expect("quote preview").bounds();
+            assert!(
+                preview.height < 2.0 * typography::QUOTE_BODY,
+                "preview wrapped to {preview:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_document_shows_its_type_then_its_size() {
+        let mut state = crate::views::test_support::demo_state("document_meta");
+        state.messages.truncate(1);
+        state.messages[0].content = MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind: MediaKind::Document,
+                mime_type: "image/jpeg".to_string(),
+                file_name: Some("receipt.jpeg".to_string()),
+                file_size_bytes: Some(96_256),
+                duration_secs: None,
+                width: None,
+                height: None,
+                waveform: Vec::new(),
+                local_path: None,
+                thumb_path: None,
+                download_state: MediaDownloadState::Ready,
+                direct_path: None,
+                media_key: None,
+                file_sha256: None,
+                file_enc_sha256: None,
+            }),
+            caption: None,
+        };
+
+        crate::views::test_support::interact(&mut state, view, |ui| {
+            ui.find("receipt.jpeg").expect("file name");
+            ui.find("JPEG • 94 kB").expect("type and size");
+            ui.find("JPE").expect("icon label");
+        });
+    }
+
+    #[test]
     fn size_and_duration_helpers_format_cleanly() {
         assert_eq!(format_file_size(512), "512 B");
-        assert_eq!(format_file_size(2_048), "2.0 KB");
-        assert_eq!(format_file_size(438_272), "428 KB");
+        assert_eq!(format_file_size(2_048), "2.0 kB");
+        assert_eq!(format_file_size(438_272), "428 kB");
         assert_eq!(format_file_size(3_145_728), "3.0 MB");
         assert_eq!(format_duration(18), "0:18");
         assert_eq!(format_duration(3_665), "1:01:05");

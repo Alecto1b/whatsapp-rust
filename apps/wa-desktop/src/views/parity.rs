@@ -3,8 +3,11 @@ use super::test_support::demo_state_with;
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
-use crate::model::{AuthState, ChatId, NavTab, ThemeMode};
-use crate::state::demo_seed::{CHAT_CLARA, CHAT_RUST_CORE};
+use crate::model::{
+    AuthState, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent,
+    NavTab, QuotedMessage, ThemeMode,
+};
+use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
@@ -27,6 +30,26 @@ enum ParityError {
 }
 
 const SIMULATOR_SCALE: u32 = 2;
+
+fn document_attachment(name: &str, mime: &str, bytes: u64) -> MediaAttachment {
+    MediaAttachment {
+        kind: MediaKind::Document,
+        mime_type: mime.to_string(),
+        file_name: Some(name.to_string()),
+        file_size_bytes: Some(bytes),
+        duration_secs: None,
+        width: None,
+        height: None,
+        waveform: Vec::new(),
+        local_path: None,
+        thumb_path: None,
+        download_state: MediaDownloadState::Ready,
+        direct_path: None,
+        media_key: None,
+        file_sha256: None,
+        file_enc_sha256: None,
+    }
+}
 
 fn color_bars(width: u32, height: u32) -> VideoFrame {
     const BARS: [[u8; 4]; 7] = [
@@ -163,6 +186,70 @@ fn render_parity_snapshots() {
     });
     let path = dir.join(format!("voice_playing_{}x{}_dark.png", size.0, size.1));
     render_png(&voice_state, size, &path).expect("render");
+
+    let mut document_state = sized_demo_state("parity_document", ThemeMode::Dark, true, size);
+    let sent = document_state.messages.len().saturating_sub(1);
+    for (index, name, mime, bytes) in [
+        (sent, "receipt.jpeg", "image/jpeg", 96_256),
+        (
+            sent.saturating_sub(1),
+            "budget.pdf",
+            "application/pdf",
+            428_032,
+        ),
+    ] {
+        if let Some(message) = document_state.messages.get_mut(index) {
+            message.from_me = index == sent;
+            message.content = MessageContent::Media {
+                attachment: Box::new(document_attachment(name, mime, bytes)),
+                caption: None,
+            };
+        }
+    }
+    let path = dir.join(format!("document_{}x{}_dark.png", size.0, size.1));
+    render_png(&document_state, size, &path).expect("render");
+
+    let thumb = dir.join("quote_thumb.png");
+    let bars = color_bars(120, 160);
+    image::RgbaImage::from_raw(bars.width, bars.height, bars.rgba.to_vec())
+        .expect("thumb pixels")
+        .save(&thumb)
+        .expect("save thumb");
+    let mut reply_state = sized_demo_state("parity_reply", ThemeMode::Dark, false, size);
+    let _ = reply_state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    let start = reply_state.messages.len().saturating_sub(4);
+    if let [original, to_document, to_contact, to_text] = &mut reply_state.messages[start..] {
+        let quoted = |message_id: &Arc<str>, preview: &str, media_badge| {
+            Some(QuotedMessage {
+                message_id: Arc::clone(message_id),
+                sender_name: Arc::from("Maya Lin"),
+                sender_color_idx: 2,
+                preview: preview.to_string(),
+                media_badge,
+            })
+        };
+        let mut attachment = document_attachment("invoice.pdf", "application/pdf", 96_256);
+        attachment.thumb_path = Some(thumb);
+        original.content = MessageContent::Media {
+            attachment: Box::new(attachment),
+            caption: None,
+        };
+        to_document.quoted = quoted(&original.id, "invoice.pdf", Some(MediaBadge::Document));
+        to_document.content = MessageContent::Text("Here is the signed copy".to_string());
+        to_contact.quoted = quoted(&to_document.id, "Jordan Vale", Some(MediaBadge::Contact));
+        to_contact.content = MessageContent::Text("Saved".to_string());
+        to_text.quoted = quoted(
+            &to_contact.id,
+            "The venue opens at nine, so bring the printed list and meet me by the side entrance",
+            None,
+        );
+        to_text.content = MessageContent::Text("ok".to_string());
+        for reply in [to_document, to_contact, to_text] {
+            reply.from_me = true;
+        }
+    }
+    let path = dir.join(format!("reply_{}x{}_dark.png", size.0, size.1));
+    render_png(&reply_state, size, &path).expect("render");
 
     let mut video_state = sized_demo_state("parity_video", ThemeMode::Dark, false, size);
     let _ = video_state.update(Message::SelectChat(ChatId::from(CHAT_CLARA)));

@@ -71,6 +71,8 @@ pub enum Icon {
     Event,
     Sticker,
     Key,
+    FileShape,
+    Person,
 }
 
 impl Icon {
@@ -141,6 +143,8 @@ impl Icon {
         Self::Event,
         Self::Sticker,
         Self::Key,
+        Self::FileShape,
+        Self::Person,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -211,6 +215,8 @@ impl Icon {
             Self::Event => SVG_EVENT,
             Self::Sticker => SVG_STICKER,
             Self::Key => SVG_KEY,
+            Self::FileShape => SVG_FILE_SHAPE,
+            Self::Person => SVG_PERSON,
         }
     }
 
@@ -311,7 +317,11 @@ const SVG_AUDIO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 
 const SVG_DOCUMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h6"/></svg>"##;
 
-const SVG_REPLY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>"##;
+const SVG_FILE_SHAPE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4.5 0H14v6a2 2 0 0 0 2 2h6v13.5a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 21.5v-19A2.5 2.5 0 0 1 4.5 0z" fill="#FFFFFF"/><path d="M15 0l7 7h-5.5A1.5 1.5 0 0 1 15 5.5z" fill="#FFFFFF" fill-opacity="0.6"/></svg>"##;
+
+const SVG_PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1z"/></svg>"##;
+
+const SVG_REPLY: &[u8] =br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>"##;
 
 const SVG_STAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 2.8l2.92 5.92 6.53.95-4.73 4.61 1.12 6.51L12 17.72l-5.84 3.07 1.12-6.51-4.73-4.61 6.53-.95L12 2.8z"/></svg>"##;
 
