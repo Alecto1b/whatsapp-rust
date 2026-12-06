@@ -167,6 +167,48 @@ impl BridgeContext {
         locked(&self.requested_avatars).insert(chat_id.clone());
         tokio::spawn(async move { fetcher.fetch(chat_id).await });
     }
+
+    /// Photos of people met outside the chat list, such as group members and
+    /// status authors. One kept from an earlier run is shown without asking.
+    pub(super) async fn queue_people_avatars(&self, people: Vec<ChatId>) {
+        let fresh: Vec<ChatId> = {
+            let mut requested = locked(&self.requested_avatars);
+            people
+                .into_iter()
+                .filter(|id| !id.is_newsletter() && requested.insert(id.clone()))
+                .collect()
+        };
+        let media = self.media_cache.clone();
+        let (cached, missing): (Vec<_>, Vec<_>) = tokio::task::spawn_blocking(move || {
+            fresh
+                .into_iter()
+                .map(|id| {
+                    let path = media.avatar_path(&id);
+                    (id, path.is_file().then_some(path))
+                })
+                .partition(|(_, path)| path.is_some())
+        })
+        .await
+        .unwrap_or_default();
+        for (chat_id, path) in cached {
+            if let Some(path) = path {
+                self.emit(BackendEvent::AvatarReady { chat_id, path });
+            }
+        }
+        let missing: Vec<ChatId> = missing.into_iter().map(|(id, _)| id).collect();
+        let Some(fetcher) = self.avatar_fetcher() else {
+            let mut requested = locked(&self.requested_avatars);
+            missing.iter().for_each(|id| {
+                requested.remove(id);
+            });
+            return;
+        };
+        tokio::spawn(async move {
+            futures::stream::iter(missing)
+                .for_each_concurrent(CONCURRENT_AVATARS, |chat_id| fetcher.fetch(chat_id))
+                .await;
+        });
+    }
 }
 
 #[cfg(test)]

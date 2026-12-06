@@ -61,7 +61,12 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
     let background = Color::from_rgb(channel(16), channel(8), channel(0));
 
     let header = row![
-        avatar(mode, AvatarSubject::Person, None, layout::AVATAR_HEADER),
+        avatar(
+            mode,
+            AvatarSubject::Person,
+            state.photo_of(&status.author_jid),
+            layout::AVATAR_HEADER
+        ),
         column![
             text(status.author_name.as_ref())
                 .size(typography::SECTION_TITLE)

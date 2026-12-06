@@ -128,6 +128,7 @@ struct RowExtras<'a> {
     playback: NotePlayback<'a>,
     quote_art: QuoteArt<'a>,
     spinner_frame: u8,
+    sender_photo: Option<&'a Path>,
 }
 
 /// A picture is only known while the quoted message is loaded and its media is on disk.
@@ -613,6 +614,9 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                 playback: state.note_playback(&msg.id),
                 quote_art: quote_art(&state.messages, msg.quoted.as_ref()),
                 spinner_frame: state.spinner_frame,
+                sender_photo: (chat.is_group && is_first_in_group && !msg.from_me)
+                    .then(|| state.photo_of(&msg.sender_jid))
+                    .flatten(),
             },
         );
         let row_widget = match &state.selection {
@@ -745,6 +749,7 @@ fn message_row<'a>(
     menu: Option<bool>,
     extras: RowExtras<'a>,
 ) -> Element<'a, Message> {
+    let sender_photo = extras.sender_photo;
     let bubble = message_bubble(
         mode,
         is_group,
@@ -778,7 +783,7 @@ fn message_row<'a>(
         row![stack_col, tail]
     } else if is_group {
         let sender: Element<'a, Message> = if is_first_in_group {
-            avatar(mode, AvatarSubject::Person, None, GROUP_AVATAR_SIZE)
+            avatar(mode, AvatarSubject::Person, sender_photo, GROUP_AVATAR_SIZE)
         } else {
             space().width(Length::Fixed(GROUP_AVATAR_SIZE)).into()
         };
@@ -837,6 +842,7 @@ fn message_bubble<'a>(
         playback,
         quote_art,
         spinner_frame,
+        sender_photo: _,
     } = extras;
     let p = palette(mode);
     let mut sections: Vec<Element<'a, Message>> = Vec::new();

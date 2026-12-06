@@ -4,12 +4,22 @@ use super::{
     FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, header_button, horizontal_divider,
     message_preview_text,
 };
-use crate::model::{CommunitySummary, NavTab, StarredMessageItem, StatusItem, ThemeMode};
+use crate::model::{
+    CommunitySummary, NavTab, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
+};
 use crate::state::updates::UpdatesAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Padding};
+use std::path::Path;
+
+fn sender_photo<'a>(state: &'a AppState, message: &UiMessage) -> Option<&'a Path> {
+    if message.from_me {
+        return state.account.profile_photo.as_deref();
+    }
+    state.photo_of(&message.sender_jid)
+}
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
     match state.nav_tab {
@@ -130,13 +140,23 @@ fn status_view(state: &AppState) -> Element<'_, Message> {
         if !recent.is_empty() {
             items.push(section_heading(mode, "RECENT", true));
             for status in recent {
-                items.push(status_row(mode, status, now_ts));
+                items.push(status_row(
+                    mode,
+                    status,
+                    state.photo_of(&status.author_jid),
+                    now_ts,
+                ));
             }
         }
         if !viewed.is_empty() {
             items.push(section_heading(mode, "VIEWED", false));
             for status in viewed {
-                items.push(status_row(mode, status, now_ts));
+                items.push(status_row(
+                    mode,
+                    status,
+                    state.photo_of(&status.author_jid),
+                    now_ts,
+                ));
             }
         }
     }
@@ -158,10 +178,15 @@ fn status_view(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-fn status_row<'a>(mode: ThemeMode, status: &'a StatusItem, now_ts: i64) -> Element<'a, Message> {
+fn status_row<'a>(
+    mode: ThemeMode,
+    status: &'a StatusItem,
+    photo: Option<&'a Path>,
+    now_ts: i64,
+) -> Element<'a, Message> {
     let p = palette(mode);
 
-    let ringed_avatar = container(avatar(mode, AvatarSubject::Person, None, 44.0))
+    let ringed_avatar = container(avatar(mode, AvatarSubject::Person, photo, 44.0))
         .padding(2.5)
         .style(styles::avatar_ring(mode, !status.seen));
 
@@ -216,7 +241,15 @@ fn communities_view(state: &AppState) -> Element<'_, Message> {
         let cards: Vec<Element<'_, Message>> = state
             .communities
             .iter()
-            .map(|c| community_card(mode, c, state.active_chat_id.as_ref(), now_ts))
+            .map(|c| {
+                community_card(
+                    mode,
+                    c,
+                    state.photo_of(c.id.as_str()),
+                    state.active_chat_id.as_ref(),
+                    now_ts,
+                )
+            })
             .collect();
         scrollable(
             column(cards)
@@ -244,13 +277,14 @@ fn communities_view(state: &AppState) -> Element<'_, Message> {
 fn community_card<'a>(
     mode: ThemeMode,
     community: &'a CommunitySummary,
+    photo: Option<&'a Path>,
     active_chat_id: Option<&crate::model::ChatId>,
     now_ts: i64,
 ) -> Element<'a, Message> {
     let p = palette(mode);
 
     let header = row![
-        avatar(mode, AvatarSubject::Group, None, 44.0),
+        avatar(mode, AvatarSubject::Group, photo, 44.0),
         column![
             ellipsis(&community.name, typography::CHAT_TITLE, p.text_primary).font(FONT_MEDIUM),
             text(format!("{} linked groups", community.subgroup_count))
@@ -373,7 +407,7 @@ fn starred_view(state: &AppState) -> Element<'_, Message> {
         let rows: Vec<Element<'_, Message>> = state
             .starred_messages
             .iter()
-            .map(|item| starred_message_row(mode, item, now_ts))
+            .map(|item| starred_message_row(mode, item, sender_photo(state, &item.message), now_ts))
             .collect();
         scrollable(
             column(rows)
@@ -409,6 +443,7 @@ fn starred_view(state: &AppState) -> Element<'_, Message> {
 fn starred_message_row<'a>(
     mode: ThemeMode,
     item: &'a StarredMessageItem,
+    photo: Option<&'a Path>,
     now_ts: i64,
 ) -> Element<'a, Message> {
     let p = palette(mode);
@@ -419,7 +454,7 @@ fn starred_message_row<'a>(
     };
 
     let meta_row = row![
-        avatar(mode, AvatarSubject::Person, None, 24.0),
+        avatar(mode, AvatarSubject::Person, photo, 24.0),
         ellipsis(sender, typography::FILTER_CHIP, p.text_primary).font(FONT_MEDIUM),
         icon(Icon::ChevronRight, 12.0, p.text_muted),
         ellipsis(&item.chat_title, typography::FILTER_CHIP, p.text_secondary),

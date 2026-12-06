@@ -16,6 +16,7 @@ use iced::widget::{
     toggler,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
+use std::path::Path;
 
 const fn medium_font() -> Font {
     Font {
@@ -372,7 +373,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
 
     if is_group {
         sections = sections.push(section_gap(mode));
-        sections = sections.push(participants_section(mode, details));
+        sections = sections.push(participants_section(state, mode, details));
     }
 
     sections = sections.push(section_gap(mode));
@@ -766,6 +767,7 @@ fn quick_settings_section<'a>(
 }
 
 fn participants_section<'a>(
+    state: &'a AppState,
     mode: ThemeMode,
     details: Option<&'a ChatDetails>,
 ) -> Element<'a, Message> {
@@ -799,7 +801,7 @@ fn participants_section<'a>(
         );
     } else {
         for member in participants {
-            col = col.push(participant_row(mode, member));
+            col = col.push(participant_row(mode, member, state.photo_of(&member.jid)));
         }
     }
 
@@ -810,9 +812,13 @@ fn participants_section<'a>(
         .into()
 }
 
-fn participant_row<'a>(mode: ThemeMode, member: &'a GroupParticipantInfo) -> Element<'a, Message> {
+fn participant_row<'a>(
+    mode: ThemeMode,
+    member: &'a GroupParticipantInfo,
+    photo: Option<&'a Path>,
+) -> Element<'a, Message> {
     let p = palette(mode);
-    let member_avatar = avatar(mode, AvatarSubject::Person, None, 36.0);
+    let member_avatar = avatar(mode, AvatarSubject::Person, photo, 36.0);
 
     let mut info_col = column![
         text(member.display_name.as_ref())

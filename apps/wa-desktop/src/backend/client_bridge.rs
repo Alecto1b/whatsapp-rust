@@ -1091,6 +1091,7 @@ impl BridgeContext {
                 self.pairing.phone_error = None;
                 self.emit(BackendEvent::AuthChanged(self.pairing.to_auth_state()));
             }
+            BackendCommand::LoadAvatars { people } => self.queue_people_avatars(people).await,
             BackendCommand::LoadChats {
                 filter,
                 search,

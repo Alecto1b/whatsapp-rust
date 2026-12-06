@@ -10,6 +10,7 @@ pub mod edit_draft;
 mod feature_events;
 pub(crate) mod media_send;
 pub mod notifications;
+mod people_photos;
 pub mod playback;
 pub mod preferences;
 mod preload;
@@ -285,6 +286,7 @@ pub struct AppState {
     pub new_chat_query: String,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
+    people_photos: people_photos::PeoplePhotos,
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
@@ -494,6 +496,7 @@ impl AppState {
             new_chat_query: String::new(),
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
+            people_photos: Default::default(),
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),
@@ -2359,7 +2362,10 @@ impl AppState {
                     self.refresh_local_memory_stats();
                 }
                 if loaded && !prepend {
-                    self.report_unread_on_open(chat_id);
+                    self.report_unread_on_open(chat_id.clone());
+                }
+                if loaded {
+                    self.ask_group_sender_photos(&chat_id);
                 }
             }
             BackendEvent::MessageUpserted(msg) => {
@@ -2377,6 +2383,9 @@ impl AppState {
                     self.with_chat_window(|win| {
                         win.upsert_message(incoming.clone());
                     });
+                    if chat_id.is_group() && !incoming.from_me {
+                        self.ask_photos([incoming.sender_jid.as_ref()]);
+                    }
                 }
 
                 if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id)
@@ -2520,14 +2529,26 @@ impl AppState {
             BackendEvent::ChatDetailsLoaded(details) => {
                 let details = *details;
                 if self.active_chat_id.as_ref() == Some(&details.chat_id) {
+                    self.ask_photos(
+                        details
+                            .participants
+                            .iter()
+                            .map(|member| member.jid.as_ref()),
+                    );
                     self.active_details = Some(details);
                 }
             }
             BackendEvent::StarredMessagesLoaded(items) => {
                 self.starred_messages = items;
             }
-            BackendEvent::StatusesLoaded(items) => self.replace_statuses(items),
-            BackendEvent::StatusUpserted(status) => self.upsert_status(*status),
+            BackendEvent::StatusesLoaded(items) => {
+                self.ask_photos(items.iter().map(|status| status.author_jid.as_ref()));
+                self.replace_statuses(items);
+            }
+            BackendEvent::StatusUpserted(status) => {
+                self.ask_photos([status.author_jid.as_ref()]);
+                self.upsert_status(*status);
+            }
             BackendEvent::ChannelsLoaded(items) => {
                 self.channels = items;
             }
@@ -2565,11 +2586,7 @@ impl AppState {
                 });
                 self.toast_error = Some(error);
             }
-            BackendEvent::AvatarReady { chat_id, path } => {
-                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-                    chat.avatar_path = Some(path);
-                }
-            }
+            BackendEvent::AvatarReady { chat_id, path } => self.note_photo(&chat_id, path),
             BackendEvent::MemoryStatsUpdated(mut stats) => {
                 stats.ui_cached_messages = self.messages.len();
                 stats.ui_cached_chats = self.chats.len();

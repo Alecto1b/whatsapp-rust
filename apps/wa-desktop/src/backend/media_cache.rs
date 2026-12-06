@@ -319,14 +319,17 @@ impl MediaCache {
         })
     }
 
+    pub fn avatar_path(&self, chat_id: &ChatId) -> PathBuf {
+        self.avatars_dir
+            .join(format!("{}.png", sanitize_key(chat_id.as_str())))
+    }
+
     pub async fn store_avatar_bytes(
         &self,
         chat_id: &ChatId,
         raw_bytes: Vec<u8>,
     ) -> Result<PathBuf, AppError> {
-        let dest = self
-            .avatars_dir
-            .join(format!("{}.png", sanitize_key(chat_id.as_str())));
+        let dest = self.avatar_path(chat_id);
         let dest_clone = dest.clone();
         let lru = Arc::clone(&self.lru);
         let key = MediaCacheKey::Avatar(chat_id.clone());

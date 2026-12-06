@@ -606,6 +606,9 @@ pub enum BackendCommand {
         phone_number: String,
     },
     CancelPairCode,
+    LoadAvatars {
+        people: Vec<ChatId>,
+    },
     LoadChats {
         filter: ChatFilter,
         search: String,
