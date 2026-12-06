@@ -281,11 +281,7 @@ fn list_filter_entries(lists: &[ChatList], selected: Option<&ChatList>) -> Vec<m
 fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let selected = state.selected_list();
-    let unread_chats = state
-        .chats
-        .iter()
-        .filter(|chat| !chat.is_archived && chat.unread_count > 0)
-        .count();
+    let unread_chats = state.total_unread;
     let built_in = [
         (ChatFilter::All, "All"),
         (ChatFilter::Unread, "Unread"),

@@ -265,6 +265,12 @@ fn prune_stickers_tx(conn: &mut SqliteConnection) -> QueryResult<usize> {
     sql_query("DELETE FROM stickers WHERE is_favorite = 0 AND last_used_ts = 0").execute(conn)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageSender {
+    pub id: Arc<str>,
+    pub sender: Arc<str>,
+}
+
 impl UiCacheStore {
     /// A send cut short by quitting the app never finished.
     pub fn fail_interrupted_sends(&self) -> Result<usize, AppError> {
@@ -310,6 +316,30 @@ impl UiCacheStore {
                 .optional()
                 .map_err(database("load_payload"))?;
         Ok(row.and_then(|row| codec::message_decode(&row.val).ok()))
+    }
+
+    /// Senders of the given messages that are cached, in the order asked.
+    pub fn message_senders(
+        &self,
+        chat_id: &ChatId,
+        message_ids: &[Arc<str>],
+    ) -> Result<Vec<MessageSender>, AppError> {
+        let mut conn = self.conn()?;
+        let found = message_ids.iter().map(|id| {
+            sql_query("SELECT sender_jid AS val FROM messages WHERE chat_jid = ?1 AND id = ?2")
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<Text, _>(id.as_ref())
+                .get_result::<TextRow>(&mut conn)
+                .optional()
+                .map(|row| {
+                    row.map(|row| MessageSender {
+                        id: Arc::clone(id),
+                        sender: Arc::from(row.val),
+                    })
+                })
+                .map_err(database("message_senders"))
+        });
+        found.filter_map(Result::transpose).collect()
     }
 
     pub fn get_message(
@@ -590,6 +620,44 @@ mod tests {
         assert_eq!(stored("revoked"), None);
         assert_eq!(stored("deleted"), None);
         assert_eq!(stored("kept"), Some(payload));
+    }
+
+    #[test]
+    fn message_senders_are_looked_up_per_message() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let bob = UiMessage {
+            sender_jid: Arc::from("15550100202@s.whatsapp.net"),
+            ..text_message("from-bob", "hi")
+        };
+        store
+            .upsert_message(&text_message("from-alice", "hi"), false)
+            .expect("alice");
+        store.upsert_message(&bob, false).expect("bob");
+
+        let senders = store
+            .message_senders(
+                &ChatId::from(CHAT),
+                &[
+                    Arc::from("from-bob"),
+                    Arc::from("unknown"),
+                    Arc::from("from-alice"),
+                ],
+            )
+            .expect("senders");
+
+        assert_eq!(
+            senders,
+            vec![
+                MessageSender {
+                    id: Arc::from("from-bob"),
+                    sender: Arc::from("15550100202@s.whatsapp.net"),
+                },
+                MessageSender {
+                    id: Arc::from("from-alice"),
+                    sender: Arc::from(CHAT),
+                },
+            ]
+        );
     }
 
     #[test]

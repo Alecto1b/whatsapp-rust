@@ -22,7 +22,9 @@ mod business;
 mod extras;
 mod identity;
 
-pub use extras::{favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id};
+pub use extras::{
+    MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
+};
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
@@ -941,7 +943,7 @@ impl UiCacheStore {
                 .val;
 
         let total_unread: i64 = sql_query(
-            "SELECT COALESCE(SUM(unread_count), 0) AS val FROM chats WHERE is_archived = 0",
+            "SELECT COUNT(*) AS val FROM chats WHERE is_archived = 0 AND unread_count > 0",
         )
         .get_result::<CountRow>(&mut conn)
         .map_err(|e| crate::model::AppError::Database(format!("total_unread: {e}")))?
@@ -3318,6 +3320,12 @@ mod tests {
                     false,
                     "Archived chat",
                 ),
+                true,
+            )
+            .unwrap();
+        store
+            .upsert_message(
+                &sample_msg("15550001001@s.whatsapp.net", "m5", 150, false, "Again"),
                 true,
             )
             .unwrap();

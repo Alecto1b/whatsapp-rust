@@ -39,6 +39,7 @@ mod media_job_tests;
 mod media_send;
 mod names;
 mod older_history;
+mod read_receipts;
 mod send;
 mod session_end;
 mod social;
@@ -1718,26 +1719,7 @@ impl BridgeContext {
             BackendCommand::MarkChatRead {
                 chat_id,
                 message_ids,
-            } => {
-                if let Some(ref client) = self.client
-                    && let Ok(jid) = chat_id.as_str().parse::<Jid>()
-                {
-                    if !message_ids.is_empty() {
-                        let id_refs: Vec<&str> = message_ids.iter().map(Arc::as_ref).collect();
-                        let _ = client.mark_as_read(&jid, None, &id_refs).await;
-                    }
-                    let _ = client
-                        .chat_actions()
-                        .mark_chat_as_read(&jid, true, None)
-                        .await;
-                }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_read(&cid, true)).await;
-                self.emit_chat_upserted(&chat_id).await;
-                self.emit_current_chats_page().await;
-            }
+            } => self.mark_chat_read(chat_id, message_ids).await,
             BackendCommand::MarkStatusSeen {
                 status_id,
                 author_jid,

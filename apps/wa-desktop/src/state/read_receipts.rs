@@ -12,11 +12,14 @@ pub(crate) fn can_mark_read(window_focused: bool, scrolled_from_bottom: f32) -> 
 
 /// Incoming ids of one chat that wait to be reported read, and the ids that
 /// already were, so each message is reported once per open chat.
+/// `unread_on_open` is how many messages were unread when the chat opened,
+/// so its first page reports only those.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct PendingReads {
     chat_id: Option<ChatId>,
     held: Vec<Arc<str>>,
     reported: Vec<Arc<str>>,
+    unread_on_open: u32,
 }
 
 impl PendingReads {
@@ -31,8 +34,19 @@ impl PendingReads {
         }
     }
 
+    fn opened(&self, chat_id: &ChatId, unread: u32) -> Self {
+        Self {
+            unread_on_open: unread,
+            ..self.for_chat(chat_id)
+        }
+    }
+
     fn is_known(&self, id: &Arc<str>) -> bool {
         self.held.contains(id) || self.reported.contains(id)
+    }
+
+    fn holds(&self, chat_id: &ChatId, id: &Arc<str>) -> bool {
+        self.chat_id.as_ref() == Some(chat_id) && self.held.contains(id)
     }
 
     pub(crate) fn hold(&self, chat_id: &ChatId, ids: &[Arc<str>]) -> Self {
@@ -58,6 +72,7 @@ impl PendingReads {
                 .collect(),
             held: Vec::new(),
             chat_id: base.chat_id,
+            unread_on_open: base.unread_on_open,
         };
         (next, due)
     }
@@ -68,6 +83,15 @@ impl AppState {
         can_mark_read(self.window_focused, self.scrolled_from_bottom)
     }
 
+    /// Reports `id` read if the user can see it. Returns whether it was newly
+    /// held instead, so the chat counts it as unread until it comes into view.
+    pub(super) fn hold_unseen(&mut self, chat_id: &ChatId, id: &Arc<str>) -> bool {
+        let known =
+            self.pending_reads.is_known(id) && self.pending_reads.chat_id.as_ref() == Some(chat_id);
+        self.request_mark_read(chat_id.clone(), std::slice::from_ref(id));
+        !known && self.pending_reads.holds(chat_id, id)
+    }
+
     pub(super) fn request_mark_read(&mut self, chat_id: ChatId, ids: &[Arc<str>]) {
         if !self.may_mark_read() {
             self.pending_reads = self.pending_reads.hold(&chat_id, ids);
@@ -75,11 +99,40 @@ impl AppState {
         }
         let (next, due) = self.pending_reads.report(&chat_id, ids);
         self.pending_reads = next;
-        if !due.is_empty() {
-            self.send_backend(BackendCommand::MarkChatRead {
-                chat_id,
-                message_ids: due,
-            });
+        if due.is_empty() {
+            return;
+        }
+        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id)
+            && chat.unread_count > 0
+        {
+            chat.unread_count = 0;
+            self.recompute_chat_counters();
+        }
+        self.send_backend(BackendCommand::MarkChatRead {
+            chat_id,
+            message_ids: due,
+        });
+    }
+
+    pub(super) fn note_chat_opened(&mut self, chat_id: &ChatId, unread: u32) {
+        self.pending_reads = self.pending_reads.opened(chat_id, unread);
+    }
+
+    pub(super) fn report_unread_on_open(&mut self, chat_id: ChatId) {
+        if self.pending_reads.chat_id.as_ref() != Some(&chat_id) {
+            return;
+        }
+        let unread = std::mem::take(&mut self.pending_reads.unread_on_open);
+        let unread_ids: Vec<Arc<str>> = self
+            .messages
+            .iter()
+            .filter(|m| !m.from_me)
+            .rev()
+            .take(unread as usize)
+            .map(|m| Arc::clone(&m.id))
+            .collect();
+        if !unread_ids.is_empty() {
+            self.request_mark_read(chat_id, &unread_ids);
         }
     }
 
@@ -233,6 +286,26 @@ mod tests {
     }
 
     #[test]
+    fn messages_waiting_to_be_seen_count_as_unread() {
+        let (mut state, _commands) = live_state("rr_unread");
+        let unread = |state: &AppState| {
+            state
+                .chats
+                .iter()
+                .find(|chat| chat.id.as_str() == CHAT_MAYA)
+                .map(|chat| chat.unread_count)
+        };
+        let _ = state.update(Message::WindowFocusChanged(false));
+        let _ = state.update(upsert(CHAT_MAYA, "in-1"));
+        let _ = state.update(upsert(CHAT_MAYA, "in-1"));
+        let _ = state.update(upsert(CHAT_MAYA, "in-2"));
+        assert_eq!(unread(&state), Some(2));
+
+        let _ = state.update(Message::WindowFocusChanged(true));
+        assert_eq!(unread(&state), Some(0));
+    }
+
+    #[test]
     fn incoming_message_while_scrolled_up_is_read_when_back_at_bottom() {
         for back_down in [Message::TimelineScrolled(0.0), Message::JumpToBottom] {
             let (mut state, commands) = live_state("rr_scrolled");
@@ -266,6 +339,37 @@ mod tests {
                 .iter()
                 .flatten()
                 .all(|id| id.as_ref() != "maya-1")
+        );
+    }
+
+    #[test]
+    fn opening_a_chat_reports_only_the_messages_that_were_unread() {
+        let (mut state, commands) = live_state("rr_open_unread");
+        let page: Vec<UiMessage> = (1..=5)
+            .map(|n| UiMessage {
+                timestamp: 4_000_000_000 + n,
+                ..incoming(CHAT_OWEN, &format!("o-{n}"))
+            })
+            .collect();
+        let open_with = |state: &mut AppState, unread: u32| {
+            if let Some(chat) = state.chats.iter_mut().find(|c| c.id.as_str() == CHAT_OWEN) {
+                chat.unread_count = unread;
+            }
+            let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+            let _ = state.update(page_loaded(CHAT_OWEN, page.clone()));
+        };
+
+        open_with(&mut state, 2);
+        assert_eq!(read_ids(&commands), vec![ids(&["o-5", "o-4"])]);
+
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        open_with(&mut state, 0);
+        let sent = drain(&commands);
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, BackendCommand::MarkChatRead { chat_id, .. } if chat_id.as_str() == CHAT_OWEN)),
+            "{sent:?}"
         );
     }
 

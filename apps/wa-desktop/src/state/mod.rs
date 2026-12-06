@@ -1100,8 +1100,8 @@ impl AppState {
         for chat in &self.chats {
             if chat.is_archived {
                 archived = archived.saturating_add(1);
-            } else {
-                unread = unread.saturating_add(chat.unread_count);
+            } else if chat.unread_count > 0 {
+                unread = unread.saturating_add(1);
             }
         }
         self.archived_count = archived;
@@ -1132,7 +1132,7 @@ impl AppState {
 
     fn next_optimistic_id(&mut self) -> Arc<str> {
         self.next_temp_id = self.next_temp_id.saturating_add(1);
-        Arc::from(format!("local-tmp-{}", self.next_temp_id))
+        crate::model::optimistic_id(self.next_temp_id)
     }
 
     fn upsert_status(&mut self, incoming: StatusItem) {
@@ -1367,16 +1367,22 @@ impl AppState {
             self.lightbox_image = None;
         }
 
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-            if chat.is_archived && !matches!(self.nav_tab, NavTab::Archived) {
-                self.nav_tab = NavTab::Archived;
-            } else if !chat.is_archived && !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
-            {
-                self.nav_tab = NavTab::Chats;
-            }
-            chat.unread_count = 0;
-        }
+        let unread = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == chat_id)
+            .map_or(0, |chat| {
+                if chat.is_archived && !matches!(self.nav_tab, NavTab::Archived) {
+                    self.nav_tab = NavTab::Archived;
+                } else if !chat.is_archived
+                    && !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+                {
+                    self.nav_tab = NavTab::Chats;
+                }
+                std::mem::take(&mut chat.unread_count)
+            });
         self.recompute_chat_counters();
+        self.note_chat_opened(&chat_id, unread);
 
         if let Some(store) = &self.demo_store {
             let (page, has_more) = store.initial_page(&chat_id);
@@ -1400,10 +1406,12 @@ impl AppState {
         self.send_backend(BackendCommand::SubscribePresence {
             chat_id: chat_id.clone(),
         });
-        self.send_backend(BackendCommand::MarkChatRead {
-            chat_id,
-            message_ids: Vec::new(),
-        });
+        if unread > 0 {
+            self.send_backend(BackendCommand::MarkChatRead {
+                chat_id,
+                message_ids: Vec::new(),
+            });
+        }
         self.refresh_local_memory_stats();
     }
 
@@ -2329,19 +2337,9 @@ impl AppState {
                 });
                 if loaded {
                     self.refresh_local_memory_stats();
-                    if !prepend {
-                        let unread_ids: Vec<Arc<str>> = self
-                            .messages
-                            .iter()
-                            .filter(|m| !m.from_me)
-                            .rev()
-                            .take(20)
-                            .map(|m| Arc::clone(&m.id))
-                            .collect();
-                        if !unread_ids.is_empty() {
-                            self.request_mark_read(chat_id, &unread_ids);
-                        }
-                    }
+                }
+                if loaded && !prepend {
+                    self.report_unread_on_open(chat_id);
                 }
             }
             BackendEvent::MessageUpserted(msg) => {
@@ -2353,13 +2351,12 @@ impl AppState {
                 if let Some(kept) = self.warm.get_mut(&chat_id) {
                     kept.upsert_message(incoming.clone());
                 }
+                let newly_held =
+                    is_active && !incoming.from_me && self.hold_unseen(&chat_id, &incoming.id);
                 if is_active {
                     self.with_chat_window(|win| {
                         win.upsert_message(incoming.clone());
                     });
-                    if !incoming.from_me {
-                        self.request_mark_read(chat_id.clone(), &[Arc::clone(&incoming.id)]);
-                    }
                 }
 
                 if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id)
@@ -2385,7 +2382,7 @@ impl AppState {
                         None
                     };
                     chat.last_message_media_tag = badge;
-                    if !is_active && !incoming.from_me {
+                    if (!is_active || newly_held) && !incoming.from_me {
                         chat.unread_count = chat.unread_count.saturating_add(1);
                     }
                 }
