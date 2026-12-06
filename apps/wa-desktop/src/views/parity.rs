@@ -10,6 +10,7 @@ use crate::model::{
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
+use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
@@ -117,6 +118,7 @@ fn sized_demo_state(
     pixel_size: (u32, u32),
 ) -> AppState {
     let mut state = demo_state_with(label, theme, select_chat);
+    let _ = state.update(Message::Motion(MotionAction::SetReduced(true)));
     let _ = state.update(Message::WindowResized(
         pixel_size.0 as f32,
         pixel_size.1 as f32,

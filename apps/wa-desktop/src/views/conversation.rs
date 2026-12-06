@@ -17,6 +17,7 @@ use super::geometry::{self, ShellBreakpoint};
 use super::header_button;
 use super::info_drawer::peer_line;
 use super::menus;
+use super::motion::{Effect, reveal};
 use super::popover::{Anchor, popover};
 use super::rich_text::{self, Segment, TextStyle};
 use super::spinner;
@@ -25,6 +26,7 @@ use crate::model::{
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::floating_date::TimelineRow;
+use crate::state::motion::Motion;
 use crate::state::playback::NotePlayback;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{
@@ -41,8 +43,6 @@ use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, P
 use std::path::Path;
 
 pub(super) use attach_preview::prompt as attach_preview_prompt;
-
-const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 const GROUP_AVATAR_SIZE: f32 = 28.0;
 pub(crate) const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
@@ -130,6 +130,7 @@ struct RowExtras<'a> {
     quote_art: QuoteArt<'a>,
     spinner_frame: u8,
     sender_photo: Option<&'a Path>,
+    motion: &'a Motion,
 }
 
 /// A picture is only known while the quoted message is loaded and its media is on disk.
@@ -357,21 +358,24 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
             "Search messages",
             Message::ToggleRightDrawer(RightDrawerMode::SearchInChat),
         ),
-        Element::from(popover(
-            header_icon_button(
-                mode,
-                Icon::MoreVert,
-                state.popup == Popup::ChatMenu,
-                "Menu",
-                Message::TogglePopup(Popup::ChatMenu),
-            ),
-            (state.popup == Popup::ChatMenu).then(|| {
-                let saved = state.contact_saved(&chat.id);
-                menus::menu_panel(mode, menus::header_entries(chat, saved))
-            }),
-            Anchor::BelowRight,
-            menus::MENU_WIDTH,
-        )),
+        Element::from(
+            popover(
+                header_icon_button(
+                    mode,
+                    Icon::MoreVert,
+                    state.popup == Popup::ChatMenu,
+                    "Menu",
+                    Message::TogglePopup(Popup::ChatMenu),
+                ),
+                (state.popup == Popup::ChatMenu).then(|| {
+                    let saved = state.contact_saved(&chat.id);
+                    menus::menu_panel(mode, menus::header_entries(chat, saved))
+                }),
+                Anchor::BelowRight,
+                menus::MENU_WIDTH,
+            )
+            .reveal(state.motion.menu())
+        ),
     ]
     .spacing(spacing::XS)
     .align_y(Alignment::Center);
@@ -629,6 +633,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                 sender_photo: (chat.is_group && is_first_in_group && !msg.from_me)
                     .then(|| state.photo_of(&msg.sender_jid))
                     .flatten(),
+                motion: &state.motion,
             },
         );
         let row_widget = match &state.selection {
@@ -637,6 +642,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                 selection.contains(&msg.id),
                 msg.id.clone(),
                 row_widget,
+                state.motion.selection(),
             ),
             None => row_widget,
         };
@@ -656,10 +662,14 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
     }
 
     if state.is_peer_typing() {
-        feed = feed.push(
+        feed = feed.push(reveal(
             container(typing_bubble(mode, state.animation_frame))
                 .padding(Padding::new(0.0).top(spacing::SM)),
-        );
+            Effect::GrowY {
+                rise: theme::motion::TYPING_INDICATOR_RISE,
+            },
+            state.motion.typing(),
+        ));
     }
 
     let content = timeline_cues::feed_around_divider(state, above_divider, feed);
@@ -722,6 +732,7 @@ fn message_row<'a>(
     extras: RowExtras<'a>,
 ) -> Element<'a, Message> {
     let sender_photo = extras.sender_photo;
+    let motion = extras.motion;
     let bubble = message_bubble(
         mode,
         is_group,
@@ -732,7 +743,7 @@ fn message_row<'a>(
     );
     let bubble = match menu {
         Some(open) if !matches!(msg.content, MessageContent::Revoked) => {
-            message_menu::with_message_menu(mode, msg, bubble, open)
+            message_menu::with_message_menu(mode, msg, bubble, open, motion)
         }
         Some(_) | None => bubble,
     };
@@ -747,7 +758,7 @@ fn message_row<'a>(
             } else {
                 Alignment::Start
             });
-        stack_col = stack_col.push(aligned_pills);
+        stack_col = stack_col.push(reveal(aligned_pills, Effect::POP, motion.reaction(&msg.id)));
     }
 
     let tail = bubble_tail(mode, msg.from_me, is_first_in_group);
@@ -815,6 +826,7 @@ fn message_bubble<'a>(
         quote_art,
         spinner_frame,
         sender_photo: _,
+        motion: _,
     } = extras;
     let p = palette(mode);
     let mut sections: Vec<Element<'a, Message>> = Vec::new();

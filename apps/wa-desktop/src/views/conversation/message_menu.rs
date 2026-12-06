@@ -1,13 +1,16 @@
 use super::super::menus::{self, MenuEntry};
+use super::super::motion::{Effect, reveal};
 use super::super::popover::{Anchor, popover};
-use super::{QUICK_REACTIONS, truncate_preview};
+use super::truncate_preview;
 use crate::backend::outbound::can_forward;
 use crate::model::{
-    MediaBadge, MediaKind, MessageContent, Popup, QuotedMessage, ThemeMode, UiMessage,
+    MediaBadge, MediaKind, MessageContent, Popup, QUICK_REACTIONS, QuotedMessage, ThemeMode,
+    UiMessage,
 };
 use crate::state::Message;
 use crate::state::compose::ComposeAction;
 use crate::state::edit_draft::{EditAction, is_editable};
+use crate::state::motion::Motion;
 use crate::state::selection::{ForwardAction, SelectionAction};
 use crate::theme::{EMOJI_FONT, Icon, icon, palette, spacing, styles};
 use iced::widget::{button, column, container, hover, row, stack, text};
@@ -22,6 +25,7 @@ pub fn with_message_menu<'a>(
     msg: &'a UiMessage,
     bubble: Element<'a, Message>,
     menu_open: bool,
+    motion: &Motion,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let chevron = button(
@@ -48,17 +52,18 @@ pub fn with_message_menu<'a>(
 
     popover(
         underlay,
-        menu_open.then(|| message_menu(mode, msg)),
+        menu_open.then(|| message_menu(mode, msg, motion)),
         Anchor::Cursor,
         REACTION_MENU_WIDTH,
     )
+    .reveal(motion.menu())
     .on_right_click(Message::TogglePopup(Popup::MessageMenu(msg.id.clone())))
     .into()
 }
 
-fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Message> {
-    let reactions = row(QUICK_REACTIONS.iter().map(|emoji| {
-        button(
+fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Element<'a, Message> {
+    let reactions = row(QUICK_REACTIONS.iter().enumerate().map(|(index, emoji)| {
+        let emoji_button = button(
             text(*emoji)
                 .size(20.0)
                 .font(EMOJI_FONT)
@@ -69,8 +74,8 @@ fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Message>
         .on_press(Message::PopupAction(Box::new(Message::SendReaction {
             message_id: msg.id.clone(),
             emoji: (*emoji).to_string(),
-        })))
-        .into()
+        })));
+        reveal(emoji_button, Effect::POP, motion.tray_item(index)).into()
     }))
     .spacing(spacing::XXS);
 

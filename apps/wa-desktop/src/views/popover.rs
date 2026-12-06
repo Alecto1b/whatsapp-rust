@@ -1,7 +1,9 @@
 //! Anchored popup. It replaces off-the-shelf dropdowns because those cap the popup height
 //! to the room below the anchor, which squashes menus opened near the bottom of the window.
 
+use super::motion::scale_about;
 use crate::state::Message;
+use iced::advanced::Renderer as _;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
@@ -61,6 +63,7 @@ pub struct Popover<'a> {
     anchor: Anchor,
     width: f32,
     on_right_click: Option<Message>,
+    reveal: f32,
 }
 
 /// `popup` is `Some` while the popup is open.
@@ -76,10 +79,31 @@ pub fn popover<'a>(
         anchor,
         width,
         on_right_click: None,
+        reveal: 1.0,
     }
 }
 
+/// The popup grows out of the point nearest to what opened it.
+fn scale_origin(anchor: Anchor, underlay: Rectangle, press: Vector, popup: Rectangle) -> Point {
+    let source = match anchor {
+        Anchor::Cursor => underlay.position() + press,
+        Anchor::BelowRight | Anchor::AboveLeft | Anchor::Above => underlay.center(),
+    };
+    Point::new(
+        source.x.clamp(popup.x, popup.x + popup.width),
+        source.y.clamp(popup.y, popup.y + popup.height),
+    )
+}
+
 impl Popover<'_> {
+    /// How far the popup's entrance has got, from `0.0` to `1.0`.
+    pub fn reveal(self, progress: f32) -> Self {
+        Self {
+            reveal: progress,
+            ..self
+        }
+    }
+
     pub fn on_right_click(self, message: Message) -> Self {
         Self {
             on_right_click: Some(message),
@@ -233,6 +257,7 @@ impl Widget<Message, Theme, Renderer> for Popover<'_> {
                 width: self.width,
                 underlay: layout.bounds() + translation,
                 press,
+                reveal: self.reveal,
             }))),
             (_, [underlay_tree, ..]) => self.underlay.as_widget_mut().overlay(
                 underlay_tree,
@@ -259,6 +284,7 @@ struct PopupOverlay<'a, 'b> {
     width: f32,
     underlay: Rectangle,
     press: Vector,
+    reveal: f32,
 }
 
 impl overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_> {
@@ -280,15 +306,25 @@ impl overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
-        self.popup.as_widget().draw(
-            self.tree,
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            &layout.bounds(),
-        );
+        let draw = |renderer: &mut Renderer| {
+            self.popup.as_widget().draw(
+                self.tree,
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                &layout.bounds(),
+            );
+        };
+        if self.reveal >= 1.0 {
+            return draw(renderer);
+        }
+        if self.reveal <= 0.0 {
+            return;
+        }
+        let origin = scale_origin(self.anchor, self.underlay, self.press, layout.bounds());
+        renderer.with_transformation(scale_about(origin, self.reveal), draw);
     }
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
@@ -390,6 +426,22 @@ mod tests {
         let middle = Rectangle::new(Point::new(500.0, 750.0), Size::new(40.0, 40.0));
         let centred = place(Anchor::Above, middle, Vector::ZERO, MENU, VIEWPORT);
         assert_eq!(centred, Point::new(405.0, 450.0 - GAP));
+    }
+
+    #[test]
+    fn popups_grow_from_the_corner_nearest_their_opener() {
+        let menu = Rectangle::new(Point::new(710.0, 56.0), MENU);
+        let button = Rectangle::new(Point::new(900.0, 10.0), Size::new(40.0, 40.0));
+        assert_eq!(
+            scale_origin(Anchor::BelowRight, button, Vector::ZERO, menu),
+            Point::new(920.0, 56.0)
+        );
+        let row = Rectangle::new(Point::new(700.0, 740.0), Size::new(280.0, 60.0));
+        let opened = Rectangle::new(Point::new(670.0, 470.0), MENU);
+        assert_eq!(
+            scale_origin(Anchor::Cursor, row, Vector::new(200.0, 30.0), opened),
+            Point::new(900.0, 770.0)
+        );
     }
 
     fn interact(

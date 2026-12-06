@@ -5,10 +5,11 @@ use crate::model::{
     SettingsPage, ThemeMode,
 };
 use crate::state::account::AccountAction;
+use crate::state::motion::MotionAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::border;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input, toggler};
 use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 const SQLITE_CACHE_CAP_MIB: f64 = 1.0;
@@ -222,6 +223,7 @@ fn root_page(state: &AppState) -> Element<'_, Message> {
             SettingsPage::Shortcuts
         ),
         theme_row(mode),
+        motion_row(mode, state.motion.reduced()),
         settings_row(
             mode,
             Icon::Starred,
@@ -385,6 +387,17 @@ fn theme_row<'a>(mode: ThemeMode) -> Element<'a, Message> {
     );
 
     container(row_content(mode, kind, "Theme", chips))
+        .width(Length::Fill)
+        .padding(Padding::from([8.0, spacing::MD]))
+        .into()
+}
+
+fn motion_row<'a>(mode: ThemeMode, reduced: bool) -> Element<'a, Message> {
+    let switch = toggler(reduced)
+        .size(20.0)
+        .style(styles::toggler(mode))
+        .on_toggle(|reduced| Message::Motion(MotionAction::SetReduced(reduced)));
+    container(row_content(mode, Icon::Play, "Reduce motion", switch))
         .width(Length::Fill)
         .padding(Padding::from([8.0, spacing::MD]))
         .into()

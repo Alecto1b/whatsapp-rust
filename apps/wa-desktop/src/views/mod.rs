@@ -15,6 +15,7 @@ pub mod geometry;
 pub mod info_drawer;
 mod media_panel;
 mod menus;
+mod motion;
 pub mod nav_rail;
 mod new_chat;
 mod overlays;
@@ -40,6 +41,7 @@ use geometry::{ShellBreakpoint, breakpoint_for_width};
 use iced::font::{self, Font};
 use iced::widget::{Button, button, column, container, opaque, row, space, stack, text};
 use iced::{Alignment, Color, Element, Length};
+use motion::{Effect, reveal};
 
 pub(super) const FONT_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
@@ -74,14 +76,14 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
             .video
             .as_ref()
             .map(|viewer| video_viewer::video_viewer(state, viewer)),
-        conversation_dialogs::view(state),
+        conversation_dialogs::view(state).map(|layer| scrimmed(state, layer)),
         conversation::attach_preview_prompt(state),
-        dialogs::view(state),
-        status_compose::view(state),
+        dialogs::view(state).map(|layer| scrimmed(state, layer)),
+        status_compose::view(state).map(|layer| scrimmed(state, layer)),
         state
             .confirm
             .as_ref()
-            .map(|confirmation| overlays::confirm_dialog(state, confirmation)),
+            .map(|confirmation| scrimmed(state, overlays::confirm_dialog(state, confirmation))),
     ]
     .into_iter()
     .flatten()
@@ -99,6 +101,18 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
     stack(std::iter::once(base).chain(modals).chain(call).chain(toast))
         .width(Length::Fill)
         .height(Length::Fill)
+        .into()
+}
+
+/// A modal layer zooming in over a scrim that fades in first.
+fn scrimmed<'a>(state: &AppState, layer: Element<'a, Message>) -> Element<'a, Message> {
+    container(reveal(layer, Effect::POP, state.motion.card()))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(styles::modal_scrim(
+            state.theme_mode,
+            state.motion.backdrop(),
+        ))
         .into()
 }
 
@@ -176,12 +190,16 @@ fn authenticated_shell(state: &AppState) -> Element<'_, Message> {
     match bp {
         ShellBreakpoint::Wide => {
             let drawer = drawer_open.then(|| {
-                row![
-                    vertical_divider(mode),
-                    container(info_drawer::view(state))
-                        .width(Length::Fixed(geometry::drawer(state.window_width).width()))
-                        .height(Length::Fill),
-                ]
+                reveal(
+                    row![
+                        vertical_divider(mode),
+                        container(info_drawer::view(state))
+                            .width(Length::Fixed(geometry::drawer(state.window_width).width()))
+                            .height(Length::Fill),
+                    ],
+                    Effect::GrowX,
+                    state.motion.drawer_push(),
+                )
             });
             container(
                 row![
@@ -284,7 +302,7 @@ fn overlay_right_drawer<'a>(
             container(space())
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(styles::modal_scrim(mode)),
+                .style(styles::modal_scrim(mode, state.motion.drawer_slide())),
         )
         .padding(0)
         .width(Length::Fill)
@@ -294,15 +312,19 @@ fn overlay_right_drawer<'a>(
 
         let sheet = row![
             space::horizontal(),
-            opaque(
-                row![
-                    vertical_divider(mode),
-                    container(info_drawer::view(state))
-                        .width(Length::Fixed(geometry::drawer(state.window_width).width()))
-                        .height(Length::Fill)
-                        .style(styles::surface_panel(mode)),
-                ]
-                .height(Length::Fill)
+            reveal(
+                opaque(
+                    row![
+                        vertical_divider(mode),
+                        container(info_drawer::view(state))
+                            .width(Length::Fixed(geometry::drawer(state.window_width).width()))
+                            .height(Length::Fill)
+                            .style(styles::surface_panel(mode)),
+                    ]
+                    .height(Length::Fill)
+                ),
+                Effect::SlideFromRight,
+                state.motion.drawer_slide(),
             ),
         ]
         .width(Length::Fill)

@@ -27,7 +27,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let is_archived_view = state.nav_tab == NavTab::Archived;
     let now_ts = wacore::time::now_secs();
 
-    let header = header_bar(mode, is_archived_view, state.popup == Popup::ListMenu);
+    let header = header_bar(
+        mode,
+        is_archived_view,
+        state.popup == Popup::ListMenu,
+        state.motion.menu(),
+    );
     let search_bar = search_pill(mode, &state.search_query);
 
     let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
@@ -93,6 +98,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     Anchor::Cursor,
                     menus::MENU_WIDTH,
                 )
+                .reveal(state.motion.menu())
                 .on_right_click(Message::TogglePopup(Popup::ChatRowMenu(chat.id.clone())))
                 .into()
             })
@@ -120,7 +126,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
-fn header_bar<'a>(mode: ThemeMode, is_archived: bool, menu_open: bool) -> Element<'a, Message> {
+fn header_bar<'a>(
+    mode: ThemeMode,
+    is_archived: bool,
+    menu_open: bool,
+    menu_reveal: f32,
+) -> Element<'a, Message> {
     let p = palette(mode);
 
     let left: Element<'a, Message> = if is_archived {
@@ -149,14 +160,17 @@ fn header_bar<'a>(mode: ThemeMode, is_archived: bool, menu_open: bool) -> Elemen
 
     let right = (!is_archived).then(|| {
         row![
-            Element::from(popover(
-                header_button(Icon::MoreVert, p.text_primary)
-                    .style(styles::rail_icon_button(mode, menu_open))
-                    .on_press(Message::TogglePopup(Popup::ListMenu)),
-                menu_open.then(|| menus::menu_panel(mode, menus::list_entries())),
-                Anchor::BelowRight,
-                menus::MENU_WIDTH,
-            )),
+            Element::from(
+                popover(
+                    header_button(Icon::MoreVert, p.text_primary)
+                        .style(styles::rail_icon_button(mode, menu_open))
+                        .on_press(Message::TogglePopup(Popup::ListMenu)),
+                    menu_open.then(|| menus::menu_panel(mode, menus::list_entries())),
+                    Anchor::BelowRight,
+                    menus::MENU_WIDTH,
+                )
+                .reveal(menu_reveal)
+            ),
             header_button(Icon::NewChat, p.on_accent)
                 .style(styles::send_button(mode))
                 .on_press(Message::SelectNavTab(NavTab::NewChat)),
@@ -332,7 +346,8 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
         open.then(|| menus::menu_panel(mode, list_filter_entries(&state.library.lists, selected))),
         Anchor::BelowRight,
         menus::MENU_WIDTH,
-    );
+    )
+    .reveal(state.motion.menu());
 
     let chips = built_in.chain(list_chip).chain([more.into()]);
 

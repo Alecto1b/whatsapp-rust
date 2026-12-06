@@ -164,6 +164,7 @@ impl AppState {
         let preferences = Preferences {
             notifications: self.account.notifications,
             default_timer: self.account.default_timer,
+            reduce_motion: self.motion.preference(),
         };
         if let Err(err) = preferences.save(&self.config.data_dir) {
             self.toast_error = Some(err.to_string());

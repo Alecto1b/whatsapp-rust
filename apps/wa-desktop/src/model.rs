@@ -10,6 +10,7 @@ use thiserror::Error;
 pub const ACTIVE_MESSAGE_WINDOW_LIMIT: usize = 120;
 pub const CHAT_PAGE_SIZE: usize = 60;
 pub const MEDIA_LRU_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DemoMode {

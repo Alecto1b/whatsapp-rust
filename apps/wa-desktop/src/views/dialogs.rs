@@ -46,11 +46,7 @@ pub(super) fn modal<'a>(
     .padding(spacing::XL)
     .style(styles::context_menu(mode));
 
-    opaque(
-        container(card)
-            .center(Length::Fill)
-            .style(styles::modal_scrim(mode)),
-    )
+    opaque(container(card).center(Length::Fill))
 }
 
 pub(super) fn field<'a>(

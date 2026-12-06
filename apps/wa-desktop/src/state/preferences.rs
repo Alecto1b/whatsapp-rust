@@ -30,6 +30,8 @@ pub struct Preferences {
     pub notifications: NotificationPrefs,
     /// The server offers no read of this value, so the last one set is kept.
     pub default_timer: DisappearingTimer,
+    /// `None` follows the desktop's animation setting.
+    pub reduce_motion: Option<bool>,
 }
 
 fn file(data_dir: &Path) -> PathBuf {
@@ -68,6 +70,7 @@ mod tests {
                 ..NotificationPrefs::default()
             },
             default_timer: DisappearingTimer::Week,
+            reduce_motion: Some(true),
         };
         chosen.save(&dir).expect("save");
         assert_eq!(Preferences::load(&dir), chosen);
