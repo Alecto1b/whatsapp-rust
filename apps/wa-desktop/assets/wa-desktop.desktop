@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=WhatsApp Desktop
+GenericName=Messenger
+Comment=Pure-Rust WhatsApp client
+Exec=wa-desktop %u
+Icon=wa-desktop
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=whatsapp;chat;messenger;
+MimeType=x-scheme-handler/whatsapp;
+StartupWMClass=wa-desktop
+StartupNotify=true
