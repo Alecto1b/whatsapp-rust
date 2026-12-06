@@ -410,7 +410,7 @@ fn thumb<'a>(
             },
         )
     };
-    let art: Element<'a, Message> = match &item.image {
+    let art: Element<'a, Message> = match &item.thumb {
         Some(handle) => image(handle.clone())
             .content_fit(ContentFit::Cover)
             .width(Length::Fill)

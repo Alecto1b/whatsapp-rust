@@ -4,13 +4,18 @@
 
 use super::{AppState, Message};
 use crate::backend::client_bridge::local_attachment;
-use crate::model::{ChatId, MediaKind, MediaQuality, SendAs};
+use crate::backend::media_prep::{PhotoPreview, photo_preview};
+use crate::model::{ChatId, MediaKind, MediaQuality, NavTab, SendAs};
 use iced::Task;
 use iced::widget::image;
 use std::path::PathBuf;
 
 /// WA Web offers HD only when the longest side reaches this.
 pub const HD_MIN_SIDE: u32 = 2560;
+/// Bounds the decoded picture each item holds; larger photos are scaled down once.
+const VIEW_SIDE: u32 = 1600;
+/// The selected strip tile is 58 logical pixels, drawn at up to 2x.
+const THUMB_SIDE: u32 = 116;
 
 #[derive(Debug, Clone)]
 pub struct PreviewItem {
@@ -21,6 +26,7 @@ pub struct PreviewItem {
     pub size_bytes: Option<u64>,
     pub dimensions: Option<(u32, u32)>,
     pub image: Option<image::Handle>,
+    pub thumb: Option<image::Handle>,
     pub caption: String,
     pub quality: MediaQuality,
 }
@@ -45,6 +51,7 @@ pub struct AttachPreview {
     pub items: Vec<PreviewItem>,
     pub selected: usize,
     pub prompt: Option<PreviewPrompt>,
+    adding: bool,
 }
 
 impl AttachPreview {
@@ -58,6 +65,10 @@ pub enum PreviewAction {
     Loaded {
         chat_id: ChatId,
         send_as: SendAs,
+        items: Vec<PreviewItem>,
+    },
+    Added {
+        chat_id: ChatId,
         items: Vec<PreviewItem>,
     },
     Select(usize),
@@ -78,7 +89,7 @@ async fn load_items(paths: Vec<PathBuf>, send_as: SendAs) -> Vec<PreviewItem> {
         .unwrap_or_default()
 }
 
-/// Blocking: reads each file's size and, for photos, the image header.
+/// Blocking: reads each file's size and decodes photos once, upright.
 pub(crate) fn read_items(paths: Vec<PathBuf>, send_as: SendAs) -> Vec<PreviewItem> {
     paths
         .into_iter()
@@ -89,11 +100,26 @@ pub(crate) fn read_items(paths: Vec<PathBuf>, send_as: SendAs) -> Vec<PreviewIte
 fn read_item(path: PathBuf, send_as: SendAs) -> PreviewItem {
     let size_bytes = std::fs::metadata(&path).ok().map(|meta| meta.len());
     let attachment = local_attachment(&path, send_as, size_bytes);
-    let dimensions = (attachment.kind == MediaKind::Image)
-        .then(|| ::image::image_dimensions(&path).ok())
-        .flatten();
+    let photo = (attachment.kind == MediaKind::Image)
+        .then(|| std::fs::read(&path).ok())
+        .flatten()
+        .and_then(|bytes| photo_preview(&bytes, VIEW_SIDE, THUMB_SIDE).ok());
+    let rgba = |picture: ::image::RgbaImage| {
+        let (width, height) = picture.dimensions();
+        image::Handle::from_rgba(width, height, picture.into_raw())
+    };
+    let (dimensions, image, thumb) = match photo {
+        Some(PhotoPreview {
+            width,
+            height,
+            view,
+            thumb,
+        }) => (Some((width, height)), Some(rgba(view)), Some(rgba(thumb))),
+        None => (None, None, None),
+    };
     PreviewItem {
-        image: dimensions.map(|_| image::Handle::from_path(&path)),
+        image,
+        thumb,
         file_name: attachment.file_name.unwrap_or_default(),
         kind: attachment.kind,
         mime_type: attachment.mime_type,
@@ -106,12 +132,34 @@ fn read_item(path: PathBuf, send_as: SendAs) -> PreviewItem {
 }
 
 impl AppState {
+    /// `None` while another screen covers the conversation pane.
     pub fn active_attach_preview(&self) -> Option<&AttachPreview> {
+        if !self.shows_conversation_pane() {
+            return None;
+        }
         self.attach_previews.get(self.active_chat_id.as_ref()?)
     }
 
     fn active_attach_preview_mut(&mut self) -> Option<&mut AttachPreview> {
+        if !self.shows_conversation_pane() {
+            return None;
+        }
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
+    }
+
+    fn shows_conversation_pane(&self) -> bool {
+        matches!(
+            self.nav_tab,
+            NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media
+        )
+    }
+
+    pub(super) fn forget_attach_preview(&mut self, chat_id: &ChatId) {
+        self.attach_previews.remove(chat_id);
+    }
+
+    pub(super) fn forget_attach_previews(&mut self) {
+        self.attach_previews.clear();
     }
 
     pub(super) fn open_attach_preview(
@@ -145,36 +193,61 @@ impl AppState {
     }
 
     pub(super) fn handle_attach_preview(&mut self, action: PreviewAction) -> Task<Message> {
-        if let PreviewAction::Loaded {
-            chat_id,
-            send_as,
-            items,
-        } = action
-        {
-            self.add_preview_items(chat_id, send_as, items);
-            return Task::none();
+        match action {
+            PreviewAction::Loaded {
+                chat_id,
+                send_as,
+                items,
+            } => {
+                self.add_preview_items(chat_id, send_as, items);
+                return Task::none();
+            }
+            PreviewAction::Added { chat_id, items } => {
+                if let Some(preview) = self.attach_previews.get_mut(&chat_id) {
+                    preview.adding = false;
+                    append(preview, items);
+                }
+                return Task::none();
+            }
+            _ => {}
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
             return Task::none();
         };
+        let Some(preview) = self.active_attach_preview_mut() else {
+            return Task::none();
+        };
+        if preview.prompt.is_some()
+            && matches!(
+                action,
+                PreviewAction::Send | PreviewAction::CaptionChanged(_) | PreviewAction::AddMore
+            )
+        {
+            return Task::none();
+        }
         match action {
             PreviewAction::AddMore => {
-                if let Some(send_as) = self.active_attach_preview().map(|p| p.send_as) {
-                    return Task::perform(super::pick_attachments(send_as), move |paths| {
-                        Message::AttachmentPicked(chat_id.clone(), send_as, paths)
-                    });
+                if preview.adding {
+                    return Task::none();
                 }
+                preview.adding = true;
+                let send_as = preview.send_as;
+                return Task::perform(
+                    async move { load_items(super::pick_attachments(send_as).await, send_as).await },
+                    move |items| {
+                        Message::AttachPreview(PreviewAction::Added {
+                            chat_id: chat_id.clone(),
+                            items,
+                        })
+                    },
+                );
             }
             PreviewAction::Send => self.send_attach_preview(chat_id),
             PreviewAction::Discard => {
                 self.attach_previews.remove(&chat_id);
             }
             PreviewAction::Remove(index) => self.remove_preview_item(chat_id, index),
-            action => {
-                if let Some(preview) = self.active_attach_preview_mut() {
-                    edit_preview(preview, action);
-                }
-            }
+            action => edit_preview(preview, action),
         }
         Task::none()
     }
@@ -191,9 +264,9 @@ impl AppState {
                 items: Vec::new(),
                 selected: 0,
                 prompt: None,
+                adding: false,
             });
-        preview.selected = preview.items.len();
-        preview.items.extend(items);
+        append(preview, items);
     }
 
     fn remove_preview_item(&mut self, chat_id: ChatId, index: usize) {
@@ -204,6 +277,7 @@ impl AppState {
             return;
         }
         preview.items.remove(index);
+        preview.prompt = None;
         if preview.items.is_empty() {
             self.attach_previews.remove(&chat_id);
             return;
@@ -252,13 +326,23 @@ fn edit_preview(preview: &mut AttachPreview, action: PreviewAction) {
             preview.prompt = (preview.prompt != Some(next)).then_some(next);
         }
         PreviewAction::SetQuality(quality) => {
-            if let Some(item) = preview.items.get_mut(preview.selected) {
+            if let Some(item) = preview.items.get_mut(preview.selected)
+                && (quality == MediaQuality::Standard || item.hd_capable())
+            {
                 item.quality = quality;
             }
             preview.prompt = None;
         }
         _ => {}
     }
+}
+
+fn append(preview: &mut AttachPreview, items: Vec<PreviewItem>) {
+    if items.is_empty() {
+        return;
+    }
+    preview.selected = preview.items.len();
+    preview.items.extend(items);
 }
 
 #[cfg(test)]

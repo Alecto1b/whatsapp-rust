@@ -2,7 +2,8 @@ use super::{PreviewAction, PreviewPrompt, read_items};
 use crate::backend::BackendHandle;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
-    AppConfig, BackendCommand, ChatId, DemoMode, MediaKind, MediaQuality, SendAs, ThemeMode,
+    AppConfig, AuthState, BackendCommand, BackendEvent, ChatId, Confirmation, DemoMode, MediaKind,
+    MediaQuality, SendAs, ThemeMode,
 };
 use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN};
 use crate::state::{AppState, Message};
@@ -152,6 +153,70 @@ fn closing_or_escape_asks_before_discarding_the_selection() {
 }
 
 #[test]
+fn an_open_prompt_keeps_typing_and_enter_from_reaching_the_selection() {
+    let mut live = live_chat("preview_prompt_guard");
+    let photo = live.photo("photo.png", (10, 10));
+    live.load(SendAs::Detect, vec![photo.clone()]);
+
+    live.act(PreviewAction::Close);
+    live.act(PreviewAction::CaptionChanged("typed behind".to_string()));
+    live.act(PreviewAction::Send);
+    assert!(live.sends().is_empty());
+
+    live.act(PreviewAction::KeepEditing);
+    live.act(PreviewAction::Send);
+    assert_eq!(live.sends(), vec![(photo, None, MediaQuality::Standard)]);
+}
+
+#[test]
+fn files_added_after_the_selection_was_sent_do_not_reopen_it() {
+    let mut live = live_chat("preview_late_add");
+    let photo = live.photo("photo.png", (10, 10));
+    live.load(SendAs::Detect, vec![photo.clone()]);
+    live.act(PreviewAction::Send);
+
+    live.act(PreviewAction::Added {
+        chat_id: ChatId::from(CHAT_MAYA),
+        items: read_items(vec![photo], SendAs::Detect),
+    });
+
+    assert!(live.state.active_attach_preview().is_none());
+}
+
+#[test]
+fn escape_closes_a_confirmation_before_touching_the_selection_under_it() {
+    let mut live = live_chat("preview_escape_order");
+    let photo = live.photo("photo.png", (10, 10));
+    live.load(SendAs::Detect, vec![photo]);
+    live.state.confirm = Some(Confirmation::BlockChat(ChatId::from(CHAT_MAYA)));
+
+    let _ = live.state.update(Message::EscapePressed);
+
+    assert!(live.state.confirm.is_none());
+    assert_eq!(prompt(&live), None);
+}
+
+#[test]
+fn logging_out_drops_every_selection() {
+    let mut live = live_chat("preview_logout");
+    let photo = live.photo("photo.png", (10, 10));
+    live.load(SendAs::Detect, vec![photo]);
+
+    let _ = live
+        .state
+        .update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+            AuthState::LoggedOut {
+                reason: String::new(),
+            },
+        ))));
+    let _ = live
+        .state
+        .update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+
+    assert!(live.state.attach_previews.is_empty());
+}
+
+#[test]
 fn each_chat_keeps_its_own_selection_while_another_chat_is_open() {
     let mut live = live_chat("preview_per_chat");
     let photo = live.photo("photo.png", (10, 10));
@@ -209,6 +274,19 @@ fn files_from_the_document_menu_preview_as_documents() {
     assert!(items.iter().all(|item| item.image.is_none()));
     assert_eq!(items[0].mime_type, "image/png");
     assert_eq!(items[1].size_bytes, None);
+}
+
+#[test]
+fn a_file_dropped_on_an_open_chat_starts_loading_its_preview() {
+    let mut live = live_chat("preview_drop");
+    let photo = live.photo("dropped.png", (10, 10));
+
+    let opened = live.state.update(Message::FileDropped(photo.clone()));
+    let _ = live.state.update(Message::CloseActiveChat);
+    let ignored = live.state.update(Message::FileDropped(photo));
+
+    assert!(opened.units() > 0);
+    assert_eq!(ignored.units(), 0);
 }
 
 fn prompt(live: &Live) -> Option<PreviewPrompt> {

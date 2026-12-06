@@ -2,7 +2,7 @@ use crate::model::AppError;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage};
 use std::io::Cursor;
 use std::path::Path;
 
@@ -39,9 +39,54 @@ fn read(path: &Path) -> Result<Vec<u8>, AppError> {
 fn encode_jpeg(image: &DynamicImage) -> Result<Vec<u8>, AppError> {
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
-        .encode_image(&image.to_rgb8())
+        .encode_image(&on_white(image))
         .map_err(|e| AppError::Media(format!("encode jpeg: {e}")))?;
     Ok(out)
+}
+
+/// JPEG has no alpha, and dropping it would turn transparent areas black.
+fn on_white(image: &DynamicImage) -> RgbImage {
+    if !image.color().has_alpha() {
+        return image.to_rgb8();
+    }
+    let rgba = image.to_rgba8();
+    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0;
+        let over = |c: u8| ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a))) / 255) as u8;
+        Rgb([over(r), over(g), over(b)])
+    })
+}
+
+/// What the send preview shows: the upright size, a picture no larger than
+/// `view_side`, and a square crop for the thumbnail strip.
+pub struct PhotoPreview {
+    pub width: u32,
+    pub height: u32,
+    pub view: RgbaImage,
+    pub thumb: RgbaImage,
+}
+
+pub fn photo_preview(
+    bytes: &[u8],
+    view_side: u32,
+    thumb_side: u32,
+) -> Result<PhotoPreview, AppError> {
+    let upright = decode_upright(bytes)?;
+    let (width, height) = (upright.width(), upright.height());
+    let thumb = upright
+        .resize_to_fill(thumb_side, thumb_side, FilterType::Triangle)
+        .to_rgba8();
+    let view = if width.max(height) > view_side {
+        upright.resize(view_side, view_side, FilterType::Triangle)
+    } else {
+        upright
+    };
+    Ok(PhotoPreview {
+        width,
+        height,
+        thumb,
+        view: view.to_rgba8(),
+    })
 }
 
 /// A WebP that already has sticker dimensions is passed through, which keeps its
@@ -187,24 +232,59 @@ mod tests {
         assert!(image_meta(b"definitely not an image").is_err());
     }
 
-    #[test]
-    fn a_sideways_camera_photo_reports_its_upright_size() {
+    fn sideways_jpeg(width: u32, height: u32) -> Vec<u8> {
         use image::ImageEncoder;
         let rotate_90 = [
             b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0,
             0,
         ];
-        let pixels = image::RgbImage::from_pixel(40, 20, image::Rgb([5, 50, 150]));
+        let pixels = RgbImage::from_pixel(width, height, Rgb([5, 50, 150]));
         let mut jpeg = Vec::new();
         let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
         encoder.set_exif_metadata(rotate_90.to_vec()).expect("exif");
         encoder
-            .write_image(pixels.as_raw(), 40, 20, image::ExtendedColorType::Rgb8)
+            .write_image(
+                pixels.as_raw(),
+                width,
+                height,
+                image::ExtendedColorType::Rgb8,
+            )
             .expect("encode");
+        jpeg
+    }
 
-        let meta = image_meta(&jpeg).expect("meta");
+    #[test]
+    fn a_sideways_camera_photo_reports_its_upright_size() {
+        let meta = image_meta(&sideways_jpeg(40, 20)).expect("meta");
 
         assert_eq!((meta.width, meta.height), (20, 40));
+    }
+
+    #[test]
+    fn the_send_preview_shows_a_sideways_photo_upright_and_bounded() {
+        let preview = photo_preview(&sideways_jpeg(400, 200), 100, 16).expect("preview");
+
+        assert_eq!((preview.width, preview.height), (200, 400));
+        assert_eq!(preview.view.dimensions(), (50, 100));
+        assert_eq!(preview.thumb.dimensions(), (16, 16));
+    }
+
+    #[test]
+    fn a_transparent_photo_is_scaled_onto_white() {
+        let mut png = Vec::new();
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(40, 20, Rgba([0, 0, 0, 0])))
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+
+        let jpeg = downscale_photo(&png, 20).expect("scale").expect("scaled");
+        let scaled = decode(&jpeg).expect("decode").to_rgb8();
+
+        assert_eq!(scaled.dimensions(), (20, 10));
+        assert!(
+            scaled
+                .pixels()
+                .all(|pixel| pixel.0.iter().all(|&c| c > 245))
+        );
     }
 
     #[test]

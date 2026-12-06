@@ -183,6 +183,7 @@ pub enum Message {
     OpenLink(String),
     PickAttachment(AttachKind),
     AttachmentPicked(ChatId, SendAs, Vec<PathBuf>),
+    FileDropped(PathBuf),
     AttachPreview(attach_preview::PreviewAction),
     TimelineScrolled(f32),
     JumpToBottom,
@@ -855,6 +856,11 @@ impl AppState {
             Message::AttachmentPicked(chat_id, send_as, paths) => {
                 return self.open_attach_preview(chat_id, send_as, paths);
             }
+            Message::FileDropped(path) => {
+                if let Some(chat_id) = self.active_chat_id.clone() {
+                    return self.open_attach_preview(chat_id, SendAs::Detect, vec![path]);
+                }
+            }
             Message::AttachPreview(action) => return self.handle_attach_preview(action),
             Message::TimelineScrolled(from_bottom) => {
                 self.scrolled_from_bottom = from_bottom;
@@ -1007,6 +1013,9 @@ impl AppState {
                 }
                 iced::Event::Window(iced::window::Event::Unfocused) => {
                     Some(Message::WindowFocusChanged(false))
+                }
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                    Some(Message::FileDropped(path))
                 }
                 _ => None,
             },
@@ -1224,7 +1233,6 @@ impl AppState {
     fn dismiss_topmost(&mut self) {
         if self.popup != Popup::None {
             self.popup = Popup::None;
-        } else if self.dismiss_attach_preview() {
         } else if self.confirm.is_some() {
             self.confirm = None;
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
@@ -1245,6 +1253,7 @@ impl AppState {
             self.status_compose = None;
         } else if self.camera != CameraState::Idle {
             self.release_capture();
+        } else if self.dismiss_attach_preview() {
         } else if self.is_recording_voice() {
             self.cancel_voice();
         } else if self.selection.is_some() {
@@ -2027,6 +2036,7 @@ impl AppState {
         if self.active_chat_id.as_ref() == Some(&chat_id) {
             self.handle_close_active_chat();
         }
+        self.forget_attach_preview(&chat_id);
         self.chats.retain(|c| c.id != chat_id);
         self.warm.remove(&chat_id);
         self.recompute_chat_counters();
@@ -2274,6 +2284,7 @@ impl AppState {
                     AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
                 ) {
                     self.reset_chat_scoped_features();
+                    self.forget_attach_previews();
                     self.warm.clear();
                 }
                 self.auth = auth;
@@ -2321,6 +2332,7 @@ impl AppState {
                 if self.active_chat_id.as_ref() == Some(&chat_id) {
                     self.handle_close_active_chat();
                 }
+                self.forget_attach_preview(&chat_id);
                 self.chats.retain(|c| c.id != chat_id);
                 self.warm.remove(&chat_id);
                 self.recompute_chat_counters();
