@@ -102,7 +102,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         scrollable(
             column(rows)
                 .spacing(spacing::XS)
-                .padding(Padding::from([spacing::XS, spacing::SM]))
+                .padding(Padding::from([spacing::XS, layout::CHAT_LIST_INSET]))
                 .width(Length::Fill),
         )
         .height(Length::Fill)
@@ -173,7 +173,7 @@ fn header_bar<'a>(mode: ThemeMode, is_archived: bool, menu_open: bool) -> Elemen
     )
     .width(Length::Fill)
     .height(Length::Fixed(layout::HEADER_HEIGHT))
-    .padding(Padding::from([0.0, spacing::LG]))
+    .padding(Padding::from([0.0, layout::SIDE_PANEL_INSET]))
     .center_y(Length::Fixed(layout::HEADER_HEIGHT))
     .style(styles::surface_header(mode))
     .into()
@@ -183,7 +183,7 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
     let p = palette(mode);
 
     let mut items: Vec<Element<'a, Message>> = vec![
-        icon(Icon::Search, 16.0, p.text_secondary).into(),
+        icon(Icon::Search, 20.0, p.text_secondary).into(),
         text_input("Search or start a new chat", query)
             .id(CHAT_SEARCH_ID)
             .on_input(Message::SearchChatsChanged)
@@ -207,22 +207,22 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
     container(
         container(
             row(items)
-                .spacing(spacing::SM)
+                .spacing(6.0)
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fixed(layout::SEARCH_BAR_HEIGHT))
-        .padding(Padding::from([0.0, spacing::MD]))
+        .padding(Padding::from([0.0, 18.0]))
         .center_y(Length::Fixed(layout::SEARCH_BAR_HEIGHT))
         .style(styles::search_pill_box(mode)),
     )
     .width(Length::Fill)
     .padding(Padding {
         top: 0.0,
-        right: spacing::MD,
+        right: layout::SIDE_PANEL_INSET,
         bottom: spacing::SM,
-        left: spacing::MD,
+        left: layout::SIDE_PANEL_INSET,
     })
     .into()
 }
@@ -281,6 +281,11 @@ fn list_filter_entries(lists: &[ChatList], selected: Option<&ChatList>) -> Vec<m
 fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let selected = state.selected_list();
+    let unread_chats = state
+        .chats
+        .iter()
+        .filter(|chat| !chat.is_archived && chat.unread_count > 0)
+        .count();
     let built_in = [
         (ChatFilter::All, "All"),
         (ChatFilter::Unread, "Unread"),
@@ -289,9 +294,23 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     ]
     .into_iter()
     .map(|(filter, label)| {
+        let content: Element<'_, Message> = if filter == ChatFilter::Unread && unread_chats > 0 {
+            row![
+                chip_label(label.to_string()),
+                text(unread_chats.to_string())
+                    .size(typography::CHAT_TIME)
+                    .font(FONT_MEDIUM)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(spacing::XS)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            chip_label(label.to_string())
+        };
         chip(
             mode,
-            chip_label(label.to_string()),
+            content,
             selected.is_none() && state.chat_filter == filter,
             Message::SelectChatFilter(filter),
         )
@@ -310,7 +329,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let more = popover(
         chip(
             mode,
-            icon(Icon::ChevronDown, 16.0, palette(mode).text_secondary),
+            icon(Icon::Plus, 16.0, palette(mode).text_secondary),
             open,
             Message::TogglePopup(Popup::ListFilter),
         ),
@@ -330,9 +349,9 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fill)
     .padding(Padding {
         top: 0.0,
-        right: spacing::MD,
+        right: layout::SIDE_PANEL_INSET,
         bottom: spacing::SM,
-        left: spacing::MD,
+        left: layout::SIDE_PANEL_INSET,
     })
     .into()
 }
@@ -342,34 +361,37 @@ fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> 
     container(
         button(
             row![
-                container(icon(Icon::Archived, 18.0, p.accent))
-                    .width(Length::Fixed(32.0))
-                    .center_x(Length::Fixed(32.0)),
+                container(icon(Icon::Archived, 18.0, p.text_secondary))
+                    .width(Length::Fixed(layout::AVATAR_ROW))
+                    .center_x(Length::Fixed(layout::AVATAR_ROW)),
                 text("Archived")
                     .size(typography::SECTION_TITLE)
-                    .font(FONT_MEDIUM)
                     .color(p.text_primary),
                 space::horizontal(),
                 text(count.to_string())
                     .size(typography::CHAT_TIME)
-                    .font(FONT_MEDIUM)
-                    .color(p.accent),
+                    .color(p.text_secondary),
             ]
-            .spacing(spacing::MD)
+            .spacing(layout::CHAT_ROW_AVATAR_GAP)
             .align_y(Alignment::Center)
             .width(Length::Fill),
         )
         .width(Length::Fill)
-        .padding(Padding::from([10.0, spacing::MD]))
+        .padding(Padding {
+            top: 10.0,
+            right: layout::CHAT_ROW_TRAILING,
+            bottom: 10.0,
+            left: layout::CHAT_ROW_LEADING,
+        })
         .style(styles::archived_banner(mode))
         .on_press(Message::SelectNavTab(NavTab::Archived)),
     )
     .width(Length::Fill)
     .padding(Padding {
         top: 0.0,
-        right: spacing::SM,
+        right: layout::CHAT_LIST_INSET,
         bottom: spacing::XS,
-        left: spacing::SM,
+        left: layout::CHAT_LIST_INSET,
     })
     .into()
 }
@@ -389,17 +411,17 @@ fn chat_row_item<'a>(
         layout::AVATAR_ROW,
     );
 
-    let time_color = if chat.unread_count > 0 {
+    let unread = chat.unread_count > 0;
+    let timestamp_color = if unread && !chat.is_muted {
         p.accent
     } else {
         p.text_secondary
     };
-
     let top_line = row![
         ellipsis(&chat.title, typography::CHAT_TITLE, p.text_primary),
         text(format_chat_timestamp(chat.last_message_ts, now_ts))
             .size(typography::CHAT_TIME)
-            .color(time_color)
+            .color(timestamp_color)
             .wrapping(text::Wrapping::None),
     ]
     .spacing(spacing::SM)
@@ -424,7 +446,7 @@ fn chat_row_item<'a>(
                     .spacing(spacing::XS)
                     .width(Length::Fill),
             ]
-            .spacing(spacing::MD)
+            .spacing(layout::CHAT_ROW_AVATAR_GAP)
             .align_y(Alignment::Center)
             .width(Length::Fill),
         )
@@ -433,7 +455,12 @@ fn chat_row_item<'a>(
         .center_y(Length::Fixed(layout::CHAT_ROW_HEIGHT)),
     )
     .width(Length::Fill)
-    .padding(Padding::from([0.0, spacing::MD]))
+    .padding(Padding {
+        top: 0.0,
+        right: layout::CHAT_ROW_TRAILING,
+        bottom: 0.0,
+        left: layout::CHAT_ROW_LEADING,
+    })
     .style(styles::chat_row(mode, selected))
     .on_press(Message::SelectChat(chat.id.clone()));
 
@@ -470,7 +497,9 @@ fn unread_badge<'a>(mode: ThemeMode, chat: &ChatSummary) -> Element<'a, Message>
             .font(FONT_BOLD)
             .color(foreground),
     )
-    .padding(Padding::from([2.0, 6.0]));
+    .center_x(Length::Shrink)
+    .center_y(Length::Fixed(20.0))
+    .padding(Padding::from([0.0, 6.0]));
     if chat.is_muted {
         badge.style(styles::unread_badge_muted(mode)).into()
     } else {
@@ -501,7 +530,7 @@ fn hover_actions<'a>(mode: ThemeMode, chat: &ChatSummary, selected: bool) -> Ele
         .align_y(Alignment::End)
         .padding(
             Padding::ZERO
-                .right(spacing::MD)
+                .right(spacing::SM)
                 .bottom(CHEVRON_BOTTOM_INSET),
         )
         .into()

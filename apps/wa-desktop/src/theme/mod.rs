@@ -88,6 +88,11 @@ pub mod layout {
     pub const QUOTE_BAR_WIDTH: f32 = 4.0;
     pub const SEARCH_BAR_HEIGHT: f32 = 40.0;
     pub const CHAT_ROW_HEIGHT: f32 = 72.0;
+    pub const SIDE_PANEL_INSET: f32 = 20.0;
+    pub const CHAT_LIST_INSET: f32 = 10.0;
+    pub const CHAT_ROW_LEADING: f32 = 13.0;
+    pub const CHAT_ROW_AVATAR_GAP: f32 = 15.0;
+    pub const CHAT_ROW_TRAILING: f32 = 15.0;
     pub const FILTER_CHIP_HEIGHT: f32 = 32.0;
     pub const MENU_ROW_HEIGHT: f32 = 36.0;
     pub const AVATAR_SM: f32 = 30.0;

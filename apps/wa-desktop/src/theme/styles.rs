@@ -783,27 +783,6 @@ pub fn ptt_dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn new_chat_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let p = palette(mode);
-        let fg = match mode {
-            ThemeMode::Dark => p.on_accent,
-            ThemeMode::Light => p.surface_default,
-        };
-        let bg = match status {
-            button::Status::Hovered => p.text_primary.scale_alpha(0.88),
-            button::Status::Pressed => p.text_primary.scale_alpha(0.76),
-            button::Status::Active | button::Status::Disabled => p.text_primary,
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: fg,
-            border: border::rounded(radius::PILL),
-            ..Default::default()
-        }
-    }
-}
-
 pub fn send_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let p = palette(mode);
