@@ -25,7 +25,7 @@ pub fn claim_instance(data_dir: &Path, request: &LaunchRequest) -> Instance {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map_or_else(|| data_dir.to_path_buf(), std::path::PathBuf::from);
     match instance::claim(&instance::socket_path(&runtime_dir, data_dir), request) {
-        Ok(instance::Claim::Primary(listener)) => Instance::Primary(instance::requests(listener)),
+        Ok(instance::Claim::Primary(owner)) => Instance::Primary(instance::requests(owner)),
         Ok(instance::Claim::Forwarded) => Instance::Forwarded,
         Err(e) => {
             log::warn!("running without single-instance detection: {e}");
