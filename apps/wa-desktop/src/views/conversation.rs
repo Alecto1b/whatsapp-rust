@@ -4,6 +4,7 @@ mod poll;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
+mod timeline_cues;
 mod upload_state;
 mod voice;
 #[cfg(test)]
@@ -543,6 +544,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
     let mut prev_day = None;
     let mut prev_sender: Option<(&str, bool)> = None;
+    let mut above_divider = None;
 
     for msg in &state.messages {
         let msg_time = timefmt::wall_clock(msg.timestamp);
@@ -564,6 +566,15 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .padding(Padding::from([spacing::MD, 0.0]).bottom(spacing::SM)),
             );
             prev_day = Some(msg_day);
+            prev_sender = None;
+        }
+
+        if state
+            .unread_divider
+            .as_ref()
+            .is_some_and(|divider| divider.first_unread == msg.id)
+        {
+            above_divider = Some(std::mem::replace(&mut feed, column![].width(Length::Fill)));
             prev_sender = None;
         }
 
@@ -643,12 +654,9 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         );
     }
 
-    let content = container(feed)
-        .width(Length::Fill)
-        .max_width(geometry::TIMELINE_MAX_WIDTH)
-        .padding(geometry::timeline_padding(state.window_width));
+    let content = timeline_cues::feed_around_divider(state, above_divider, feed);
 
-    let scroll = scrollable(container(content).center_x(Length::Fill))
+    let scroll = scrollable(content)
         .id(TIMELINE_ID)
         .width(Length::Fill)
         .height(Length::Shrink)

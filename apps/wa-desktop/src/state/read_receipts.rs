@@ -1,3 +1,4 @@
+use super::unread_divider::UnreadDivider;
 use super::{AppState, Message, TIMELINE_ID};
 use crate::model::{BackendCommand, ChatId};
 use crate::views::conversation::JUMP_TO_BOTTOM_THRESHOLD;
@@ -123,6 +124,9 @@ impl AppState {
             return;
         }
         let unread = std::mem::take(&mut self.pending_reads.unread_on_open);
+        if unread == 0 {
+            return;
+        }
         let unread_ids: Vec<Arc<str>> = self
             .messages
             .iter()
@@ -131,9 +135,8 @@ impl AppState {
             .take(unread as usize)
             .map(|m| Arc::clone(&m.id))
             .collect();
-        if !unread_ids.is_empty() {
-            self.request_mark_read(chat_id, &unread_ids);
-        }
+        self.unread_divider = UnreadDivider::above(&unread_ids, unread);
+        self.request_mark_read(chat_id, &unread_ids);
     }
 
     pub(super) fn flush_pending_reads(&mut self) {
@@ -147,6 +150,7 @@ impl AppState {
     /// `scrolled_from_bottom = 0`.
     pub(super) fn reset_timeline_for_new_chat(&mut self) {
         self.pending_reads = PendingReads::default();
+        self.unread_divider = None;
         self.scrolled_from_bottom = 0.0;
         self.timeline_snap_pending = true;
     }
@@ -371,6 +375,42 @@ mod tests {
                 .any(|c| matches!(c, BackendCommand::MarkChatRead { chat_id, .. } if chat_id.as_str() == CHAT_OWEN)),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn opening_a_chat_with_unread_marks_where_they_start_until_reopened_read() {
+        let (mut state, _commands) = live_state("rr_divider");
+        let page: Vec<UiMessage> = (1..=5)
+            .map(|n| UiMessage {
+                timestamp: 4_000_000_000 + n,
+                ..incoming(CHAT_OWEN, &format!("o-{n}"))
+            })
+            .collect();
+        let open_with = |state: &mut AppState, unread: u32| {
+            if let Some(chat) = state.chats.iter_mut().find(|c| c.id.as_str() == CHAT_OWEN) {
+                chat.unread_count = unread;
+            }
+            let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+            let _ = state.update(page_loaded(CHAT_OWEN, page.clone()));
+        };
+        let divider = |state: &AppState| {
+            state
+                .unread_divider
+                .as_ref()
+                .map(|d| (d.first_unread.to_string(), d.label()))
+        };
+
+        open_with(&mut state, 2);
+        let expected = Some(("o-4".to_owned(), "2 unread messages".to_owned()));
+        assert_eq!(divider(&state), expected);
+
+        let _ = state.update(upsert(CHAT_OWEN, "o-6"));
+        let _ = state.update(page_loaded(CHAT_OWEN, page.clone()));
+        assert_eq!(divider(&state), expected);
+
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        open_with(&mut state, 0);
+        assert_eq!(divider(&state), None);
     }
 
     #[test]

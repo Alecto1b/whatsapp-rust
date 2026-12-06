@@ -205,6 +205,25 @@ pub fn message_bubble(
     }
 }
 
+pub fn unread_divider_strip(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(palette(mode).bubble_overlay)),
+        ..Default::default()
+    }
+}
+
+pub fn unread_divider_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = palette(mode);
+        container::Style {
+            background: Some(Background::Color(p.bubble_system)),
+            text_color: Some(p.text_secondary),
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn date_separator_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);

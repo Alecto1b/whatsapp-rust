@@ -19,6 +19,7 @@ pub mod selection;
 mod session_end;
 pub mod shortcuts;
 pub mod text_buffer;
+pub mod unread_divider;
 pub mod updates;
 pub mod video;
 
@@ -281,6 +282,7 @@ pub struct AppState {
     pub emoji_group: usize,
     pub emoji_query: String,
     pub scrolled_from_bottom: f32,
+    pub unread_divider: Option<unread_divider::UnreadDivider>,
     pub animation_frame: u8,
     pub new_chat_query: String,
     pub right_drawer: RightDrawerMode,
@@ -490,6 +492,7 @@ impl AppState {
             emoji_group: 0,
             emoji_query: String::new(),
             scrolled_from_bottom: 0.0,
+            unread_divider: None,
             animation_frame: 0,
             new_chat_query: String::new(),
             right_drawer: RightDrawerMode::Closed,
@@ -1408,6 +1411,7 @@ impl AppState {
                 win.load_page(&chat_id, page, has_more, false);
             });
             self.active_details = details;
+            self.report_unread_on_open(chat_id);
             self.refresh_local_memory_stats();
             return;
         }
