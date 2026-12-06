@@ -4,6 +4,7 @@ use crate::model::{
     MediaThumbItem, MessageContent, PollOptionView, PresenceState, QuotedMessage, ReactionSummary,
     ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
 };
+use chrono::Timelike;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -171,7 +172,10 @@ pub fn demo_pair_code_for_phone(raw_phone: &str) -> String {
 
 pub fn build_demo_dataset() -> DemoDataset {
     let now = wacore::time::now_secs();
-    let today_start = now - (now.rem_euclid(SECONDS_PER_DAY));
+    let since_local_midnight = crate::timefmt::wall_clock(now)
+        .time()
+        .num_seconds_from_midnight();
+    let today_start = now - i64::from(since_local_midnight);
     let yesterday_base = today_start - 10 * SECONDS_PER_HOUR;
     let two_days_ago = today_start - SECONDS_PER_DAY - 8 * SECONDS_PER_HOUR;
 
