@@ -8,6 +8,7 @@ use crate::backend::api::{
 };
 use crate::model::ThemeMode;
 use crate::state::account::AccountAction;
+use crate::state::desktop::WindowShortcut;
 use crate::state::preferences::NotificationPrefs;
 use crate::state::shortcuts::Shortcut;
 use crate::state::{AppState, Message};
@@ -36,7 +37,7 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 23] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 28] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
@@ -80,6 +81,31 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 23] = [
         Press::Named(Named::Escape),
         Shortcut::Escape,
     ),
+    (
+        Modifiers::CTRL,
+        Press::Letter('+'),
+        Shortcut::Window(WindowShortcut::ZoomIn),
+    ),
+    (
+        Modifiers::CTRL,
+        Press::Letter('-'),
+        Shortcut::Window(WindowShortcut::ZoomOut),
+    ),
+    (
+        Modifiers::CTRL,
+        Press::Letter('0'),
+        Shortcut::Window(WindowShortcut::ZoomReset),
+    ),
+    (
+        Modifiers::CTRL,
+        Press::Letter('w'),
+        Shortcut::Window(WindowShortcut::Close),
+    ),
+    (
+        Modifiers::CTRL,
+        Press::Letter('q'),
+        Shortcut::Window(WindowShortcut::Quit),
+    ),
 ];
 
 fn describe(shortcut: Shortcut) -> &'static str {
@@ -107,6 +133,11 @@ fn describe(shortcut: Shortcut) -> &'static str {
         Shortcut::ForwardSelection => "Forward selected messages",
         Shortcut::StarSelection => "Star selected messages",
         Shortcut::Escape => "Close or go back",
+        Shortcut::Window(WindowShortcut::ZoomIn) => "Zoom in",
+        Shortcut::Window(WindowShortcut::ZoomOut) => "Zoom out",
+        Shortcut::Window(WindowShortcut::ZoomReset) => "Reset zoom",
+        Shortcut::Window(WindowShortcut::Close) => "Close window to the tray",
+        Shortcut::Window(WindowShortcut::Quit) => "Quit",
     }
 }
 

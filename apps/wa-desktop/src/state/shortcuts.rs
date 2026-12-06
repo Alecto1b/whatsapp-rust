@@ -1,6 +1,7 @@
 //! WhatsApp Web's keyboard table (`WAWebKeyboardShortcuts`), where the default
-//! modifiers on Linux and Windows are Ctrl+Alt.
+//! modifiers on Linux and Windows are Ctrl+Alt, plus the desktop wrapper's Ctrl window keys.
 
+use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
 use super::recording::CaptureAction;
 use super::selection::{ForwardAction, SelectionAction};
@@ -35,6 +36,7 @@ pub enum Shortcut {
     ForwardSelection,
     StarSelection,
     Escape,
+    Window(WindowShortcut),
 }
 
 impl Shortcut {
@@ -61,6 +63,12 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
         };
     }
     let letter = key.to_latin(physical)?.to_ascii_lowercase();
+    if control
+        && !alt
+        && let Some(window) = window_shortcut(letter)
+    {
+        return Some(Shortcut::Window(window));
+    }
     match (control, alt, shift) {
         (true, true, false) => match letter {
             'n' => Some(Shortcut::NewChat),
@@ -97,6 +105,18 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
     }
 }
 
+/// Shift is ignored like the wrapper does, since `+` needs Shift on most layouts.
+const fn window_shortcut(letter: char) -> Option<WindowShortcut> {
+    match letter {
+        '+' | '=' => Some(WindowShortcut::ZoomIn),
+        '-' => Some(WindowShortcut::ZoomOut),
+        '0' => Some(WindowShortcut::ZoomReset),
+        'w' => Some(WindowShortcut::Close),
+        'q' => Some(WindowShortcut::Quit),
+        _ => None,
+    }
+}
+
 pub(super) fn from_event(
     event: iced::Event,
     status: iced::event::Status,
@@ -118,6 +138,9 @@ pub(super) fn from_event(
 
 impl AppState {
     pub(super) fn handle_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        if let Shortcut::Window(window) = shortcut {
+            return self.handle_window_shortcut(window);
+        }
         if shortcut == Shortcut::Escape {
             self.dismiss_topmost();
             return Task::none();
@@ -201,7 +224,8 @@ impl AppState {
             | Shortcut::EditLastIfComposerEmpty
             | Shortcut::SendVoice
             | Shortcut::ForwardSelection
-            | Shortcut::StarSelection => Task::none(),
+            | Shortcut::StarSelection
+            | Shortcut::Window(_) => Task::none(),
         }
     }
 
@@ -294,5 +318,27 @@ mod tests {
         );
         assert_eq!(named(Named::Tab, Modifiers::empty()), None);
         assert_eq!(named(Named::Enter, Modifiers::empty()), None);
+    }
+
+    #[test]
+    fn ctrl_window_keys_ignore_shift_but_not_alt() {
+        let window = |value, modifiers| {
+            character(value, modifiers).and_then(|s| match s {
+                Shortcut::Window(w) => Some(w),
+                _ => None,
+            })
+        };
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(window("+", ctrl_shift), Some(WindowShortcut::ZoomIn));
+        assert_eq!(window("=", Modifiers::CTRL), Some(WindowShortcut::ZoomIn));
+        assert_eq!(window("-", Modifiers::CTRL), Some(WindowShortcut::ZoomOut));
+        assert_eq!(
+            window("0", Modifiers::CTRL),
+            Some(WindowShortcut::ZoomReset)
+        );
+        assert_eq!(window("w", Modifiers::CTRL), Some(WindowShortcut::Close));
+        assert_eq!(window("Q", ctrl_shift), Some(WindowShortcut::Quit));
+        assert_eq!(window("w", Modifiers::CTRL | Modifiers::ALT), None);
+        assert_eq!(window("q", Modifiers::empty()), None);
     }
 }
