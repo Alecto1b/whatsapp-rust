@@ -5,8 +5,8 @@ use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent,
-    NavTab, QuotedMessage, ReceiptStatus, SendAs, ThemeMode,
+    AuthState, BackendEvent, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
+    MessageContent, NavTab, QuotedMessage, ReceiptStatus, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
@@ -490,5 +490,64 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
             render_png(&state, size, &path).expect("render");
         }
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_parity_snapshots_timeline_cues() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_jump_badge", theme, true, size);
+        let _ = state.update(Message::TimelineScrolled(600.0));
+        let template = state
+            .messages
+            .iter()
+            .rfind(|m| !m.from_me)
+            .cloned()
+            .expect("incoming message");
+        for (n, mentions_me) in [(1, false), (2, true), (3, false)] {
+            let message = UiMessage {
+                id: Arc::from(format!("parity-new-{n}")),
+                ..template.clone()
+            };
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::MessageUpserted(Box::new(message.clone())),
+            )));
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::LiveMessageReceived {
+                    message: Box::new(message),
+                    mentions_me,
+                },
+            )));
+        }
+        let sensed: Vec<Message> = {
+            let mut ui = Simulator::with_size(
+                iced::Settings {
+                    default_font: UI_FONT,
+                    ..Default::default()
+                },
+                (size.0 as f32, size.1 as f32),
+                root(&state),
+            );
+            ui.snapshot(&state.theme()).expect("redraw");
+            ui.into_messages().collect()
+        };
+        for message in sensed {
+            if matches!(message, Message::Timeline(_)) {
+                let _ = state.update(message);
+            }
+        }
+        let path = dir.join(format!(
+            "timeline_cues_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
     }
 }

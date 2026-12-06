@@ -441,7 +441,10 @@ mod tests {
             .iter()
             .find(|c| c.id.as_str() == chat_id)
             .expect("demo chat");
-        BackendEvent::LiveMessageReceived(Box::new(incoming(chat, text)))
+        BackendEvent::LiveMessageReceived {
+            message: Box::new(incoming(chat, text)),
+            mentions_me: false,
+        }
     }
 
     fn receive(state: &mut AppState, event: BackendEvent) {
@@ -490,7 +493,8 @@ mod tests {
     #[test]
     fn stored_messages_never_notify() {
         let (mut state, notifier) = watched_state("notify_stored");
-        let BackendEvent::LiveMessageReceived(message) = live_message(&state, CHAT_OWEN, "old")
+        let BackendEvent::LiveMessageReceived { message, .. } =
+            live_message(&state, CHAT_OWEN, "old")
         else {
             unreachable!()
         };

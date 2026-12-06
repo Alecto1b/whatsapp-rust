@@ -1,3 +1,4 @@
+use super::unread_divider::UnreadDivider;
 use super::{AppState, Message, TIMELINE_ID};
 use crate::model::{BackendCommand, ChatId};
 use crate::views::conversation::JUMP_TO_BOTTOM_THRESHOLD;
@@ -13,11 +14,13 @@ pub(crate) fn can_mark_read(window_focused: bool, scrolled_from_bottom: f32) -> 
 /// Incoming ids of one chat that wait to be reported read, and the ids that
 /// already were, so each message is reported once per open chat.
 /// `unread_on_open` is how many messages were unread when the chat opened,
-/// so its first page reports only those.
+/// so its first page reports only those. `mentioned` are the held ids that
+/// mention the user.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct PendingReads {
     chat_id: Option<ChatId>,
     held: Vec<Arc<str>>,
+    mentioned: Vec<Arc<str>>,
     reported: Vec<Arc<str>>,
     unread_on_open: u32,
 }
@@ -71,14 +74,47 @@ impl PendingReads {
                 .chain(due.iter().cloned())
                 .collect(),
             held: Vec::new(),
+            mentioned: Vec::new(),
             chat_id: base.chat_id,
             unread_on_open: base.unread_on_open,
         };
         (next, due)
     }
+
+    fn with_mention(&self, chat_id: &ChatId, id: &Arc<str>) -> Self {
+        if !self.holds(chat_id, id) || self.mentioned.contains(id) {
+            return self.clone();
+        }
+        Self {
+            mentioned: self.mentioned.iter().chain([id]).cloned().collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// What the jump-to-bottom button shows about the messages below the view:
+/// how many arrived unseen and whether one of them mentions the user.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct JumpBadge {
+    pub unseen: usize,
+    pub mentioned: bool,
 }
 
 impl AppState {
+    pub fn jump_badge(&self) -> JumpBadge {
+        if self.pending_reads.chat_id != self.active_chat_id {
+            return JumpBadge::default();
+        }
+        JumpBadge {
+            unseen: self.pending_reads.held.len(),
+            mentioned: !self.pending_reads.mentioned.is_empty(),
+        }
+    }
+
+    pub(super) fn note_held_mention(&mut self, chat_id: &ChatId, id: &Arc<str>) {
+        self.pending_reads = self.pending_reads.with_mention(chat_id, id);
+    }
+
     fn may_mark_read(&self) -> bool {
         can_mark_read(self.window_focused, self.scrolled_from_bottom)
     }
@@ -123,6 +159,9 @@ impl AppState {
             return;
         }
         let unread = std::mem::take(&mut self.pending_reads.unread_on_open);
+        if unread == 0 {
+            return;
+        }
         let unread_ids: Vec<Arc<str>> = self
             .messages
             .iter()
@@ -131,9 +170,8 @@ impl AppState {
             .take(unread as usize)
             .map(|m| Arc::clone(&m.id))
             .collect();
-        if !unread_ids.is_empty() {
-            self.request_mark_read(chat_id, &unread_ids);
-        }
+        self.unread_divider = UnreadDivider::above(&unread_ids, unread);
+        self.request_mark_read(chat_id, &unread_ids);
     }
 
     pub(super) fn flush_pending_reads(&mut self) {
@@ -147,6 +185,8 @@ impl AppState {
     /// `scrolled_from_bottom = 0`.
     pub(super) fn reset_timeline_for_new_chat(&mut self) {
         self.pending_reads = PendingReads::default();
+        self.unread_divider = None;
+        self.forget_timeline_rows();
         self.scrolled_from_bottom = 0.0;
         self.timeline_snap_pending = true;
     }
@@ -371,6 +411,90 @@ mod tests {
                 .any(|c| matches!(c, BackendCommand::MarkChatRead { chat_id, .. } if chat_id.as_str() == CHAT_OWEN)),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn opening_a_chat_with_unread_marks_where_they_start_until_reopened_read() {
+        let (mut state, _commands) = live_state("rr_divider");
+        let page: Vec<UiMessage> = (1..=5)
+            .map(|n| UiMessage {
+                timestamp: 4_000_000_000 + n,
+                ..incoming(CHAT_OWEN, &format!("o-{n}"))
+            })
+            .collect();
+        let open_with = |state: &mut AppState, unread: u32| {
+            if let Some(chat) = state.chats.iter_mut().find(|c| c.id.as_str() == CHAT_OWEN) {
+                chat.unread_count = unread;
+            }
+            let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+            let _ = state.update(page_loaded(CHAT_OWEN, page.clone()));
+        };
+        let divider = |state: &AppState| {
+            state
+                .unread_divider
+                .as_ref()
+                .map(|d| (d.first_unread.to_string(), d.label()))
+        };
+
+        open_with(&mut state, 2);
+        let expected = Some(("o-4".to_owned(), "2 unread messages".to_owned()));
+        assert_eq!(divider(&state), expected);
+
+        let _ = state.update(upsert(CHAT_OWEN, "o-6"));
+        let _ = state.update(page_loaded(CHAT_OWEN, page.clone()));
+        assert_eq!(divider(&state), expected);
+
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        open_with(&mut state, 0);
+        assert_eq!(divider(&state), None);
+    }
+
+    #[test]
+    fn messages_arriving_while_scrolled_up_count_on_the_jump_button_until_back_at_bottom() {
+        let (mut state, _commands) = live_state("rr_badge");
+        let live = |id: &str, mentions_me: bool| {
+            Message::BackendEvent(Box::new(BackendEvent::LiveMessageReceived {
+                message: Box::new(incoming(CHAT_MAYA, id)),
+                mentions_me,
+            }))
+        };
+        let _ = state.update(Message::TimelineScrolled(600.0));
+        let _ = state.update(upsert(CHAT_MAYA, "in-1"));
+        let _ = state.update(live("in-1", false));
+        assert_eq!(
+            state.jump_badge(),
+            JumpBadge {
+                unseen: 1,
+                mentioned: false
+            }
+        );
+
+        let _ = state.update(upsert(CHAT_MAYA, "in-2"));
+        let _ = state.update(live("in-2", true));
+        assert_eq!(
+            state.jump_badge(),
+            JumpBadge {
+                unseen: 2,
+                mentioned: true
+            }
+        );
+
+        let _ = state.update(Message::TimelineScrolled(0.0));
+        assert_eq!(state.jump_badge(), JumpBadge::default());
+    }
+
+    #[test]
+    fn a_mention_seen_at_once_leaves_no_marker() {
+        let (mut state, _commands) = live_state("rr_badge_seen");
+        let _ = state.update(upsert(CHAT_MAYA, "in-1"));
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::LiveMessageReceived {
+                message: Box::new(incoming(CHAT_MAYA, "in-1")),
+                mentions_me: true,
+            },
+        )));
+        let _ = state.update(Message::TimelineScrolled(600.0));
+        assert_eq!(state.jump_badge(), JumpBadge::default());
     }
 
     #[test]

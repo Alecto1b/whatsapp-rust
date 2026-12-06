@@ -4,6 +4,7 @@ mod poll;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
+mod timeline_cues;
 mod upload_state;
 mod visual_media;
 mod voice;
@@ -23,6 +24,7 @@ use crate::model::{
     ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
+use crate::state::floating_date::TimelineRow;
 use crate::state::playback::NotePlayback;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{
@@ -44,7 +46,6 @@ const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "�
 
 const GROUP_AVATAR_SIZE: f32 = 28.0;
 pub(crate) const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
-const JUMP_BUTTON_SIZE: f32 = 44.0;
 const REACTION_PILL_HEIGHT: f32 = 24.0;
 const DATE_PILL_PADDING: Padding = Padding {
     top: 5.0,
@@ -546,6 +547,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
     let mut prev_day = None;
     let mut prev_sender: Option<(&str, bool)> = None;
+    let mut above_divider = None;
 
     for msg in &state.messages {
         let msg_time = timefmt::wall_clock(msg.timestamp);
@@ -560,13 +562,23 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             )
             .padding(DATE_PILL_PADDING)
             .style(styles::date_separator_pill(mode));
-            feed = feed.push(
+            feed = feed.push(timeline_cues::tracked(
+                TimelineRow::DateMarker(msg_day),
                 container(pill)
                     .width(Length::Fill)
                     .center_x(Length::Fill)
                     .padding(Padding::from([spacing::MD, 0.0]).bottom(spacing::SM)),
-            );
+            ));
             prev_day = Some(msg_day);
+            prev_sender = None;
+        }
+
+        if state
+            .unread_divider
+            .as_ref()
+            .is_some_and(|divider| divider.first_unread == msg.id)
+        {
+            above_divider = Some(std::mem::replace(&mut feed, column![].width(Length::Fill)));
             prev_sender = None;
         }
 
@@ -634,11 +646,12 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             spacing::XS
         };
 
-        feed = feed.push(
+        feed = feed.push(timeline_cues::tracked(
+            TimelineRow::Message(msg.id.clone()),
             container(row_widget)
                 .width(Length::Fill)
                 .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
-        );
+        ));
         prev_sender = Some(sender_key);
     }
 
@@ -649,12 +662,9 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         );
     }
 
-    let content = container(feed)
-        .width(Length::Fill)
-        .max_width(geometry::TIMELINE_MAX_WIDTH)
-        .padding(geometry::timeline_padding(state.window_width));
+    let content = timeline_cues::feed_around_divider(state, above_divider, feed);
 
-    let scroll = scrollable(container(content).center_x(Length::Fill))
+    let scroll = scrollable(content)
         .id(TIMELINE_ID)
         .width(Length::Fill)
         .height(Length::Shrink)
@@ -663,53 +673,15 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         .on_scroll(|viewport| Message::TimelineScrolled(viewport.absolute_offset().y))
         .style(styles::scrollbar(mode));
 
-    with_jump_button(
+    timeline_cues::with_overlays(
         mode,
         container(scroll)
             .width(Length::Fill)
             .align_bottom(Length::Fill)
             .into(),
-        state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD,
+        state.floating_date_label(),
+        (state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD).then(|| state.jump_badge()),
     )
-}
-
-/// The timeline is always the first stack layer: iced drops widget state, scroll position
-/// included, when the widget at a tree position changes type.
-fn with_jump_button<'a>(
-    mode: ThemeMode,
-    timeline: Element<'a, Message>,
-    visible: bool,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-    let jump = visible.then(|| {
-        let round = button(
-            container(icon(
-                Icon::ChevronDown,
-                layout::HEADER_ICON,
-                p.text_secondary,
-            ))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-        )
-        .width(Length::Fixed(JUMP_BUTTON_SIZE))
-        .height(Length::Fixed(JUMP_BUTTON_SIZE))
-        .padding(0)
-        .style(styles::floating_round_button(mode))
-        .on_press(Message::JumpToBottom);
-
-        container(round)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::End)
-            .align_y(Alignment::End)
-            .padding(Padding::ZERO.right(15.0).bottom(17.0))
-    });
-
-    stack![timeline]
-        .push(jump)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }
 
 fn typing_bubble<'a>(mode: ThemeMode, frame: u8) -> Element<'a, Message> {
@@ -1577,11 +1549,20 @@ mod tests {
 
     #[test]
     fn showing_the_jump_button_keeps_the_timeline_scroll_state() {
-        let tree = |visible| {
+        let tree = |badge: Option<crate::state::read_receipts::JumpBadge>| {
             let timeline = scrollable(text("messages")).into();
-            Tree::new(with_jump_button(ThemeMode::Dark, timeline, visible))
+            Tree::new(timeline_cues::with_overlays(
+                ThemeMode::Dark,
+                timeline,
+                badge.map(|_| "Today".to_owned()),
+                badge,
+            ))
         };
-        let (hidden, shown) = (tree(false), tree(true));
+        let badge = crate::state::read_receipts::JumpBadge {
+            unseen: 3,
+            mentioned: true,
+        };
+        let (hidden, shown) = (tree(None), tree(Some(badge)));
 
         // iced keeps a widget's state only while the tags down to it stay the same.
         assert_eq!(hidden.tag, shown.tag);

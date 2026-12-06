@@ -768,7 +768,10 @@ pub enum BackendEvent {
     },
     MessagesPreloaded(Vec<MessagePage>),
     MessageUpserted(Box<UiMessage>),
-    LiveMessageReceived(Box<UiMessage>),
+    LiveMessageReceived {
+        message: Box<UiMessage>,
+        mentions_me: bool,
+    },
     StatusRemoved(Arc<str>),
     AccountRemoved,
     MessageSentConfirmed {
