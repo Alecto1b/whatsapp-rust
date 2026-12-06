@@ -238,10 +238,14 @@ pub fn handle(kind: Icon) -> Handle {
 }
 
 pub fn icon<'a>(kind: Icon, size: f32, color: Color) -> Svg<'a> {
+    icon_sized(kind, (size, size), color)
+}
+
+pub fn icon_sized<'a>(kind: Icon, (width, height): (f32, f32), color: Color) -> Svg<'a> {
     let opaque_tint = Color { a: 1.0, ..color };
     Svg::new(handle(kind))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
         .content_fit(ContentFit::Contain)
         .opacity(color.a)
         .style(move |_theme, _status| svg::Style {
@@ -357,9 +361,9 @@ const SVG_PERSON_SILHOUETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg
 
 const SVG_GROUP_SILHOUETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><circle cx="9" cy="8" r="3.8"/><path d="M9 13.6c-4.2 0-7.6 2.1-7.6 5v1.6h15.2v-1.6c0-2.9-3.4-5-7.6-5z"/><circle cx="17" cy="8.8" r="3"/><path d="M17 13.6c-.6 0-1.2.1-1.7.2 1.8 1.2 2.9 2.9 2.9 4.8v1.6h4.4v-1.4c0-2.9-2.5-5.2-5.6-5.2z"/></svg>"##;
 
-const SVG_BUBBLE_TAIL_IN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M24 0H9C5.5 0 4.5 2.8 6.6 5.6L24 26z"/></svg>"##;
+const SVG_BUBBLE_TAIL_IN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 13" fill="#FFFFFF"><path d="M1.533,2.568L8,11.193V0L2.812,0C1.042,0,0.474,1.156,1.533,2.568z"/></svg>"##;
 
-const SVG_BUBBLE_TAIL_OUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M0 0h15c3.5 0 4.5 2.8 2.4 5.6L0 26z"/></svg>"##;
+const SVG_BUBBLE_TAIL_OUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 13" fill="#FFFFFF"><path d="M5.188,0H0v11.193l6.467-8.625C7.526,1.156,6.958,0,5.188,0z"/></svg>"##;
 
 const SVG_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>"##;
 
@@ -409,10 +413,11 @@ mod tests {
                 text.contains(r#"xmlns="http://www.w3.org/2000/svg""#),
                 "{kind:?} SVG missing xmlns"
             );
-            assert!(
-                text.contains(r#"viewBox="0 0 24 24""#),
-                "{kind:?} SVG missing standard 24x24 viewBox"
-            );
+            let view_box = match kind {
+                Icon::BubbleTailIn | Icon::BubbleTailOut => r#"viewBox="0 0 8 13""#,
+                _ => r#"viewBox="0 0 24 24""#,
+            };
+            assert!(text.contains(view_box), "{kind:?} SVG missing {view_box}");
             assert!(seen.insert(text), "{kind:?} duplicates another icon's SVG");
 
             let h1 = handle(kind);

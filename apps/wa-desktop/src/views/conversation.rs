@@ -25,7 +25,9 @@ use crate::model::{
 };
 use crate::state::playback::NotePlayback;
 use crate::state::{AppState, Message, TIMELINE_ID};
-use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
+use crate::theme::{
+    self, Icon, icon, icon_sized, layout, palette, radius, spacing, styles, typography,
+};
 use crate::timefmt;
 use iced::border::{self, Border, Radius};
 use iced::font::{self, Font};
@@ -815,7 +817,12 @@ fn bubble_tail<'a>(
     } else {
         (Icon::BubbleTailIn, p.bubble_incoming)
     };
-    icon(shape, geometry::BUBBLE_TAIL_WIDTH, color).into()
+    icon_sized(
+        shape,
+        (geometry::BUBBLE_TAIL_WIDTH, geometry::BUBBLE_TAIL_HEIGHT),
+        color,
+    )
+    .into()
 }
 
 fn message_bubble<'a>(

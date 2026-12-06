@@ -2,7 +2,7 @@ pub mod icons;
 pub mod styles;
 pub mod wallpaper;
 
-pub use icons::{Icon, icon};
+pub use icons::{Icon, icon, icon_sized};
 pub use wallpaper::Wallpaper;
 
 use crate::model::{ThemeMode, avatar_color_index_for};

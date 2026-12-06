@@ -2,7 +2,8 @@ use crate::theme::{layout, spacing};
 use iced::Padding;
 
 pub const DIVIDER_WIDTH: f32 = 1.0;
-pub const BUBBLE_TAIL_WIDTH: f32 = 12.0;
+pub const BUBBLE_TAIL_WIDTH: f32 = 8.0;
+pub const BUBBLE_TAIL_HEIGHT: f32 = 13.0;
 pub const TIMELINE_MAX_WIDTH: f32 = 1600.0;
 
 const TIMELINE_INSET_LEFT: f32 = 62.0;
