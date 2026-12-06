@@ -631,10 +631,21 @@ impl BridgeContext {
                                 let labelled = self.labelled(ui_msg).await;
                                 let alert =
                                     inbound::alerts_user(&inbound.info).then(|| labelled.clone());
+                                let own: Vec<Jid> = self
+                                    .client
+                                    .as_ref()
+                                    .map(|client| {
+                                        client.pn().into_iter().chain(client.lid()).collect()
+                                    })
+                                    .unwrap_or_default();
+                                let mentions_me = inbound::mentions(&inbound.message, &own);
                                 self.emit(BackendEvent::MessageUpserted(labelled));
                                 self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
                                 if let Some(message) = alert {
-                                    self.emit(BackendEvent::LiveMessageReceived(message));
+                                    self.emit(BackendEvent::LiveMessageReceived {
+                                        message,
+                                        mentions_me,
+                                    });
                                 }
                                 refreshed_chats = true;
                             }

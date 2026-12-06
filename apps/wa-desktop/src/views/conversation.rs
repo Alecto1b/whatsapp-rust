@@ -43,7 +43,6 @@ const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "�
 
 const GROUP_AVATAR_SIZE: f32 = 28.0;
 pub(crate) const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;
-const JUMP_BUTTON_SIZE: f32 = 44.0;
 const REACTION_PILL_HEIGHT: f32 = 24.0;
 const DATE_PILL_PADDING: Padding = Padding {
     top: 5.0,
@@ -665,53 +664,14 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         .on_scroll(|viewport| Message::TimelineScrolled(viewport.absolute_offset().y))
         .style(styles::scrollbar(mode));
 
-    with_jump_button(
+    timeline_cues::with_jump_button(
         mode,
         container(scroll)
             .width(Length::Fill)
             .align_bottom(Length::Fill)
             .into(),
-        state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD,
+        (state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD).then(|| state.jump_badge()),
     )
-}
-
-/// The timeline is always the first stack layer: iced drops widget state, scroll position
-/// included, when the widget at a tree position changes type.
-fn with_jump_button<'a>(
-    mode: ThemeMode,
-    timeline: Element<'a, Message>,
-    visible: bool,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-    let jump = visible.then(|| {
-        let round = button(
-            container(icon(
-                Icon::ChevronDown,
-                layout::HEADER_ICON,
-                p.text_secondary,
-            ))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-        )
-        .width(Length::Fixed(JUMP_BUTTON_SIZE))
-        .height(Length::Fixed(JUMP_BUTTON_SIZE))
-        .padding(0)
-        .style(styles::floating_round_button(mode))
-        .on_press(Message::JumpToBottom);
-
-        container(round)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::End)
-            .align_y(Alignment::End)
-            .padding(Padding::ZERO.right(15.0).bottom(17.0))
-    });
-
-    stack![timeline]
-        .push(jump)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }
 
 fn typing_bubble<'a>(mode: ThemeMode, frame: u8) -> Element<'a, Message> {
@@ -1663,11 +1623,19 @@ mod tests {
 
     #[test]
     fn showing_the_jump_button_keeps_the_timeline_scroll_state() {
-        let tree = |visible| {
+        let tree = |badge| {
             let timeline = scrollable(text("messages")).into();
-            Tree::new(with_jump_button(ThemeMode::Dark, timeline, visible))
+            Tree::new(timeline_cues::with_jump_button(
+                ThemeMode::Dark,
+                timeline,
+                badge,
+            ))
         };
-        let (hidden, shown) = (tree(false), tree(true));
+        let badge = crate::state::read_receipts::JumpBadge {
+            unseen: 3,
+            mentioned: true,
+        };
+        let (hidden, shown) = (tree(None), tree(Some(badge)));
 
         // iced keeps a widget's state only while the tags down to it stay the same.
         assert_eq!(hidden.tag, shown.tag);

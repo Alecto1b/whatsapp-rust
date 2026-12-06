@@ -14,11 +14,13 @@ pub(crate) fn can_mark_read(window_focused: bool, scrolled_from_bottom: f32) -> 
 /// Incoming ids of one chat that wait to be reported read, and the ids that
 /// already were, so each message is reported once per open chat.
 /// `unread_on_open` is how many messages were unread when the chat opened,
-/// so its first page reports only those.
+/// so its first page reports only those. `mentioned` are the held ids that
+/// mention the user.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct PendingReads {
     chat_id: Option<ChatId>,
     held: Vec<Arc<str>>,
+    mentioned: Vec<Arc<str>>,
     reported: Vec<Arc<str>>,
     unread_on_open: u32,
 }
@@ -72,14 +74,47 @@ impl PendingReads {
                 .chain(due.iter().cloned())
                 .collect(),
             held: Vec::new(),
+            mentioned: Vec::new(),
             chat_id: base.chat_id,
             unread_on_open: base.unread_on_open,
         };
         (next, due)
     }
+
+    fn with_mention(&self, chat_id: &ChatId, id: &Arc<str>) -> Self {
+        if !self.holds(chat_id, id) || self.mentioned.contains(id) {
+            return self.clone();
+        }
+        Self {
+            mentioned: self.mentioned.iter().chain([id]).cloned().collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// What the jump-to-bottom button shows about the messages below the view:
+/// how many arrived unseen and whether one of them mentions the user.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct JumpBadge {
+    pub unseen: usize,
+    pub mentioned: bool,
 }
 
 impl AppState {
+    pub fn jump_badge(&self) -> JumpBadge {
+        if self.pending_reads.chat_id != self.active_chat_id {
+            return JumpBadge::default();
+        }
+        JumpBadge {
+            unseen: self.pending_reads.held.len(),
+            mentioned: !self.pending_reads.mentioned.is_empty(),
+        }
+    }
+
+    pub(super) fn note_held_mention(&mut self, chat_id: &ChatId, id: &Arc<str>) {
+        self.pending_reads = self.pending_reads.with_mention(chat_id, id);
+    }
+
     fn may_mark_read(&self) -> bool {
         can_mark_read(self.window_focused, self.scrolled_from_bottom)
     }
@@ -411,6 +446,54 @@ mod tests {
         let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
         open_with(&mut state, 0);
         assert_eq!(divider(&state), None);
+    }
+
+    #[test]
+    fn messages_arriving_while_scrolled_up_count_on_the_jump_button_until_back_at_bottom() {
+        let (mut state, _commands) = live_state("rr_badge");
+        let live = |id: &str, mentions_me: bool| {
+            Message::BackendEvent(Box::new(BackendEvent::LiveMessageReceived {
+                message: Box::new(incoming(CHAT_MAYA, id)),
+                mentions_me,
+            }))
+        };
+        let _ = state.update(Message::TimelineScrolled(600.0));
+        let _ = state.update(upsert(CHAT_MAYA, "in-1"));
+        let _ = state.update(live("in-1", false));
+        assert_eq!(
+            state.jump_badge(),
+            JumpBadge {
+                unseen: 1,
+                mentioned: false
+            }
+        );
+
+        let _ = state.update(upsert(CHAT_MAYA, "in-2"));
+        let _ = state.update(live("in-2", true));
+        assert_eq!(
+            state.jump_badge(),
+            JumpBadge {
+                unseen: 2,
+                mentioned: true
+            }
+        );
+
+        let _ = state.update(Message::TimelineScrolled(0.0));
+        assert_eq!(state.jump_badge(), JumpBadge::default());
+    }
+
+    #[test]
+    fn a_mention_seen_at_once_leaves_no_marker() {
+        let (mut state, _commands) = live_state("rr_badge_seen");
+        let _ = state.update(upsert(CHAT_MAYA, "in-1"));
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::LiveMessageReceived {
+                message: Box::new(incoming(CHAT_MAYA, "in-1")),
+                mentions_me: true,
+            },
+        )));
+        let _ = state.update(Message::TimelineScrolled(600.0));
+        assert_eq!(state.jump_badge(), JumpBadge::default());
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub mod notifications;
 pub mod playback;
 pub mod preferences;
 mod preload;
-mod read_receipts;
+pub(crate) mod read_receipts;
 pub mod recording;
 pub mod selection;
 mod session_end;
@@ -2414,7 +2414,15 @@ impl AppState {
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
             }
-            BackendEvent::LiveMessageReceived(msg) => self.notify_incoming(&msg),
+            BackendEvent::LiveMessageReceived {
+                message,
+                mentions_me,
+            } => {
+                if mentions_me {
+                    self.note_held_mention(&message.chat_id, &message.id);
+                }
+                self.notify_incoming(&message);
+            }
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {
                 if self.active_status_id.as_ref() == Some(&status_id) {

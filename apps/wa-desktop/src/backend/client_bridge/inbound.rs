@@ -15,6 +15,7 @@ use wacore::types::events::{
 };
 use wacore::types::message::MessageInfo;
 use wacore_binary::Jid;
+use waproto::whatsapp as wa;
 use whatsapp_rust::PollVoteCiphertext;
 
 impl BridgeContext {
@@ -177,6 +178,15 @@ pub(super) fn alerts_user(info: &MessageInfo) -> bool {
     !info.is_offline && !info.source.is_from_me
 }
 
+pub(super) fn mentions(message: &wa::Message, own: &[Jid]) -> bool {
+    message.context_info().is_some_and(|ctx| {
+        ctx.mentioned_jid
+            .iter()
+            .filter_map(|raw| raw.parse::<Jid>().ok())
+            .any(|jid| own.iter().any(|me| me.is_same_chat_as(&jid)))
+    })
+}
+
 fn withheld_message(event: &UndecryptableMessage) -> Option<UiMessage> {
     let info = &event.info;
     let chat = info.source.chat.to_non_ad_string();
@@ -217,7 +227,9 @@ fn withheld_message(event: &UndecryptableMessage) -> Option<UiMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wacore::proto_helpers::MessageBuilderExt;
     use wacore::types::message::MessageSource;
+    use waproto::protobuf::MessageField;
 
     fn event(chat: &str, kind: UnavailableType, mode: DecryptFailMode) -> UndecryptableMessage {
         let info = MessageInfo {
@@ -235,6 +247,32 @@ mod tests {
             .unavailable_type(kind)
             .decrypt_fail_mode(mode)
             .build()
+    }
+
+    #[test]
+    fn a_message_mentions_the_user_by_phone_or_lid() {
+        let own: Vec<Jid> = ["15550100999@s.whatsapp.net", "100000000000999@lid"]
+            .iter()
+            .map(|raw| raw.parse().expect("own jid"))
+            .collect();
+        let mentioning = |jids: &[&str]| {
+            let mut context = wa::ContextInfo::default();
+            context.mentioned_jid = jids.iter().map(|jid| (*jid).to_owned()).collect();
+            let mut body = wa::message::ExtendedTextMessage::default();
+            body.text = Some("hey".into());
+            body.context_info = MessageField::some(context);
+            let mut message = wa::Message::default();
+            message.extended_text_message = MessageField::some(body);
+            message
+        };
+
+        assert!(mentions(&mentioning(&["100000000000999@lid"]), &own));
+        assert!(mentions(
+            &mentioning(&["15550100001@s.whatsapp.net", "15550100999@s.whatsapp.net"]),
+            &own
+        ));
+        assert!(!mentions(&mentioning(&["15550100999@lid"]), &own));
+        assert!(!mentions(&wa::Message::text("hey"), &own));
     }
 
     #[test]
