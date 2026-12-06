@@ -4,8 +4,8 @@ use super::media_send::{self, LocalMedia, MediaMeta, OutboundMedia};
 use super::send::uploaded_attachment;
 use crate::backend::store::UiCacheStore;
 use crate::model::{
-    AppError, BackendEvent, ChatId, MediaAttachment, MediaKind, MessageContent, ReceiptStatus,
-    SendAs, UiMessage, avatar_color_index_for, is_optimistic_id,
+    AppError, BackendEvent, ChatId, MediaAttachment, MediaKind, MediaQuality, MessageContent,
+    ReceiptStatus, SendAs, UiMessage, avatar_color_index_for, is_optimistic_id,
 };
 use std::future::Future;
 use std::path::PathBuf;
@@ -78,6 +78,7 @@ pub(super) struct MediaSendJob {
     pub path: PathBuf,
     pub caption: Option<String>,
     pub send_as: SendAs,
+    pub quality: MediaQuality,
 }
 
 #[derive(Clone)]
@@ -154,14 +155,14 @@ async fn deliver(
 ) -> Result<(), (AppError, Arc<str>)> {
     let before_rename = |err| (err, Arc::clone(&job.temp_id));
     let jid = parse_jid(&job.chat_id).map_err(before_rename)?;
-    let (path, send_as) = (job.path.clone(), job.send_as);
+    let (path, send_as, quality) = (job.path.clone(), job.send_as, job.quality);
     let LocalMedia {
         kind,
         media_type,
         mime_type,
         bytes,
         meta,
-    } = off_thread(move || media_send::read_local(&path, send_as))
+    } = off_thread(move || media_send::read_local(&path, send_as, quality))
         .await
         .map_err(before_rename)?;
 

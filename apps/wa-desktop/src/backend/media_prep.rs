@@ -8,6 +8,9 @@ use std::path::Path;
 
 pub const STICKER_DIM: u32 = 512;
 pub const MEDIA_THUMB_DIM: u32 = 100;
+/// WA Web's "Standard quality" choice offers 1600 x 1200 for a 4000 x 3000 photo.
+pub const STANDARD_PHOTO_SIDE: u32 = 1600;
+pub const HD_PHOTO_SIDE: u32 = 4096;
 const PROFILE_PHOTO_DIM: u32 = 640;
 const STATUS_THUMB_DIM: u32 = 100;
 const JPEG_QUALITY: u8 = 85;
@@ -105,6 +108,24 @@ pub fn prepare_status_image(path: &Path) -> Result<(Vec<u8>, Vec<u8>), AppError>
 /// Size as the recipient sees it, so a camera photo stored sideways with an EXIF
 /// rotation reports its upright size.
 pub fn image_meta(bytes: &[u8]) -> Result<VisualMeta, AppError> {
+    let upright = decode_upright(bytes)?;
+    Ok(VisualMeta {
+        width: upright.width(),
+        height: upright.height(),
+        jpeg_thumbnail: encode_jpeg(&upright.thumbnail(MEDIA_THUMB_DIM, MEDIA_THUMB_DIM))?,
+    })
+}
+
+/// `None` when the photo already fits, so it is sent byte for byte.
+pub fn downscale_photo(bytes: &[u8], max_side: u32) -> Result<Option<Vec<u8>>, AppError> {
+    let upright = decode_upright(bytes)?;
+    if upright.width().max(upright.height()) <= max_side {
+        return Ok(None);
+    }
+    encode_jpeg(&upright.resize(max_side, max_side, FilterType::Lanczos3)).map(Some)
+}
+
+fn decode_upright(bytes: &[u8]) -> Result<DynamicImage, AppError> {
     let failed = |e: image::ImageError| AppError::Media(format!("read image: {e}"));
     let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -114,11 +135,7 @@ pub fn image_meta(bytes: &[u8]) -> Result<VisualMeta, AppError> {
     let orientation = decoder.orientation().map_err(failed)?;
     let mut upright = DynamicImage::from_decoder(decoder).map_err(failed)?;
     upright.apply_orientation(orientation);
-    Ok(VisualMeta {
-        width: upright.width(),
-        height: upright.height(),
-        jpeg_thumbnail: encode_jpeg(&upright.thumbnail(MEDIA_THUMB_DIM, MEDIA_THUMB_DIM))?,
-    })
+    Ok(upright)
 }
 
 #[cfg(test)]

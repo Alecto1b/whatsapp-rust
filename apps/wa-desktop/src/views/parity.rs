@@ -5,8 +5,9 @@ use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
     AuthState, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent,
-    NavTab, QuotedMessage, ReceiptStatus, ThemeMode,
+    NavTab, QuotedMessage, ReceiptStatus, SendAs, ThemeMode,
 };
+use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
@@ -73,6 +74,9 @@ fn color_bars(width: u32, height: u32) -> VideoFrame {
 }
 
 fn render_png(state: &AppState, pixel_size: (u32, u32), path: &Path) -> Result<(), ParityError> {
+    // The wgpu renderer decodes images on a worker thread, so the first frame
+    // can draw them at zero size.
+    const IMAGE_DECODE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
     let (width, height) = pixel_size;
     let mut simulator = Simulator::with_size(
         iced::Settings {
@@ -82,6 +86,8 @@ fn render_png(state: &AppState, pixel_size: (u32, u32), path: &Path) -> Result<(
         (width as f32, height as f32),
         root(state),
     );
+    let _ = simulator.snapshot(&state.theme())?;
+    std::thread::sleep(IMAGE_DECODE_WAIT);
     let snapshot = simulator.snapshot(&state.theme())?;
 
     let scratch = temp_dir("parity_scratch");
@@ -308,5 +314,84 @@ fn render_parity_snapshots() {
         state.auth = auth;
         let path = dir.join(format!("{name}_{}x{}_dark.png", size.0, size.1));
         render_png(&state, size, &path).expect("render");
+    }
+    attach_preview_snapshots(&dir, size);
+}
+
+fn gradient(path: &Path, (width, height): (u32, u32), top: [u8; 3], bottom: [u8; 3]) {
+    let mix = |y: u32, channel: usize| {
+        let t = y as f32 / height.max(1) as f32;
+        (f32::from(top[channel]) * (1.0 - t) + f32::from(bottom[channel]) * t) as u8
+    };
+    image::RgbImage::from_fn(width, height, |_, y| {
+        image::Rgb([mix(y, 0), mix(y, 1), mix(y, 2)])
+    })
+    .save(path)
+    .expect("write gradient");
+}
+
+fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
+    let files = temp_dir("parity_preview_files");
+    let photos = [
+        (
+            "landscape.png",
+            (1200, 800),
+            [0x3a, 0x7b, 0xd5],
+            [0x00, 0xd2, 0xff],
+        ),
+        (
+            "portrait.png",
+            (600, 900),
+            [0xf7, 0x97, 0x1e],
+            [0xff, 0xd2, 0x00],
+        ),
+        (
+            "square.png",
+            (800, 800),
+            [0x8e, 0x2d, 0xe2],
+            [0x4a, 0x00, 0xe0],
+        ),
+    ];
+    let photo_paths: Vec<PathBuf> = photos
+        .iter()
+        .map(|(name, dims, top, bottom)| {
+            let path = files.join(name);
+            gradient(&path, *dims, *top, *bottom);
+            path
+        })
+        .collect();
+    let pdf = files.join("notes.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n% test\n").expect("write pdf");
+
+    let cases = [
+        ("preview_photos", SendAs::Detect, photo_paths, None),
+        (
+            "preview_document",
+            SendAs::Document,
+            vec![pdf, files.join("landscape.png")],
+            None,
+        ),
+        (
+            "preview_discard",
+            SendAs::Detect,
+            vec![files.join("landscape.png")],
+            Some(PreviewAction::Close),
+        ),
+    ];
+    for (name, send_as, paths, then) in cases {
+        for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+            let mut state = sized_demo_state("parity_preview", theme, true, size);
+            let _ = state.update(Message::AttachPreview(PreviewAction::Loaded {
+                chat_id: ChatId::from(CHAT_MAYA),
+                send_as,
+                items: read_items(paths.clone(), send_as),
+            }));
+            let _ = state.update(Message::AttachPreview(PreviewAction::Select(0)));
+            if let Some(action) = then.clone() {
+                let _ = state.update(Message::AttachPreview(action));
+            }
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(&state, size, &path).expect("render");
+        }
     }
 }

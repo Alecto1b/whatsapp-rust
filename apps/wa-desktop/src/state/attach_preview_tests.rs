@@ -1,0 +1,216 @@
+use super::{PreviewAction, PreviewPrompt, read_items};
+use crate::backend::BackendHandle;
+use crate::backend::test_support::temp_dir;
+use crate::model::{
+    AppConfig, BackendCommand, ChatId, DemoMode, MediaKind, MediaQuality, SendAs, ThemeMode,
+};
+use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN};
+use crate::state::{AppState, Message};
+use std::path::PathBuf;
+
+struct Live {
+    state: AppState,
+    commands: async_channel::Receiver<BackendCommand>,
+    dir: PathBuf,
+}
+
+fn live_chat(label: &str) -> Live {
+    let dir = temp_dir(label);
+    let (mut state, _) = AppState::boot(AppConfig {
+        data_dir: dir.join("data"),
+        cache_dir: dir.join("cache"),
+        demo_mode: DemoMode::DemoChats,
+        initial_theme: ThemeMode::Dark,
+        phone_pair: None,
+    });
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+    state.demo_store = None;
+    Live {
+        state,
+        commands,
+        dir,
+    }
+}
+
+impl Live {
+    fn photo(&self, name: &str, (width, height): (u32, u32)) -> PathBuf {
+        let path = self.dir.join(name);
+        image::RgbImage::new(width, height)
+            .save(&path)
+            .expect("write photo");
+        path
+    }
+
+    fn load(&mut self, send_as: SendAs, paths: Vec<PathBuf>) {
+        let items = read_items(paths, send_as);
+        self.act(PreviewAction::Loaded {
+            chat_id: ChatId::from(CHAT_MAYA),
+            send_as,
+            items,
+        });
+    }
+
+    fn act(&mut self, action: PreviewAction) {
+        let _ = self.state.update(Message::AttachPreview(action));
+    }
+
+    fn sends(&self) -> Vec<(PathBuf, Option<String>, MediaQuality)> {
+        std::iter::from_fn(|| self.commands.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                BackendCommand::SendMediaFile {
+                    path,
+                    caption,
+                    quality,
+                    ..
+                } => Some((path, caption, quality)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn picked_photos_wait_in_the_preview_and_send_with_their_own_captions() {
+    let mut live = live_chat("preview_captions");
+    let first = live.photo("first.png", (40, 30));
+    let second = live.photo("second.png", (30, 40));
+    live.load(SendAs::Detect, vec![first.clone(), second.clone()]);
+
+    assert!(live.sends().is_empty());
+    let preview = live.state.active_attach_preview().expect("preview");
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.items[0].dimensions, Some((40, 30)));
+
+    live.act(PreviewAction::Select(0));
+    live.act(PreviewAction::CaptionChanged("beach ".to_string()));
+    live.act(PreviewAction::Select(1));
+    live.act(PreviewAction::CaptionChanged("  ".to_string()));
+    live.act(PreviewAction::Send);
+
+    assert_eq!(
+        live.sends(),
+        vec![
+            (first, Some("beach".to_string()), MediaQuality::Standard),
+            (second, None, MediaQuality::Standard),
+        ]
+    );
+    assert!(live.state.active_attach_preview().is_none());
+}
+
+#[test]
+fn files_added_later_join_the_open_selection_and_are_shown() {
+    let mut live = live_chat("preview_add_more");
+    let first = live.photo("first.png", (10, 10));
+    let second = live.photo("second.png", (10, 10));
+    live.load(SendAs::Detect, vec![first]);
+    live.load(SendAs::Detect, vec![second.clone()]);
+
+    let preview = live.state.active_attach_preview().expect("preview");
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.current().map(|item| &item.path), Some(&second));
+}
+
+#[test]
+fn removing_every_file_closes_the_preview_without_sending() {
+    let mut live = live_chat("preview_remove");
+    let first = live.photo("first.png", (10, 10));
+    let second = live.photo("second.png", (10, 10));
+    live.load(SendAs::Detect, vec![first, second.clone()]);
+
+    live.act(PreviewAction::Remove(0));
+    let preview = live.state.active_attach_preview().expect("preview");
+    assert_eq!(preview.current().map(|item| &item.path), Some(&second));
+
+    live.act(PreviewAction::Remove(0));
+    assert!(live.state.active_attach_preview().is_none());
+    assert!(live.sends().is_empty());
+}
+
+#[test]
+fn closing_or_escape_asks_before_discarding_the_selection() {
+    let mut live = live_chat("preview_discard");
+    let photo = live.photo("photo.png", (10, 10));
+    live.load(SendAs::Detect, vec![photo]);
+
+    live.act(PreviewAction::Close);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::Discard));
+    live.act(PreviewAction::KeepEditing);
+    assert_eq!(prompt(&live), None);
+
+    let _ = live.state.update(Message::EscapePressed);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::Discard));
+    let _ = live.state.update(Message::EscapePressed);
+    assert_eq!(prompt(&live), None);
+    assert!(live.state.active_chat_id.is_some());
+
+    live.act(PreviewAction::Close);
+    live.act(PreviewAction::Discard);
+    assert!(live.state.active_attach_preview().is_none());
+    assert!(live.sends().is_empty());
+}
+
+#[test]
+fn each_chat_keeps_its_own_selection_while_another_chat_is_open() {
+    let mut live = live_chat("preview_per_chat");
+    let photo = live.photo("photo.png", (10, 10));
+    live.load(SendAs::Detect, vec![photo.clone()]);
+
+    let _ = live
+        .state
+        .update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+    assert!(live.state.active_attach_preview().is_none());
+    live.act(PreviewAction::Send);
+    assert!(live.sends().is_empty());
+
+    let _ = live
+        .state
+        .update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    live.act(PreviewAction::Send);
+    let sent: Vec<_> = live.sends().into_iter().map(|(path, ..)| path).collect();
+    assert_eq!(sent, vec![photo]);
+}
+
+#[test]
+fn hd_is_offered_only_from_2560_pixels_and_travels_with_the_send() {
+    let mut live = live_chat("preview_hd");
+    let small = live.photo("small.png", (2559, 4));
+    let large = live.photo("large.png", (4, 2560));
+    live.load(SendAs::Detect, vec![small.clone(), large.clone()]);
+
+    live.act(PreviewAction::Select(0));
+    live.act(PreviewAction::QualityButton);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::NotHd));
+    live.act(PreviewAction::KeepEditing);
+
+    live.act(PreviewAction::Select(1));
+    live.act(PreviewAction::QualityButton);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::Quality));
+    live.act(PreviewAction::SetQuality(MediaQuality::Hd));
+    live.act(PreviewAction::Send);
+
+    assert_eq!(
+        live.sends(),
+        vec![
+            (small, None, MediaQuality::Standard),
+            (large, None, MediaQuality::Hd),
+        ]
+    );
+}
+
+#[test]
+fn files_from_the_document_menu_preview_as_documents() {
+    let live = live_chat("preview_documents");
+    let photo = live.photo("scan.png", (10, 10));
+    let items = read_items(vec![photo, live.dir.join("missing.pdf")], SendAs::Document);
+
+    assert!(items.iter().all(|item| item.kind == MediaKind::Document));
+    assert!(items.iter().all(|item| item.image.is_none()));
+    assert_eq!(items[0].mime_type, "image/png");
+    assert_eq!(items[1].size_bytes, None);
+}
+
+fn prompt(live: &Live) -> Option<PreviewPrompt> {
+    live.state.active_attach_preview().and_then(|p| p.prompt)
+}

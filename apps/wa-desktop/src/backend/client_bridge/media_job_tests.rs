@@ -4,8 +4,8 @@ use super::media_job::{
 use super::media_send::local_attachment;
 use super::session_end::tests::{Account, linked_account, run};
 use crate::model::{
-    AppError, BackendCommand, BackendEvent, ChatFilter, ChatId, MessageContent, ReceiptStatus,
-    SendAs, UiMessage, optimistic_id,
+    AppError, BackendCommand, BackendEvent, ChatFilter, ChatId, MediaQuality, MessageContent,
+    ReceiptStatus, SendAs, UiMessage, optimistic_id,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -85,6 +85,7 @@ fn job(path: PathBuf, temp_id: &str) -> MediaSendJob {
         path,
         caption: None,
         send_as: SendAs::Document,
+        quality: MediaQuality::Standard,
     }
 }
 

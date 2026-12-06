@@ -5,6 +5,7 @@ use crate::model::{
     AppConfig, BackendCommand, BackendEvent, ChatId, DemoMode, MediaKind, MessageContent,
     ReceiptStatus, SendAs, ThemeMode, UiMessage,
 };
+use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::compose::ComposeAction;
 use crate::state::demo_seed::CHAT_MAYA;
 use crate::state::{AppState, Message};
@@ -41,11 +42,17 @@ impl Live {
     fn pick(&mut self, name: &str) -> (PathBuf, Arc<str>) {
         let path = self.dir.join(name);
         std::fs::write(&path, b"photo").expect("file");
-        let _ = self.state.update(Message::AttachmentPicked(
-            ChatId::from(CHAT_MAYA),
-            SendAs::Detect,
-            Some(path.clone()),
-        ));
+        let items = read_items(vec![path.clone()], SendAs::Detect);
+        let _ = self
+            .state
+            .update(Message::AttachPreview(PreviewAction::Loaded {
+                chat_id: ChatId::from(CHAT_MAYA),
+                send_as: SendAs::Detect,
+                items,
+            }));
+        let _ = self
+            .state
+            .update(Message::AttachPreview(PreviewAction::Send));
         let temp_id = self.next_send().expect("send command");
         (path, temp_id)
     }

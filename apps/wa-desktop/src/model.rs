@@ -101,6 +101,14 @@ pub enum SendAs {
     Document,
 }
 
+/// Standard photos are scaled down before upload; HD keeps more pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaQuality {
+    #[default]
+    Standard,
+    Hd,
+}
+
 impl From<AttachKind> for SendAs {
     fn from(kind: AttachKind) -> Self {
         match kind {
@@ -658,6 +666,7 @@ pub enum BackendCommand {
         path: PathBuf,
         caption: Option<String>,
         send_as: SendAs,
+        quality: MediaQuality,
         temp_id: Arc<str>,
     },
     DownloadMedia {

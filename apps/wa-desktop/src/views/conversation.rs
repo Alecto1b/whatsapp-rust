@@ -1,3 +1,4 @@
+mod attach_preview;
 mod message_menu;
 mod poll;
 mod selectable;
@@ -34,6 +35,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Pixels};
 use std::path::Path;
+
+pub(super) use attach_preview::prompt as attach_preview_prompt;
 
 const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
@@ -173,20 +176,23 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let mode = state.theme_mode;
-    let body = column![message_timeline(state, chat), composer::view(state)]
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let pane: Element<'_, Message> = match state.active_attach_preview() {
+        Some(preview) => attach_preview::view(mode, preview),
+        None => {
+            let body = column![message_timeline(state, chat), composer::view(state)]
+                .width(Length::Fill)
+                .height(Length::Fill);
+            stack![theme::wallpaper::view(mode), body]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    };
 
-    column![
-        chat_header(state, chat),
-        horizontal_divider(mode),
-        stack![theme::wallpaper::view(mode), body]
-            .width(Length::Fill)
-            .height(Length::Fill),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    column![chat_header(state, chat), horizontal_divider(mode), pane]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn horizontal_divider(mode: ThemeMode) -> Element<'static, Message> {
@@ -1376,25 +1382,7 @@ fn document_media_card<'a>(
     let p = palette(mode);
     let file_name = attachment.file_name.as_deref().unwrap_or("Document");
     let ext = document_extension(file_name, &attachment.mime_type);
-    let label: String = ext.chars().take(3).collect();
-    let badge = stack![
-        icon(
-            Icon::FileShape,
-            FILE_ICON_SIZE,
-            document_badge_color(&ext, p)
-        ),
-        container(
-            text(label)
-                .size(FILE_LABEL_SIZE)
-                .font(medium_font())
-                .color(Color::WHITE),
-        )
-        .width(Length::Fixed(FILE_ICON_SIZE))
-        .height(Length::Fixed(FILE_ICON_SIZE))
-        .center_x(Length::Fixed(FILE_ICON_SIZE))
-        .align_bottom(Length::Fixed(FILE_ICON_SIZE))
-        .padding(Padding::ZERO.bottom(5.0)),
-    ];
+    let badge = file_badge(p, &ext, FILE_ICON_SIZE);
 
     let subtitle = match attachment.file_size_bytes {
         Some(bytes) => format!("{ext} • {}", format_file_size(bytes)),
@@ -1564,6 +1552,26 @@ const fn media_badge_icon(badge: MediaBadge) -> Icon {
         MediaBadge::Deleted => Icon::Block,
         MediaBadge::Passcode => Icon::Key,
     }
+}
+
+fn file_badge<'a>(p: &theme::WaPalette, ext: &str, size: f32) -> Element<'a, Message> {
+    let scale = size / FILE_ICON_SIZE;
+    let label: String = ext.chars().take(3).collect();
+    stack![
+        icon(Icon::FileShape, size, document_badge_color(ext, p)),
+        container(
+            text(label)
+                .size(FILE_LABEL_SIZE * scale)
+                .font(medium_font())
+                .color(Color::WHITE),
+        )
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .center_x(Length::Fixed(size))
+        .align_bottom(Length::Fixed(size))
+        .padding(Padding::ZERO.bottom(5.0 * scale)),
+    ]
+    .into()
 }
 
 fn document_extension(file_name: &str, mime_type: &str) -> String {

@@ -328,7 +328,11 @@ impl AppState {
                     return Task::perform(
                         pick_file("Audio", &["mp3", "ogg", "opus", "m4a"]),
                         move |path| {
-                            Message::AttachmentPicked(chat_id.clone(), SendAs::Detect, path)
+                            Message::AttachmentPicked(
+                                chat_id.clone(),
+                                SendAs::Detect,
+                                path.into_iter().collect(),
+                            )
                         },
                     );
                 }

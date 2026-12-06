@@ -75,6 +75,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
             .as_ref()
             .map(|viewer| video_viewer::video_viewer(state, viewer)),
         conversation_dialogs::view(state),
+        conversation::attach_preview_prompt(state),
         dialogs::view(state),
         status_compose::view(state),
         state

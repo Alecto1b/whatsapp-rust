@@ -1,4 +1,5 @@
 use super::account::AccountAction;
+use super::attach_preview::{PreviewAction, read_items};
 use super::chats::ChatsAction;
 use super::compose::ComposeAction;
 use super::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
@@ -809,6 +810,16 @@ fn the_timeout_does_not_cut_short_a_page_loaded_from_local_storage() {
     assert!(state.loading_older_messages);
 }
 
+fn send_from_preview(state: &mut AppState, chat_id: ChatId, send_as: SendAs, path: &str) {
+    let items = read_items(vec![PathBuf::from(path)], send_as);
+    let _ = state.update(Message::AttachPreview(PreviewAction::Loaded {
+        chat_id,
+        send_as,
+        items,
+    }));
+    let _ = state.update(Message::AttachPreview(PreviewAction::Send));
+}
+
 #[test]
 fn document_menu_pick_sends_send_as_document() {
     let mut state = demo_state("attach_as_document");
@@ -818,11 +829,12 @@ fn document_menu_pick_sends_send_as_document() {
     state.demo_store = None;
     let maya = ChatId::from(CHAT_MAYA);
 
-    let _ = state.update(Message::AttachmentPicked(
+    send_from_preview(
+        &mut state,
         maya.clone(),
         AttachKind::Document.into(),
-        Some(PathBuf::from("/tmp/scan.jpg")),
-    ));
+        "/tmp/scan.jpg",
+    );
 
     match commands.try_recv() {
         Ok(BackendCommand::SendMediaFile {
@@ -839,11 +851,12 @@ fn document_menu_pick_sends_send_as_document() {
 fn a_photo_picked_as_a_document_shows_as_a_document() {
     let mut state = demo_state("attach_as_document_demo");
 
-    let _ = state.update(Message::AttachmentPicked(
+    send_from_preview(
+        &mut state,
         ChatId::from(CHAT_MAYA),
         AttachKind::Document.into(),
-        Some(PathBuf::from("/tmp/scan.jpg")),
-    ));
+        "/tmp/scan.jpg",
+    );
 
     assert!(matches!(
         &state.messages.last().expect("message").content,

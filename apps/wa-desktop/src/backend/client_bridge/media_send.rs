@@ -1,6 +1,8 @@
-use crate::backend::media_prep::{VisualMeta, image_meta};
+use crate::backend::media_prep::{self, VisualMeta, image_meta};
 use crate::backend::video::{self, VideoDecoder};
-use crate::model::{AppError, MediaAttachment, MediaDownloadState, MediaKind, SendAs};
+use crate::model::{
+    AppError, MediaAttachment, MediaDownloadState, MediaKind, MediaQuality, SendAs,
+};
 use std::path::Path;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
@@ -107,14 +109,22 @@ pub(super) struct LocalMedia {
 }
 
 /// Blocking: the size is checked before anything is read.
-pub(super) fn read_local(path: &Path, send_as: SendAs) -> Result<LocalMedia, AppError> {
+pub(super) fn read_local(
+    path: &Path,
+    send_as: SendAs,
+    quality: MediaQuality,
+) -> Result<LocalMedia, AppError> {
     let io_error = |err: std::io::Error| match err.kind() {
         std::io::ErrorKind::NotFound => AppError::Io("File not found".to_string()),
         _ => AppError::Io(format!("read media file: {err}")),
     };
     check_size(std::fs::metadata(path).map_err(io_error)?.len())?;
-    let bytes = std::fs::read(path).map_err(io_error)?;
-    let (kind, media_type, mime_type) = classify(path, send_as);
+    let original = std::fs::read(path).map_err(io_error)?;
+    let (kind, media_type, original_mime) = classify(path, send_as);
+    let (bytes, mime_type) = match scaled_photo(kind, &original_mime, &original, quality) {
+        Some(jpeg) => (jpeg, "image/jpeg".to_string()),
+        None => (original, original_mime),
+    };
     let meta = MediaMeta::read(kind, path, &bytes);
     Ok(LocalMedia {
         kind,
@@ -123,6 +133,26 @@ pub(super) fn read_local(path: &Path, send_as: SendAs) -> Result<LocalMedia, App
         bytes,
         meta,
     })
+}
+
+/// GIFs keep their frames, and a photo that cannot be decoded goes out as it is.
+fn scaled_photo(
+    kind: MediaKind,
+    mime_type: &str,
+    bytes: &[u8],
+    quality: MediaQuality,
+) -> Option<Vec<u8>> {
+    if kind != MediaKind::Image || mime_type == "image/gif" {
+        return None;
+    }
+    let max_side = match quality {
+        MediaQuality::Standard => media_prep::STANDARD_PHOTO_SIDE,
+        MediaQuality::Hd => media_prep::HD_PHOTO_SIDE,
+    };
+    media_prep::downscale_photo(bytes, max_side)
+        .inspect_err(|err| log::warn!("photo sent unscaled: {err}"))
+        .ok()
+        .flatten()
 }
 
 /// The MIME type always follows the extension; only the message kind follows
@@ -424,7 +454,7 @@ mod tests {
         let path = crate::backend::test_support::temp_dir("media_send_missing").join("gone.png");
 
         assert_eq!(
-            read_local(&path, SendAs::Detect).err(),
+            read_local(&path, SendAs::Detect, MediaQuality::Standard).err(),
             Some(AppError::Io("File not found".to_string()))
         );
     }
@@ -434,10 +464,60 @@ mod tests {
         let path = crate::backend::test_support::temp_dir("media_send_read").join("notes.txt");
         std::fs::write(&path, b"hello").expect("write");
 
-        let local = read_local(&path, SendAs::Detect).expect("read");
+        let local = read_local(&path, SendAs::Detect, MediaQuality::Standard).expect("read");
 
         assert_eq!(local.kind, MediaKind::Document);
         assert_eq!(local.mime_type, "text/plain");
         assert_eq!(local.bytes, b"hello");
+    }
+
+    fn photo_file(label: &str, name: &str, (width, height): (u32, u32)) -> std::path::PathBuf {
+        let path = crate::backend::test_support::temp_dir(label).join(name);
+        image::RgbImage::new(width, height)
+            .save(&path)
+            .expect("write photo");
+        path
+    }
+
+    fn sent_size(local: &LocalMedia) -> (u32, u32) {
+        let visual = local.meta.visual.as_ref().expect("visual meta");
+        (visual.width, visual.height)
+    }
+
+    #[test]
+    fn a_large_photo_is_sent_as_a_1600_pixel_jpeg_at_standard_quality() {
+        let path = photo_file("standard_photo", "wide.png", (3200, 1800));
+
+        let local = read_local(&path, SendAs::Detect, MediaQuality::Standard).expect("read");
+
+        assert_eq!(local.mime_type, "image/jpeg");
+        assert_eq!(sent_size(&local), (1600, 900));
+        assert!(local.bytes.starts_with(&[0xFF, 0xD8]));
+    }
+
+    #[test]
+    fn hd_keeps_a_photo_that_fits_and_a_small_photo_is_never_reencoded() {
+        let large = photo_file("hd_photo", "wide.png", (3200, 1800));
+        let small = photo_file("small_photo", "small.png", (1600, 1200));
+
+        let hd = read_local(&large, SendAs::Detect, MediaQuality::Hd).expect("read hd");
+        let standard =
+            read_local(&small, SendAs::Detect, MediaQuality::Standard).expect("read small");
+
+        assert_eq!(
+            (hd.mime_type.as_str(), sent_size(&hd)),
+            ("image/png", (3200, 1800))
+        );
+        assert_eq!(standard.bytes, std::fs::read(&small).expect("small bytes"));
+    }
+
+    #[test]
+    fn a_photo_sent_as_a_document_keeps_its_original_bytes() {
+        let path = photo_file("document_photo", "scan.png", (3200, 1800));
+
+        let local = read_local(&path, SendAs::Document, MediaQuality::Standard).expect("read");
+
+        assert_eq!(local.bytes, std::fs::read(&path).expect("bytes"));
+        assert_eq!(local.mime_type, "image/png");
     }
 }

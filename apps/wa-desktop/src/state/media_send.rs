@@ -1,8 +1,8 @@
 use super::AppState;
 use crate::backend::client_bridge::local_attachment;
 use crate::model::{
-    BackendCommand, ChatId, MediaKind, MessageContent, ReceiptStatus, SendAs, UiMessage,
-    avatar_color_index_for,
+    BackendCommand, ChatId, MediaKind, MediaQuality, MessageContent, ReceiptStatus, SendAs,
+    UiMessage, avatar_color_index_for,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ impl AppState {
         path: PathBuf,
         caption: Option<String>,
         send_as: SendAs,
+        quality: MediaQuality,
     ) {
         let demo = self.demo_store.is_some();
         let size = demo
@@ -54,6 +55,7 @@ impl AppState {
             path,
             caption,
             send_as,
+            quality,
             temp_id,
         });
     }
@@ -109,6 +111,7 @@ fn resend_command(message: &UiMessage) -> Option<BackendCommand> {
         path: attachment.local_path.clone()?,
         caption: caption.clone(),
         send_as,
+        quality: MediaQuality::Standard,
         temp_id: Arc::clone(&message.id),
     })
 }

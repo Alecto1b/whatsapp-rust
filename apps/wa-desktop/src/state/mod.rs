@@ -1,4 +1,5 @@
 pub mod account;
+pub mod attach_preview;
 pub mod calls;
 pub mod chat_window;
 pub mod chats;
@@ -95,17 +96,20 @@ pub struct Library {
     pub dialog: Option<LibraryDialog>,
 }
 
-async fn pick_attachment(kind: AttachKind) -> Option<PathBuf> {
-    let dialog = match kind {
-        AttachKind::Media => rfd::AsyncFileDialog::new()
+async fn pick_attachments(send_as: SendAs) -> Vec<PathBuf> {
+    let dialog = match send_as {
+        SendAs::Detect => rfd::AsyncFileDialog::new()
             .set_title("Photos and videos")
-            .add_filter("Photos and videos", kind.extensions()),
-        AttachKind::Document => rfd::AsyncFileDialog::new().set_title("Document"),
+            .add_filter("Photos and videos", AttachKind::Media.extensions()),
+        SendAs::Document => rfd::AsyncFileDialog::new().set_title("Document"),
     };
     dialog
-        .pick_file()
+        .pick_files()
         .await
+        .unwrap_or_default()
+        .iter()
         .map(|file| file.path().to_path_buf())
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,7 +182,8 @@ pub enum Message {
     CopyText(String),
     OpenLink(String),
     PickAttachment(AttachKind),
-    AttachmentPicked(ChatId, SendAs, Option<PathBuf>),
+    AttachmentPicked(ChatId, SendAs, Vec<PathBuf>),
+    AttachPreview(attach_preview::PreviewAction),
     TimelineScrolled(f32),
     JumpToBottom,
     AnimationTick,
@@ -297,6 +302,7 @@ pub struct AppState {
     pub edit_draft: Option<EditDraft>,
     pub drafts: Drafts,
     pub status_compose: Option<StatusCompose>,
+    pub attach_previews: HashMap<ChatId, attach_preview::AttachPreview>,
     pub voice: VoiceState,
     pub camera: CameraState,
     pub library: Library,
@@ -430,6 +436,7 @@ impl AppState {
             edit_draft: None,
             drafts: Drafts::default(),
             status_compose: None,
+            attach_previews: HashMap::new(),
             voice: VoiceState::default(),
             camera: CameraState::default(),
             library: Library::default(),
@@ -839,16 +846,16 @@ impl AppState {
             Message::PickAttachment(kind) => {
                 self.popup = Popup::None;
                 if let Some(chat_id) = self.active_chat_id.clone() {
-                    return Task::perform(pick_attachment(kind), move |path| {
-                        Message::AttachmentPicked(chat_id.clone(), kind.into(), path)
+                    let send_as = SendAs::from(kind);
+                    return Task::perform(pick_attachments(send_as), move |paths| {
+                        Message::AttachmentPicked(chat_id.clone(), send_as, paths)
                     });
                 }
             }
-            Message::AttachmentPicked(chat_id, send_as, path) => {
-                if let Some(path) = path {
-                    self.handle_send_attachment(chat_id, path, None, send_as);
-                }
+            Message::AttachmentPicked(chat_id, send_as, paths) => {
+                return self.open_attach_preview(chat_id, send_as, paths);
             }
+            Message::AttachPreview(action) => return self.handle_attach_preview(action),
             Message::TimelineScrolled(from_bottom) => {
                 self.scrolled_from_bottom = from_bottom;
                 self.flush_pending_reads();
@@ -1217,6 +1224,7 @@ impl AppState {
     fn dismiss_topmost(&mut self) {
         if self.popup != Popup::None {
             self.popup = Popup::None;
+        } else if self.dismiss_attach_preview() {
         } else if self.confirm.is_some() {
             self.confirm = None;
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
@@ -2863,21 +2871,29 @@ mod tests {
     }
 
     #[test]
-    fn picked_attachment_is_sent_to_its_chat_even_after_switching_away() {
+    fn files_picked_for_a_chat_left_meanwhile_wait_in_its_preview() {
         let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
         let rust_core = ChatId::from(CHAT_RUST_CORE);
         let maya = ChatId::from(CHAT_MAYA);
         let _ = state.update(Message::SelectChat(maya.clone()));
         let maya_len = state.messages.len();
 
-        let _ = state.update(Message::AttachmentPicked(
-            rust_core.clone(),
-            SendAs::Detect,
-            Some(PathBuf::from("/tmp/holiday.png")),
+        let _ = state.update(Message::AttachPreview(
+            attach_preview::PreviewAction::Loaded {
+                chat_id: rust_core.clone(),
+                send_as: SendAs::Detect,
+                items: attach_preview::read_items(
+                    vec![PathBuf::from("/tmp/holiday.png")],
+                    SendAs::Detect,
+                ),
+            },
         ));
         assert_eq!(state.messages.len(), maya_len);
+        assert!(state.active_attach_preview().is_none());
 
         let _ = state.update(Message::SelectChat(rust_core));
+        assert!(state.active_attach_preview().is_some());
+        let _ = state.update(Message::AttachPreview(attach_preview::PreviewAction::Send));
         let sent = state.messages.last().expect("attachment message");
         assert!(sent.from_me);
         assert!(matches!(
