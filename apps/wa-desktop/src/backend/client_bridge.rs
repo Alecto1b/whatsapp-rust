@@ -39,6 +39,7 @@ mod media_job_tests;
 mod media_send;
 mod names;
 mod older_history;
+mod own_photo;
 mod read_receipts;
 mod send;
 mod session_end;
@@ -424,6 +425,7 @@ impl BridgeContext {
             Event::Connected(_) => {
                 self.pairing = PairingUiState::default();
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
+                self.refresh_own_photo();
                 self.emit_current_chats_page().await;
             }
             Event::Disconnected(disc) => {
@@ -2034,6 +2036,7 @@ pub async fn run_bridge(
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
         log::warn!("{err}");
     }
+    ctx.restore_own_photo().await;
 
     loop {
         tokio::select! {

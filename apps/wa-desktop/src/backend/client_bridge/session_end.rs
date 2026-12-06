@@ -11,7 +11,7 @@ const SESSION_FILES: [&str; 4] = [
     "whatsapp.db-shm",
     "call_log.json",
 ];
-const ACCOUNT_CACHE_DIRS: [&str; 2] = ["stickers", "capture"];
+const ACCOUNT_CACHE_DIRS: [&str; 3] = ["stickers", "capture", super::own_photo::PROFILE_DIR];
 
 impl BridgeContext {
     pub(super) async fn log_out(&mut self) {
@@ -104,13 +104,14 @@ pub(super) mod tests {
     }
 
     impl Account {
-        fn account_files(&self) -> [PathBuf; 5] {
+        fn account_files(&self) -> [PathBuf; 6] {
             [
                 self.data.join("whatsapp.db"),
                 self.data.join("whatsapp.db-wal"),
                 self.data.join("call_log.json"),
                 self.data.join("media/files/photo.jpg"),
                 self.cache.join("stickers/sticker.webp"),
+                self.cache.join("profile/profile_1700000001.jpg"),
             ]
         }
 
@@ -133,6 +134,7 @@ pub(super) mod tests {
         let root = temp_dir(label);
         let (data, cache) = (root.join("data"), root.join("cache"));
         std::fs::create_dir_all(cache.join("stickers")).expect("cache dir");
+        std::fs::create_dir_all(cache.join("profile")).expect("cache dir");
         let media = MediaCache::new(&data).expect("media cache");
         let store = UiCacheStore::open(&data.join("ui_cache.db")).expect("store");
         let chat_id = ChatId::from("15550100001@s.whatsapp.net");

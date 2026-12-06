@@ -1,5 +1,6 @@
 use super::BridgeContext;
 use super::dispatch::{off_thread, protocol_failed};
+use super::own_photo::save_photo;
 use crate::backend::api::{
     BlockedContact, DisappearingTimer, FeatureEvent, PrivacyCategory, PrivacyValue,
 };
@@ -75,21 +76,14 @@ impl BridgeContext {
     pub(super) async fn set_profile_photo(&self, path: PathBuf) -> Result<(), AppError> {
         let client = self.connected()?;
         let jpeg = off_thread(move || prepare_profile_photo(&path)).await?;
-        client
+        let response = client
             .profile()
             .set_profile_picture(jpeg.clone())
             .await
             .map_err(protocol_failed)?;
-        let dir = self.config.cache_dir.clone();
-        let saved = off_thread(move || {
-            let target = dir.join(format!("profile_{}.jpg", wacore::time::now_millis()));
-            std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(&target, jpeg))
-                .map_err(|e| AppError::Io(format!("save profile photo: {e}")))?;
-            Ok(target)
-        })
-        .await?;
-        self.emit_feature(FeatureEvent::ProfilePhotoChanged(saved));
+        let dir = self.own_photo_dir();
+        let saved = off_thread(move || save_photo(&dir, &response.id, &jpeg)).await?;
+        self.emit_feature(FeatureEvent::ProfilePhotoChanged(Some(saved)));
         Ok(())
     }
 }

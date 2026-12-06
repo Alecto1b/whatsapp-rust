@@ -269,5 +269,5 @@ pub enum FeatureEvent {
     PrivacyLoaded(Vec<(PrivacyCategory, PrivacyValue)>),
     BlockedLoaded(Vec<BlockedContact>),
     DefaultTimerChanged(DisappearingTimer),
-    ProfilePhotoChanged(PathBuf),
+    ProfilePhotoChanged(Option<PathBuf>),
 }

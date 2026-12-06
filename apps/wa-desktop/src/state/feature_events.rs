@@ -44,7 +44,7 @@ impl AppState {
                 self.account.default_timer = timer;
                 self.save_preferences();
             }
-            FeatureEvent::ProfilePhotoChanged(path) => self.account.profile_photo = Some(path),
+            FeatureEvent::ProfilePhotoChanged(path) => self.account.profile_photo = path,
         }
     }
 }
