@@ -33,6 +33,10 @@ impl AppState {
             .insert(Arc::from(chat_id.as_str()), path);
     }
 
+    pub(super) fn forget_people_photos(&mut self) {
+        self.people_photos = PeoplePhotos::default();
+    }
+
     pub(super) fn ask_photos<'a>(&self, jids: impl IntoIterator<Item = &'a str>) {
         if self.demo_store.is_some() {
             return;

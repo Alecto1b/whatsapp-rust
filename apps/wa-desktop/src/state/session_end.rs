@@ -4,6 +4,8 @@ use crate::model::ChatFilter;
 impl super::AppState {
     pub(super) fn forget_account(&mut self) {
         self.stop_playback();
+        self.drop_all_drafts();
+        self.forget_people_photos();
         self.handle_close_active_chat();
         for chat_id in self.alerted_chats.keys() {
             self.notifier.close_chat(chat_id);

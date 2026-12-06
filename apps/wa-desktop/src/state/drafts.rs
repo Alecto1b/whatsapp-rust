@@ -5,7 +5,7 @@ use iced::Task;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Unsent composer text per chat, kept on this computer like WA Web does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,28 +97,64 @@ impl AppState {
     }
 
     pub(super) fn drop_all_drafts(&mut self) {
-        self.drafts_dirty |= !self.chat_drafts.0.is_empty();
+        self.drafts_dirty = true;
         self.chat_drafts = ChatDrafts::default();
         self.composer.clear();
     }
 
-    pub(super) fn take_draft_save(&mut self) -> Option<Task<Message>> {
+    fn draft_snapshot(&mut self) -> Option<DraftSnapshot> {
         if !std::mem::take(&mut self.drafts_dirty)
             || !matches!(self.config.demo_mode, DemoMode::Live)
         {
             return None;
         }
-        let drafts = self.chat_drafts.clone();
-        let dir = self.config.data_dir.clone();
+        self.draft_generation += 1;
+        Some(DraftSnapshot {
+            written: Arc::clone(&self.drafts_written),
+            generation: self.draft_generation,
+            drafts: self.chat_drafts.clone(),
+            dir: self.config.data_dir.clone(),
+        })
+    }
+
+    pub(super) fn take_draft_save(&mut self) -> Option<Task<Message>> {
+        let snapshot = self.draft_snapshot()?;
         Some(
             Task::future(async move {
-                let saved = tokio::task::spawn_blocking(move || drafts.save(&dir)).await;
-                if let Ok(Err(e)) = saved {
-                    log::warn!("{e}");
-                }
+                let _ = tokio::task::spawn_blocking(move || snapshot.write()).await;
             })
             .discard(),
         )
+    }
+
+    /// Blocking, for quitting, when a spawned save might never run.
+    pub(super) fn save_drafts_now(&mut self) {
+        self.keep_draft();
+        if let Some(snapshot) = self.draft_snapshot() {
+            snapshot.write();
+        }
+    }
+}
+
+/// Saves finish in any order, so each carries a generation and an older one never
+/// overwrites a newer one, such as a save racing the erase at logout.
+struct DraftSnapshot {
+    written: Arc<Mutex<u64>>,
+    generation: u64,
+    drafts: ChatDrafts,
+    dir: PathBuf,
+}
+
+impl DraftSnapshot {
+    fn write(self) {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.generation <= *written {
+            return;
+        }
+        match self.drafts.save(&self.dir) {
+            Ok(()) => *written = self.generation,
+            Err(e) => log::warn!("{e}"),
+        }
     }
 }
 
@@ -166,6 +202,28 @@ mod tests {
         state.type_draft("   ");
         open(&mut state, CHAT_OWEN);
         assert_eq!(state.draft_of(&maya), None);
+    }
+
+    #[test]
+    fn a_save_that_finishes_late_never_brings_back_erased_drafts() {
+        let dir = temp_dir("drafts_order");
+        let written = std::sync::Arc::default();
+        let mut kept = ChatDrafts::default();
+        kept.set(ChatId::from(CHAT_MAYA), "private words");
+        let snapshot = |generation, drafts: &ChatDrafts| super::DraftSnapshot {
+            written: std::sync::Arc::clone(&written),
+            generation,
+            drafts: drafts.clone(),
+            dir: dir.clone(),
+        };
+        let stale = snapshot(1, &kept);
+        let erase = snapshot(2, &ChatDrafts::default());
+
+        erase.write();
+        stale.write();
+
+        assert!(!dir.join("drafts.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

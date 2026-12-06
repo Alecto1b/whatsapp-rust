@@ -315,6 +315,7 @@ impl AppState {
 
     fn quit(&mut self) -> Task<Message> {
         self.save_window_prefs();
+        self.save_drafts_now();
         iced::exit()
     }
 

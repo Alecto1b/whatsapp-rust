@@ -333,6 +333,8 @@ pub struct AppState {
     timeline_snap_pending: bool,
     chat_drafts: drafts::ChatDrafts,
     drafts_dirty: bool,
+    draft_generation: u64,
+    drafts_written: Arc<std::sync::Mutex<u64>>,
     alerted_chats: HashMap<ChatId, ChatSummary>,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
@@ -478,6 +480,8 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => drafts::ChatDrafts::default(),
             },
             drafts_dirty: false,
+            draft_generation: 0,
+            drafts_written: Arc::default(),
             alerted_chats: HashMap::new(),
             config,
             backend,
@@ -1583,6 +1587,7 @@ impl AppState {
             ComposerMode::Normal => None,
         };
         self.composer.clear();
+        self.keep_draft();
         self.popup = Popup::None;
         self.stop_typing_if_needed();
 
