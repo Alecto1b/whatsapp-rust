@@ -163,7 +163,7 @@ impl BridgeContext {
             dir: self.own_photo_dir(),
             events: self.evt_tx.clone(),
         };
-        tokio::spawn(fetch.run());
+        self.photo_tasks.spawn(fetch.run());
     }
 }
 

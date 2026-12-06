@@ -181,6 +181,7 @@ struct BridgeContext {
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
     media_sends: tokio::task::JoinSet<()>,
+    photo_tasks: avatars::PhotoTasks,
 }
 
 impl BridgeContext {
@@ -209,6 +210,7 @@ impl BridgeContext {
             requested_avatars: Default::default(),
             pending_older_history: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
+            photo_tasks: Default::default(),
         }
     }
 

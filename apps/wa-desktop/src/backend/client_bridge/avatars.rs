@@ -5,6 +5,7 @@ use crate::model::{BackendEvent, ChatId, ChatSummary};
 use futures::StreamExt;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::task::JoinSet;
 use wacore_binary::JidExt;
 use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
 use whatsapp_rust::{Client, Jid, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
@@ -13,6 +14,25 @@ const CONCURRENT_AVATARS: usize = 4;
 
 /// Chats whose photo was already asked for in this run.
 pub(super) type RequestedAvatars = Arc<Mutex<HashSet<ChatId>>>;
+
+/// Photo downloads of the signed-in account, stopped when it signs out so none
+/// writes into the erased cache.
+#[derive(Default)]
+pub(super) struct PhotoTasks(Mutex<JoinSet<()>>);
+
+impl PhotoTasks {
+    pub(super) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(work);
+    }
+
+    pub(super) async fn stop_all(&self) {
+        let mut tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+}
 
 fn locked(requested: &RequestedAvatars) -> MutexGuard<'_, HashSet<ChatId>> {
     requested.lock().unwrap_or_else(PoisonError::into_inner)
@@ -123,7 +143,7 @@ impl BridgeContext {
         if pending.is_empty() {
             return;
         }
-        tokio::spawn(async move {
+        self.photo_tasks.spawn(async move {
             futures::stream::iter(pending)
                 .for_each_concurrent(CONCURRENT_AVATARS, |chat_id| fetcher.fetch(chat_id))
                 .await;
@@ -147,6 +167,13 @@ impl BridgeContext {
             .await;
         match applied {
             Ok(chats) => {
+                let person = ChatId::new(jid);
+                let known_person = !removed
+                    && !chats.iter().any(|chat| chat.as_str() == jid)
+                    && locked(&self.requested_avatars).contains(&person);
+                if known_person {
+                    self.refresh_avatar(person);
+                }
                 for chat in chats.into_iter().map(ChatId::new) {
                     if removed {
                         self.emit_chat_upserted(&chat).await;
@@ -165,7 +192,8 @@ impl BridgeContext {
             return;
         };
         locked(&self.requested_avatars).insert(chat_id.clone());
-        tokio::spawn(async move { fetcher.fetch(chat_id).await });
+        self.photo_tasks
+            .spawn(async move { fetcher.fetch(chat_id).await });
     }
 
     /// Photos of people met outside the chat list, such as group members and
@@ -203,7 +231,7 @@ impl BridgeContext {
             });
             return;
         };
-        tokio::spawn(async move {
+        self.photo_tasks.spawn(async move {
             futures::stream::iter(missing)
                 .for_each_concurrent(CONCURRENT_AVATARS, |chat_id| fetcher.fetch(chat_id))
                 .await;

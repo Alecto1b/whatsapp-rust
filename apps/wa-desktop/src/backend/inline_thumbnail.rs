@@ -8,6 +8,10 @@ use std::sync::Arc;
 
 /// WA Web draws the thumbnail with `filter: blur(8px)` at frame size.
 const FRAME_BLUR_PX: f32 = 8.0;
+/// Senders choose the thumbnail, so anything past this is refused unread.
+const MAX_THUMBNAIL_SIDE: u32 = 1024;
+/// Blurring at this size looks the same once scaled up and keeps the cost fixed.
+const BLUR_SIDE: u32 = 96;
 
 /// The small JPEG a sender embeds in a photo or video message, shown blurred
 /// until the media itself is on disk.
@@ -19,11 +23,24 @@ pub struct InlineThumbnail {
 
 impl InlineThumbnail {
     pub fn from_jpeg(jpeg: &[u8]) -> Option<Self> {
-        let picture = image::load_from_memory(jpeg).ok()?.to_rgba8();
-        let (width, height) = picture.dimensions();
-        if width == 0 || height == 0 {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(jpeg))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_THUMBNAIL_SIDE);
+        limits.max_image_height = Some(MAX_THUMBNAIL_SIDE);
+        reader.limits(limits);
+        let decoded = reader.decode().ok()?;
+        if decoded.width() == 0 || decoded.height() == 0 {
             return None;
         }
+        let picture = if decoded.width() > BLUR_SIDE || decoded.height() > BLUR_SIDE {
+            decoded.resize(BLUR_SIDE, BLUR_SIDE, image::imageops::FilterType::Triangle)
+        } else {
+            decoded
+        }
+        .to_rgba8();
+        let (width, height) = picture.dimensions();
         let frame_width = if width < height {
             MEDIA_PORTRAIT_WIDTH
         } else {
@@ -139,6 +156,16 @@ mod tests {
             mixed > 40 && mixed < 215,
             "edge pixel {mixed} is not blurred"
         );
+    }
+
+    #[test]
+    fn a_sender_cannot_make_the_thumbnail_costly() {
+        assert!(InlineThumbnail::from_jpeg(&jpeg(1025, 8)).is_none());
+        let large = InlineThumbnail::from_jpeg(&jpeg(1000, 500)).expect("thumbnail");
+        let Handle::Rgba { width, height, .. } = large.blurred() else {
+            panic!("blurred thumbnail is decoded pixels");
+        };
+        assert_eq!((*width, *height), (96, 48));
     }
 
     #[test]

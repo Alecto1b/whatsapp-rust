@@ -35,6 +35,7 @@ impl BridgeContext {
     pub(super) async fn end_session(&mut self, reason: String) {
         self.media_sends.abort_all();
         while self.media_sends.join_next().await.is_some() {}
+        self.photo_tasks.stop_all().await;
         self.shutdown_bot().await;
         self.pairing = PairingUiState::default();
         self.self_about.clear();
