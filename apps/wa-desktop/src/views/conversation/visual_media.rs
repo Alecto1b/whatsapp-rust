@@ -199,10 +199,10 @@ fn photo_frame<'a>(
     attachment: &'a MediaAttachment,
     size: FrameSize,
 ) -> Element<'a, Message> {
-    let file = on_disk(attachment.local_path.as_deref())
-        .or_else(|| on_disk(attachment.thumb_path.as_deref()));
+    let original = on_disk(attachment.local_path.as_deref());
+    let file = on_disk(attachment.thumb_path.as_deref()).or(original);
     let picture = backdrop(mode, msg, attachment, file, size);
-    if let Some(path) = file {
+    if let Some(path) = original.or(file) {
         return button(picture)
             .padding(0)
             .style(styles::menu_item_button(mode))
