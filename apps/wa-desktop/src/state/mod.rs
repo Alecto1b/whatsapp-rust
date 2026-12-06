@@ -8,6 +8,7 @@ mod demo_actions;
 pub mod demo_seed;
 pub mod edit_draft;
 mod feature_events;
+pub mod floating_date;
 pub(crate) mod media_send;
 pub mod notifications;
 pub mod playback;
@@ -187,6 +188,7 @@ pub enum Message {
     FileDropped(PathBuf),
     AttachPreview(attach_preview::PreviewAction),
     TimelineScrolled(f32),
+    Timeline(floating_date::TimelineAction),
     JumpToBottom,
     AnimationTick,
     SpinnerTick,
@@ -283,6 +285,7 @@ pub struct AppState {
     pub emoji_query: String,
     pub scrolled_from_bottom: f32,
     pub unread_divider: Option<unread_divider::UnreadDivider>,
+    floating_date: floating_date::FloatingDate,
     pub animation_frame: u8,
     pub new_chat_query: String,
     pub right_drawer: RightDrawerMode,
@@ -493,6 +496,7 @@ impl AppState {
             emoji_query: String::new(),
             scrolled_from_bottom: 0.0,
             unread_divider: None,
+            floating_date: floating_date::FloatingDate::default(),
             animation_frame: 0,
             new_chat_query: String::new(),
             right_drawer: RightDrawerMode::Closed,
@@ -866,9 +870,11 @@ impl AppState {
             }
             Message::AttachPreview(action) => return self.handle_attach_preview(action),
             Message::TimelineScrolled(from_bottom) => {
+                self.note_timeline_scroll(from_bottom, Instant::now());
                 self.scrolled_from_bottom = from_bottom;
                 self.flush_pending_reads();
             }
+            Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
             Message::JumpToBottom => {
                 self.scrolled_from_bottom = 0.0;
                 self.flush_pending_reads();
@@ -1049,6 +1055,12 @@ impl AppState {
             subs.push(
                 iced::time::every(Duration::from_millis(TYPING_FRAME_MS))
                     .map(|_| Message::AnimationTick),
+            );
+        }
+        if self.floating_date.is_counting_down() {
+            subs.push(
+                iced::time::every(floating_date::FLOATING_DATE_POLL)
+                    .map(|_| Message::Timeline(floating_date::TimelineAction::Tick)),
             );
         }
         if self.loading_older_messages || self.has_media_upload_in_flight() {

@@ -430,7 +430,27 @@ fn render_parity_snapshots_timeline_cues() {
                 },
             )));
         }
-        let path = dir.join(format!("jump_badge_{}x{}_{theme_name}.png", size.0, size.1));
+        let sensed: Vec<Message> = {
+            let mut ui = Simulator::with_size(
+                iced::Settings {
+                    default_font: UI_FONT,
+                    ..Default::default()
+                },
+                (size.0 as f32, size.1 as f32),
+                root(&state),
+            );
+            ui.snapshot(&state.theme()).expect("redraw");
+            ui.into_messages().collect()
+        };
+        for message in sensed {
+            if matches!(message, Message::Timeline(_)) {
+                let _ = state.update(message);
+            }
+        }
+        let path = dir.join(format!(
+            "timeline_cues_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
         render_png(&state, size, &path).expect("render");
     }
 }

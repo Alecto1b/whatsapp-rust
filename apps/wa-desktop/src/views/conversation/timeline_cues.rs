@@ -1,11 +1,12 @@
-use super::medium_font;
+use super::{DATE_PILL_PADDING, medium_font};
 use crate::model::ThemeMode;
+use crate::state::floating_date::{TimelineAction, TimelineRow};
 use crate::state::read_receipts::JumpBadge;
 use crate::state::unread_divider::UnreadDivider;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use crate::views::{FONT_BOLD, geometry};
-use iced::widget::{Column, button, column, container, stack, text};
+use iced::widget::{Column, button, column, container, sensor, stack, text};
 use iced::{Alignment, Element, Length, Padding};
 
 const UNREAD_STRIP_PADDING: f32 = 4.0;
@@ -16,6 +17,7 @@ const JUMP_BADGE_HEIGHT: f32 = 20.0;
 const JUMP_BADGE_OVERHANG: f32 = 6.0;
 const JUMP_BUTTON_GAP: f32 = 8.0;
 const MENTION_GLYPH_SIZE: f32 = 20.0;
+const FLOATING_DATE_TOP: f32 = 8.5;
 
 /// The unread strip spans the whole timeline width, outside the centered
 /// message column, so the feed is framed in two halves around it.
@@ -66,9 +68,10 @@ fn unread_strip<'a>(mode: ThemeMode, divider: &UnreadDivider) -> Element<'a, Mes
 
 /// The timeline is always the first stack layer: iced drops widget state, scroll position
 /// included, when the widget at a tree position changes type.
-pub(super) fn with_jump_button<'a>(
+pub(super) fn with_overlays<'a>(
     mode: ThemeMode,
     timeline: Element<'a, Message>,
+    floating_date: Option<String>,
     badge: Option<JumpBadge>,
 ) -> Element<'a, Message> {
     let buttons = badge.map(|badge| {
@@ -101,9 +104,40 @@ pub(super) fn with_jump_button<'a>(
     });
 
     stack![timeline]
+        .push(floating_date.map(|label| floating_date_pill(mode, label)))
         .push(buttons)
         .width(Length::Fill)
         .height(Length::Fill)
+        .into()
+}
+
+/// Reports when `content` enters or leaves the timeline viewport, so the
+/// floating date knows which rows are on screen.
+pub(super) fn tracked<'a>(
+    row: TimelineRow,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let shown = row.clone();
+    sensor(content)
+        .key(row.clone())
+        .on_show(move |_| Message::Timeline(TimelineAction::Shown(shown.clone())))
+        .on_hide(Message::Timeline(TimelineAction::Hidden(row)))
+        .into()
+}
+
+fn floating_date_pill<'a>(mode: ThemeMode, label: String) -> Element<'a, Message> {
+    let pill = container(
+        text(label)
+            .size(typography::DATE_SEPARATOR)
+            .font(medium_font())
+            .color(palette(mode).text_secondary),
+    )
+    .padding(DATE_PILL_PADDING)
+    .style(styles::date_separator_pill(mode));
+    container(pill)
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .padding(Padding::ZERO.top(FLOATING_DATE_TOP))
         .into()
 }
 

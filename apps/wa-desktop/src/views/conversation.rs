@@ -23,6 +23,7 @@ use crate::model::{
     ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
+use crate::state::floating_date::TimelineRow;
 use crate::state::playback::NotePlayback;
 use crate::state::video::VideoAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
@@ -558,12 +559,13 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             )
             .padding(DATE_PILL_PADDING)
             .style(styles::date_separator_pill(mode));
-            feed = feed.push(
+            feed = feed.push(timeline_cues::tracked(
+                TimelineRow::DateMarker(msg_day),
                 container(pill)
                     .width(Length::Fill)
                     .center_x(Length::Fill)
                     .padding(Padding::from([spacing::MD, 0.0]).bottom(spacing::SM)),
-            );
+            ));
             prev_day = Some(msg_day);
             prev_sender = None;
         }
@@ -638,11 +640,12 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             spacing::XS
         };
 
-        feed = feed.push(
+        feed = feed.push(timeline_cues::tracked(
+            TimelineRow::Message(msg.id.clone()),
             container(row_widget)
                 .width(Length::Fill)
                 .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
-        );
+        ));
         prev_sender = Some(sender_key);
     }
 
@@ -664,12 +667,13 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         .on_scroll(|viewport| Message::TimelineScrolled(viewport.absolute_offset().y))
         .style(styles::scrollbar(mode));
 
-    timeline_cues::with_jump_button(
+    timeline_cues::with_overlays(
         mode,
         container(scroll)
             .width(Length::Fill)
             .align_bottom(Length::Fill)
             .into(),
+        state.floating_date_label(),
         (state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD).then(|| state.jump_badge()),
     )
 }
@@ -1623,11 +1627,12 @@ mod tests {
 
     #[test]
     fn showing_the_jump_button_keeps_the_timeline_scroll_state() {
-        let tree = |badge| {
+        let tree = |badge: Option<crate::state::read_receipts::JumpBadge>| {
             let timeline = scrollable(text("messages")).into();
-            Tree::new(timeline_cues::with_jump_button(
+            Tree::new(timeline_cues::with_overlays(
                 ThemeMode::Dark,
                 timeline,
+                badge.map(|_| "Today".to_owned()),
                 badge,
             ))
         };
