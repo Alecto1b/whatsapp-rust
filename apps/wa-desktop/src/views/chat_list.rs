@@ -166,7 +166,7 @@ fn header_bar<'a>(
                         .style(styles::rail_icon_button(mode, menu_open))
                         .on_press(Message::TogglePopup(Popup::ListMenu)),
                     menu_open.then(|| menus::menu_panel(mode, menus::list_entries())),
-                    Anchor::BelowRight,
+                    Anchor::BelowLeft,
                     menus::MENU_WIDTH,
                 )
                 .reveal(menu_reveal)

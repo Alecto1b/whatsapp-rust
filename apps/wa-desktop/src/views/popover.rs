@@ -3,20 +3,23 @@
 
 use super::motion::scale_about;
 use crate::state::Message;
+use crate::theme::motion;
 use iced::advanced::Renderer as _;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer};
-use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Transformation, Vector,
+};
 use iced::{keyboard, mouse};
 
-const GAP: f32 = 6.0;
+const GAP: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Anchor {
     /// Under the underlay with the right edges aligned.
     BelowRight,
-    /// Over the underlay with the left edges aligned.
-    AboveLeft,
+    /// Under the underlay with the left edges aligned.
+    BelowLeft,
     /// Over the underlay, centred on it.
     Above,
     /// Where the underlay was last pressed.
@@ -35,7 +38,7 @@ fn place(
             underlay.x + underlay.width - content.width,
             underlay.y + underlay.height + GAP,
         ),
-        Anchor::AboveLeft => Point::new(underlay.x, underlay.y - content.height - GAP),
+        Anchor::BelowLeft => Point::new(underlay.x, underlay.y + underlay.height + GAP),
         Anchor::Above => Point::new(
             underlay.center_x() - content.width / 2.0,
             underlay.y - content.height - GAP,
@@ -87,7 +90,7 @@ pub fn popover<'a>(
 fn scale_origin(anchor: Anchor, underlay: Rectangle, press: Vector, popup: Rectangle) -> Point {
     let source = match anchor {
         Anchor::Cursor => underlay.position() + press,
-        Anchor::BelowRight | Anchor::AboveLeft | Anchor::Above => underlay.center(),
+        Anchor::BelowRight | Anchor::BelowLeft | Anchor::Above => underlay.center(),
     };
     Point::new(
         source.x.clamp(popup.x, popup.x + popup.width),
@@ -289,7 +292,7 @@ struct PopupOverlay<'a, 'b> {
 
 impl overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
-        let limits = layout::Limits::new(Size::ZERO, bounds).width(Length::Fixed(self.width));
+        let limits = layout::Limits::new(Size::ZERO, bounds).max_width(self.width);
         let node = self
             .popup
             .as_widget_mut()
@@ -323,8 +326,16 @@ impl overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_> {
         if self.reveal <= 0.0 {
             return;
         }
-        let origin = scale_origin(self.anchor, self.underlay, self.press, layout.bounds());
-        renderer.with_transformation(scale_about(origin, self.reveal), draw);
+        let bounds = layout.bounds();
+        let origin = scale_origin(self.anchor, self.underlay, self.press, bounds);
+        let frame = motion::dropdown(self.reveal);
+        let opens_upward = bounds.center_y() < self.underlay.center_y();
+        let rise = if opens_upward { 1.0 } else { -1.0 } * motion::DROPDOWN_RISE;
+        renderer.with_transformation(
+            Transformation::translate(0.0, rise * frame.rise_left)
+                * scale_about(origin, frame.scale),
+            draw,
+        );
     }
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
@@ -419,9 +430,9 @@ mod tests {
         let below = place(Anchor::BelowRight, button, Vector::ZERO, MENU, VIEWPORT);
         assert_eq!(below, Point::new(710.0, 50.0 + GAP));
 
-        let low = Rectangle::new(Point::new(10.0, 750.0), Size::new(40.0, 40.0));
-        let above = place(Anchor::AboveLeft, low, Vector::ZERO, MENU, VIEWPORT);
-        assert_eq!(above, Point::new(10.0, 450.0 - GAP));
+        let left = Rectangle::new(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
+        let below_left = place(Anchor::BelowLeft, left, Vector::ZERO, MENU, VIEWPORT);
+        assert_eq!(below_left, Point::new(10.0, 50.0 + GAP));
 
         let middle = Rectangle::new(Point::new(500.0, 750.0), Size::new(40.0, 40.0));
         let centred = place(Anchor::Above, middle, Vector::ZERO, MENU, VIEWPORT);

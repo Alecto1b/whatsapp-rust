@@ -22,6 +22,8 @@ mod overlays;
 pub mod pairing;
 #[cfg(test)]
 mod parity;
+#[cfg(test)]
+mod parity_motion;
 mod popover;
 mod rich_text;
 pub mod secondary;

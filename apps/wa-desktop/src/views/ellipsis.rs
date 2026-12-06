@@ -34,6 +34,11 @@ pub fn ellipsis(content: &str, size: f32, color: Color) -> Ellipsis {
 }
 
 impl Ellipsis {
+    /// The width the whole text needs on one line.
+    pub fn natural_width(&self) -> f32 {
+        self.shape(&self.content).min_width()
+    }
+
     pub fn font(self, font: Font) -> Self {
         Self { font, ..self }
     }

@@ -37,8 +37,9 @@ impl Transition {
     }
 }
 
-/// Dropdowns (message, chat, chat-row, attach and header menus): `scale 0 -> 1`.
-pub const MENU: Transition = Transition::new(300, Easing::Custom(decelerate));
+/// Dropdowns (message, chat, chat-row, attach and header menus). WhatsApp Web runs them as
+/// linear 300 ms keyframes and eases each segment itself, see [`dropdown`].
+pub const MENU: Transition = Transition::new(300, Easing::Linear);
 /// `drawer-left` / `slide-left`: the info drawer slides in over the chat.
 pub const DRAWER_SLIDE: Transition = Transition::new(300, Easing::Custom(decelerate));
 /// `WAWebMain` right drawer width settle when the drawer sits beside the chat.
@@ -64,6 +65,35 @@ pub const REPLY_BANNER_RISE: f32 = 24.0;
 
 fn decelerate(t: f32) -> f32 {
     cubic_bezier((0.1, 0.82), (0.25, 1.0), t)
+}
+
+/// How far a dropdown has to travel to its resting place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropdownFrame {
+    pub scale: f32,
+    /// Share of [`DROPDOWN_RISE`] still left to cover.
+    pub rise_left: f32,
+}
+
+pub const DROPDOWN_RISE: f32 = 8.0;
+
+/// WhatsApp Web's dropdown keyframes, read from the live page: `translateY(8px) scale(.95)`,
+/// then `scale(1.01)` at the halfway mark, then `scale(1)`, each leg eased by
+/// `cubic-bezier(.17, .17, 0, 1)`. Its opacity fade has no Iced equivalent.
+pub fn dropdown(t: f32) -> DropdownFrame {
+    let ease = |s: f32| cubic_bezier((0.17, 0.17), (0.0, 1.0), s);
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        let e = ease(t * 2.0);
+        return DropdownFrame {
+            scale: 0.95 + 0.06 * e,
+            rise_left: 1.0 - e,
+        };
+    }
+    DropdownFrame {
+        scale: 1.01 - 0.01 * ease(t * 2.0 - 1.0),
+        rise_left: 0.0,
+    }
 }
 
 fn modal_enter(t: f32) -> f32 {
@@ -131,6 +161,20 @@ mod tests {
             let samples: Vec<f32> = (0..=20).map(|i| curve(i as f32 / 20.0)).collect();
             assert!(samples.windows(2).all(|pair| pair[1] >= pair[0] - 1e-4));
         }
+    }
+
+    #[test]
+    fn a_dropdown_starts_nearly_full_size_overshoots_and_settles() {
+        let start = dropdown(0.0);
+        assert!((start.scale - 0.95).abs() < 1e-4 && (start.rise_left - 1.0).abs() < 1e-4);
+        let half = dropdown(0.5);
+        assert!((half.scale - 1.01).abs() < 1e-4 && half.rise_left == 0.0);
+        let end = dropdown(1.0);
+        assert!((end.scale - 1.0).abs() < 1e-4);
+        assert!(
+            dropdown(0.25).scale > 0.99,
+            "each leg front-loads its motion"
+        );
     }
 
     #[test]

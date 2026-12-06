@@ -5,12 +5,21 @@ use crate::phone::is_phone_number;
 use crate::state::Message;
 use crate::state::chats::ChatsAction;
 use crate::state::selection::SelectionAction;
-use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use crate::theme::{Icon, icon, layout, palette, styles, typography};
 use iced::widget::{button, column, container, row};
 use iced::{Alignment, Color, Element, Length, Padding};
 use std::borrow::Cow;
 
-pub const MENU_WIDTH: f32 = 230.0;
+/// The widest a menu grows before long labels are cut with an ellipsis.
+pub const MENU_WIDTH: f32 = 320.0;
+
+/// WhatsApp Web menu insets, measured on the live page: a 4 px pad inside a 1 px border,
+/// and items with the icon 11 px in, 11 px before the label and 12 px after it.
+const PANEL_INSET: f32 = 5.0;
+const ITEM_LEADING: f32 = 11.0;
+const ITEM_ICON: f32 = 18.0;
+const ITEM_GAP: f32 = 11.0;
+const ITEM_TRAILING: f32 = 12.0;
 
 #[derive(Debug, Clone)]
 pub struct MenuEntry {
@@ -62,35 +71,46 @@ pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry) -> Element<'a, Message> 
     let (tint, label_color) = if entry.danger {
         (p.danger, p.danger)
     } else {
-        (entry.tint.unwrap_or(p.text_secondary), p.text_primary)
+        (entry.tint.unwrap_or(p.text_primary), p.text_primary)
     };
     button(
         container(
             row![
-                icon(entry.icon, 16.0, tint),
+                icon(entry.icon, ITEM_ICON, tint),
                 ellipsis(&entry.label, typography::MENU_ITEM, label_color),
             ]
-            .spacing(spacing::MD)
+            .spacing(ITEM_GAP)
             .align_y(Alignment::Center),
         )
         .center_y(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fixed(layout::MENU_ROW_HEIGHT))
-    .padding(Padding::from([0.0, spacing::MD]))
+    .padding(Padding::from([0.0, ITEM_TRAILING]).left(ITEM_LEADING))
     .style(styles::menu_item_button(mode))
     .on_press(Message::PopupAction(Box::new(entry.action)))
     .into()
 }
 
+/// Menus are as wide as their longest label, like WhatsApp Web's.
+pub fn menu_width(entries: &[MenuEntry]) -> f32 {
+    let label = entries
+        .iter()
+        .map(|entry| ellipsis(&entry.label, typography::MENU_ITEM, Color::BLACK).natural_width())
+        .fold(0.0, f32::max);
+    let width = 2.0 * PANEL_INSET + ITEM_LEADING + ITEM_ICON + ITEM_GAP + label + ITEM_TRAILING;
+    width.ceil().min(MENU_WIDTH)
+}
+
 pub fn menu_panel<'a>(mode: ThemeMode, entries: Vec<MenuEntry>) -> Element<'a, Message> {
+    let width = menu_width(&entries);
     let items = entries.into_iter().flat_map(|entry| {
         let divider = entry.divided.then(|| horizontal_divider(mode));
         divider.into_iter().chain([menu_item(mode, entry)])
     });
     container(column(items).width(Length::Fill))
-        .width(Length::Fill)
-        .padding(spacing::XS)
+        .width(Length::Fixed(width))
+        .padding(PANEL_INSET)
         .style(styles::menu_panel(mode))
         .into()
 }
@@ -243,6 +263,17 @@ mod tests {
 
     fn labels(entries: &[MenuEntry]) -> Vec<&str> {
         entries.iter().map(|entry| entry.label.as_ref()).collect()
+    }
+
+    #[test]
+    fn a_menu_is_as_wide_as_its_longest_label_up_to_a_limit() {
+        let entry = |label: &'static str| MenuEntry::new(Icon::Poll, label, Message::ClosePopup);
+        let short = menu_width(&[entry("Poll")]);
+        let long = menu_width(&[entry("Poll"), entry("Photos & videos")]);
+        assert!(short < long, "{short} {long}");
+        assert!(long < 200.0, "{long}");
+        let endless = menu_width(&[entry("Mute notifications for a very long while indeed")]);
+        assert_eq!(endless, MENU_WIDTH);
     }
 
     #[test]

@@ -466,7 +466,7 @@ mod tests {
 
         frame(&mut motion, at(start, 100));
         let early = motion.menu();
-        assert!(early > 0.5 && early < 1.0, "{early}");
+        assert!((early - 1.0 / 3.0).abs() < 0.01, "{early}");
 
         frame(&mut motion, at(start, 301));
         assert!((motion.menu() - 1.0).abs() < 1e-4);

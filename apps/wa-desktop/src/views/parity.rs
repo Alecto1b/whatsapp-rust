@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
-enum ParityError {
+pub(super) enum ParityError {
     #[error("snapshot failed: {0}")]
     Snapshot(#[from] iced_test::Error),
     #[error("image failed: {0}")]
@@ -76,7 +76,11 @@ fn color_bars(width: u32, height: u32) -> VideoFrame {
     }
 }
 
-fn render_png(state: &AppState, pixel_size: (u32, u32), path: &Path) -> Result<(), ParityError> {
+pub(super) fn render_png(
+    state: &AppState,
+    pixel_size: (u32, u32),
+    path: &Path,
+) -> Result<(), ParityError> {
     // The wgpu renderer decodes images on a worker thread, so the first frame
     // can draw them at zero size.
     const IMAGE_DECODE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
@@ -111,7 +115,7 @@ fn render_png(state: &AppState, pixel_size: (u32, u32), path: &Path) -> Result<(
     Ok(())
 }
 
-fn sized_demo_state(
+pub(super) fn sized_demo_state(
     label: &str,
     theme: ThemeMode,
     select_chat: bool,
