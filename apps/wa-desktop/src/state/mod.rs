@@ -37,8 +37,8 @@ use crate::model::{
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
     ComposerMode, Confirmation, DemoMode, MediaAttachment, MediaBadge, MediaDownloadState,
     MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
-    ReceiptStatus, RightDrawerMode, SettingsPage, StarredMessageItem, StatusItem, ThemeMode,
-    UiMessage, avatar_color_index_for,
+    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
+    ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -178,7 +178,7 @@ pub enum Message {
     CopyText(String),
     OpenLink(String),
     PickAttachment(AttachKind),
-    AttachmentPicked(ChatId, Option<PathBuf>),
+    AttachmentPicked(ChatId, SendAs, Option<PathBuf>),
     TimelineScrolled(f32),
     JumpToBottom,
     AnimationTick,
@@ -840,13 +840,13 @@ impl AppState {
                 self.popup = Popup::None;
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     return Task::perform(pick_attachment(kind), move |path| {
-                        Message::AttachmentPicked(chat_id.clone(), path)
+                        Message::AttachmentPicked(chat_id.clone(), kind.into(), path)
                     });
                 }
             }
-            Message::AttachmentPicked(chat_id, path) => {
+            Message::AttachmentPicked(chat_id, send_as, path) => {
                 if let Some(path) = path {
-                    self.handle_send_attachment(chat_id, path, None);
+                    self.handle_send_attachment(chat_id, path, None, send_as);
                 }
             }
             Message::TimelineScrolled(from_bottom) => {
@@ -1291,17 +1291,24 @@ impl AppState {
         }
     }
 
-    fn handle_send_attachment(&mut self, chat_id: ChatId, path: PathBuf, caption: Option<String>) {
+    fn handle_send_attachment(
+        &mut self,
+        chat_id: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        send_as: SendAs,
+    ) {
         if self.demo_store.is_none() {
             self.send_backend(BackendCommand::SendMediaFile {
                 chat_id,
                 path,
                 caption,
+                send_as,
             });
             return;
         }
 
-        let (kind, mime_type) = local_file_kind(&path);
+        let (kind, mime_type) = local_file_kind(&path, send_as);
         let content = MessageContent::Media {
             attachment: Box::new(MediaAttachment {
                 kind,
@@ -2911,6 +2918,7 @@ mod tests {
 
         let _ = state.update(Message::AttachmentPicked(
             rust_core.clone(),
+            SendAs::Detect,
             Some(PathBuf::from("/tmp/holiday.png")),
         ));
         assert_eq!(state.messages.len(), maya_len);

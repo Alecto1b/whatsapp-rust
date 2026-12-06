@@ -89,8 +89,23 @@ pub enum AttachKind {
 impl AttachKind {
     pub const fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Media => &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "webm"],
+            Self::Media => &["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm"],
             Self::Document => &["*"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendAs {
+    Detect,
+    Document,
+}
+
+impl From<AttachKind> for SendAs {
+    fn from(kind: AttachKind) -> Self {
+        match kind {
+            AttachKind::Media => Self::Detect,
+            AttachKind::Document => Self::Document,
         }
     }
 }
@@ -632,6 +647,7 @@ pub enum BackendCommand {
         chat_id: ChatId,
         path: PathBuf,
         caption: Option<String>,
+        send_as: SendAs,
     },
     DownloadMedia {
         chat_id: ChatId,

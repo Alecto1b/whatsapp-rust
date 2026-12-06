@@ -9,7 +9,7 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage, ReceiptStatus,
+    MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage, ReceiptStatus, SendAs,
     StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::path::PathBuf;
@@ -1625,8 +1625,10 @@ impl BridgeContext {
                 chat_id,
                 path,
                 caption,
+                send_as,
             } => {
-                self.handle_send_media_file(chat_id, path, caption).await;
+                self.handle_send_media_file(chat_id, path, caption, send_as)
+                    .await;
             }
             BackendCommand::DownloadMedia {
                 chat_id,
@@ -2009,6 +2011,7 @@ impl BridgeContext {
         chat_id: ChatId,
         path: PathBuf,
         caption: Option<String>,
+        send_as: SendAs,
     ) {
         let Some(ref client) = self.client else {
             self.emit_error(AppError::Send("Not connected".to_string()));
@@ -2020,17 +2023,19 @@ impl BridgeContext {
         };
 
         let path_for_read = path.clone();
-        let (kind, media_type, mime_type) = media_send::classify_local_file(&path);
-        let read = tokio::task::spawn_blocking(move || {
-            let bytes = std::fs::read(&path_for_read)?;
-            let meta = media_send::MediaMeta::read(kind, &path_for_read, &bytes);
-            Ok::<_, std::io::Error>((bytes, meta))
-        })
-        .await;
-        let (bytes, meta) = match read {
+        let read =
+            tokio::task::spawn_blocking(move || media_send::read_local(&path_for_read, send_as))
+                .await;
+        let media_send::LocalMedia {
+            kind,
+            media_type,
+            mime_type,
+            bytes,
+            meta,
+        } = match read {
             Ok(Ok(read)) => read,
             Ok(Err(err)) => {
-                self.emit_error(AppError::Io(format!("read media file: {err}")));
+                self.emit_error(err);
                 return;
             }
             Err(err) => {

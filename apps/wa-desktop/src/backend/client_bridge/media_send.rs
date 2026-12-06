@@ -1,6 +1,6 @@
 use crate::backend::media_prep::{VisualMeta, image_meta};
 use crate::backend::video::{self, VideoDecoder};
-use crate::model::{MediaAttachment, MediaKind};
+use crate::model::{AppError, MediaAttachment, MediaKind, SendAs};
 use std::path::Path;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
@@ -61,12 +61,58 @@ impl MediaMeta {
     }
 }
 
-pub(crate) fn local_file_kind(path: &Path) -> (MediaKind, String) {
-    let (kind, _, mime_type) = classify_local_file(path);
+pub(crate) fn local_file_kind(path: &Path, send_as: SendAs) -> (MediaKind, String) {
+    let (kind, _, mime_type) = classify(path, send_as);
     (kind, mime_type)
 }
 
-pub(super) fn classify_local_file(path: &Path) -> (MediaKind, MediaType, String) {
+pub(super) const MAX_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+pub(super) fn check_size(len: u64) -> Result<(), AppError> {
+    if len > MAX_MEDIA_BYTES {
+        return Err(AppError::Media("File is larger than 2 GB".to_string()));
+    }
+    Ok(())
+}
+
+pub(super) struct LocalMedia {
+    pub kind: MediaKind,
+    pub media_type: MediaType,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub meta: MediaMeta,
+}
+
+/// Blocking: the size is checked before anything is read.
+pub(super) fn read_local(path: &Path, send_as: SendAs) -> Result<LocalMedia, AppError> {
+    let io_error = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => AppError::Io("File not found".to_string()),
+        _ => AppError::Io(format!("read media file: {err}")),
+    };
+    check_size(std::fs::metadata(path).map_err(io_error)?.len())?;
+    let bytes = std::fs::read(path).map_err(io_error)?;
+    let (kind, media_type, mime_type) = classify(path, send_as);
+    let meta = MediaMeta::read(kind, path, &bytes);
+    Ok(LocalMedia {
+        kind,
+        media_type,
+        mime_type,
+        bytes,
+        meta,
+    })
+}
+
+/// The MIME type always follows the extension; only the message kind follows
+/// the menu entry the file was picked from.
+pub(super) fn classify(path: &Path, send_as: SendAs) -> (MediaKind, MediaType, String) {
+    let (kind, media_type, mime_type) = classify_by_extension(path);
+    match send_as {
+        SendAs::Detect => (kind, media_type, mime_type),
+        SendAs::Document => (MediaKind::Document, MediaType::Document, mime_type),
+    }
+}
+
+fn classify_by_extension(path: &Path) -> (MediaKind, MediaType, String) {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -185,6 +231,7 @@ fn sized(message: wa::Message, size: Option<(u32, u32)>) -> wa::Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AttachKind;
     use waproto::protobuf::MessageField;
 
     const THUMB: [u8; 3] = [0xFF, 0xD8, 0xFF];
@@ -295,5 +342,79 @@ mod tests {
         let meta = MediaMeta::read(MediaKind::Image, Path::new("broken.png"), b"not an image");
 
         assert_eq!(meta, MediaMeta::default());
+    }
+
+    #[test]
+    fn jpg_sent_as_document_stays_a_document_with_image_mime() {
+        assert_eq!(
+            classify(Path::new("a.jpg"), SendAs::Document),
+            (
+                MediaKind::Document,
+                MediaType::Document,
+                "image/jpeg".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn jpg_detected_is_an_image() {
+        assert_eq!(
+            classify(Path::new("a.JPG"), SendAs::Detect),
+            (MediaKind::Image, MediaType::Image, "image/jpeg".to_string())
+        );
+    }
+
+    #[test]
+    fn unknown_extension_detected_is_a_document() {
+        assert_eq!(
+            classify(Path::new("notes.xyz"), SendAs::Detect),
+            (
+                MediaKind::Document,
+                MediaType::Document,
+                "application/octet-stream".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn media_picker_only_offers_extensions_sent_as_media() {
+        for ext in AttachKind::Media.extensions() {
+            let (kind, _, _) = classify(Path::new(&format!("clip.{ext}")), SendAs::Detect);
+            assert!(
+                matches!(kind, MediaKind::Image | MediaKind::Video),
+                "{ext} would be sent as {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_over_limit_is_rejected_before_reading() {
+        assert_eq!(check_size(MAX_MEDIA_BYTES), Ok(()));
+        assert_eq!(
+            check_size(MAX_MEDIA_BYTES + 1),
+            Err(AppError::Media("File is larger than 2 GB".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_deleted_file_reports_file_not_found() {
+        let path = crate::backend::test_support::temp_dir("media_send_missing").join("gone.png");
+
+        assert_eq!(
+            read_local(&path, SendAs::Detect).err(),
+            Some(AppError::Io("File not found".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_picked_file_is_read_with_its_kind() {
+        let path = crate::backend::test_support::temp_dir("media_send_read").join("notes.txt");
+        std::fs::write(&path, b"hello").expect("write");
+
+        let local = read_local(&path, SendAs::Detect).expect("read");
+
+        assert_eq!(local.kind, MediaKind::Document);
+        assert_eq!(local.mime_type, "text/plain");
+        assert_eq!(local.bytes, b"hello");
     }
 }

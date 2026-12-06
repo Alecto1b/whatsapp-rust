@@ -13,10 +13,11 @@ use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
-    AppConfig, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
-    ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
+    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
+    ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::model::{AuthState, BackendCommand, BackendEvent, StatusItem};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wacore::time::Instant;
@@ -806,4 +807,47 @@ fn the_timeout_does_not_cut_short_a_page_loaded_from_local_storage() {
     state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT * 2);
 
     assert!(state.loading_older_messages);
+}
+
+#[test]
+fn document_menu_pick_sends_send_as_document() {
+    let mut state = demo_state("attach_as_document");
+    let dir = temp_dir("attach_as_document_backend");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+    state.demo_store = None;
+    let maya = ChatId::from(CHAT_MAYA);
+
+    let _ = state.update(Message::AttachmentPicked(
+        maya.clone(),
+        AttachKind::Document.into(),
+        Some(PathBuf::from("/tmp/scan.jpg")),
+    ));
+
+    match commands.try_recv() {
+        Ok(BackendCommand::SendMediaFile {
+            chat_id, send_as, ..
+        }) => {
+            assert_eq!(chat_id, maya);
+            assert_eq!(send_as, SendAs::Document);
+        }
+        other => panic!("expected SendMediaFile, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_photo_picked_as_a_document_shows_as_a_document() {
+    let mut state = demo_state("attach_as_document_demo");
+
+    let _ = state.update(Message::AttachmentPicked(
+        ChatId::from(CHAT_MAYA),
+        AttachKind::Document.into(),
+        Some(PathBuf::from("/tmp/scan.jpg")),
+    ));
+
+    assert!(matches!(
+        &state.messages.last().expect("message").content,
+        MessageContent::Media { attachment, .. }
+            if attachment.kind == MediaKind::Document && attachment.mime_type == "image/jpeg"
+    ));
 }

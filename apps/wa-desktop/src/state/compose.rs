@@ -10,7 +10,7 @@ use crate::backend::outbound::{
 };
 use crate::backend::store::{received_sticker_item, sticker_id};
 use crate::model::{
-    AppError, ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup,
+    AppError, ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup, SendAs,
 };
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use iced::Task;
@@ -325,7 +325,9 @@ impl AppState {
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     return Task::perform(
                         pick_file("Audio", &["mp3", "ogg", "opus", "m4a"]),
-                        move |path| Message::AttachmentPicked(chat_id.clone(), path),
+                        move |path| {
+                            Message::AttachmentPicked(chat_id.clone(), SendAs::Detect, path)
+                        },
                     );
                 }
             }

@@ -3,7 +3,9 @@ use crate::backend::api::{FeatureCommand, VoiceClip};
 use crate::backend::capture::{
     CaptureError, ProcessLauncher, VoiceRecording, capture_photo, encode_voice,
 };
-use crate::model::{ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup};
+use crate::model::{
+    ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup, SendAs,
+};
 use iced::Task;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -282,7 +284,7 @@ impl AppState {
             } => {
                 let caption = caption.trim();
                 let caption = (!caption.is_empty()).then(|| caption.to_string());
-                self.handle_send_attachment(chat_id, path, caption);
+                self.handle_send_attachment(chat_id, path, caption, SendAs::Detect);
             }
             other => self.camera = other,
         }
