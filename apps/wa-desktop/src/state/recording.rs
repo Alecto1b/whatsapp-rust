@@ -221,6 +221,7 @@ impl AppState {
                 waveform: clip.waveform,
                 local_path: Some(clip.path),
                 thumb_path: None,
+                thumbnail: None,
                 download_state: MediaDownloadState::Ready,
                 direct_path: None,
                 media_key: None,

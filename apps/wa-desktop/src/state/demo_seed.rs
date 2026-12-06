@@ -1,3 +1,4 @@
+use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::model::{
     AuthState, ChannelSummary, ChatDetails, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
@@ -170,6 +171,32 @@ pub fn demo_pair_code_for_phone(raw_phone: &str) -> String {
     chars
 }
 
+/// A sender-side thumbnail like the 100 px JPEG a phone embeds: sky over hills.
+fn demo_thumbnail(aspect_w: u32, aspect_h: u32) -> Option<InlineThumbnail> {
+    use image::{ImageEncoder, Rgb, RgbImage};
+    let scale = 100 / aspect_w.max(aspect_h);
+    let (width, height) = (aspect_w * scale, aspect_h * scale);
+    let pixels = RgbImage::from_fn(width, height, |x, y| {
+        let ridge = height * 3 / 5 + (x * 7 % 23);
+        if y > ridge {
+            Rgb([46, 92, 58])
+        } else {
+            let t = u8::try_from(y * 120 / height).unwrap_or(120);
+            Rgb([120 + t, 170 + t / 2, 230])
+        }
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+        .write_image(
+            pixels.as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgb8,
+        )
+        .ok()?;
+    InlineThumbnail::from_jpeg(&jpeg)
+}
+
 pub fn build_demo_dataset() -> DemoDataset {
     let now = wacore::time::now_secs();
     let since_local_midnight = crate::timefmt::wall_clock(now)
@@ -252,6 +279,7 @@ pub fn build_demo_dataset() -> DemoDataset {
                     waveform: Vec::new(),
                     local_path: None,
                     thumb_path: None,
+                    thumbnail: None,
                     download_state: MediaDownloadState::RemoteAvailable,
                     direct_path: None,
                     media_key: None,
@@ -321,6 +349,7 @@ pub fn build_demo_dataset() -> DemoDataset {
                     waveform: Vec::new(),
                     local_path: None,
                     thumb_path: None,
+                    thumbnail: None,
                     download_state: MediaDownloadState::Ready,
                     direct_path: None,
                     media_key: None,
@@ -434,6 +463,7 @@ pub fn build_demo_dataset() -> DemoDataset {
                     waveform: Vec::new(),
                     local_path: None,
                     thumb_path: None,
+                    thumbnail: demo_thumbnail(9, 16),
                     download_state: MediaDownloadState::RemoteAvailable,
                     direct_path: None,
                     media_key: None,
@@ -480,6 +510,7 @@ pub fn build_demo_dataset() -> DemoDataset {
                 waveform: Vec::new(),
                 local_path: None,
                 thumb_path: None,
+                thumbnail: None,
                 download_state: MediaDownloadState::Ready,
                 direct_path: None,
                 media_key: None,
@@ -1097,6 +1128,7 @@ fn build_rust_core_messages(
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::Ready,
             direct_path: None,
             media_key: None,
@@ -1204,6 +1236,7 @@ fn build_rust_core_messages(
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::Ready,
             direct_path: None,
             media_key: None,
@@ -1235,6 +1268,7 @@ fn build_rust_core_messages(
             ],
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::Ready,
             direct_path: None,
             media_key: None,
@@ -1461,6 +1495,7 @@ fn build_cycling_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Ve
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: demo_thumbnail(16, 9),
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: None,
             media_key: None,
@@ -1556,6 +1591,7 @@ fn build_owen_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Vec<U
                 ],
                 local_path: None,
                 thumb_path: None,
+                thumbnail: None,
                 download_state: MediaDownloadState::Ready,
                 direct_path: None,
                 media_key: None,

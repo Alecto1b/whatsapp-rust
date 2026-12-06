@@ -1,3 +1,4 @@
+use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
@@ -2962,6 +2963,10 @@ fn extract_content_and_context(
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: img
+                .jpeg_thumbnail
+                .as_deref()
+                .and_then(InlineThumbnail::from_jpeg),
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: img.direct_path.clone(),
             media_key: img.media_key.clone(),
@@ -2991,6 +2996,10 @@ fn extract_content_and_context(
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: vid
+                .jpeg_thumbnail
+                .as_deref()
+                .and_then(InlineThumbnail::from_jpeg),
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: vid.direct_path.clone(),
             media_key: vid.media_key.clone(),
@@ -3025,6 +3034,7 @@ fn extract_content_and_context(
             waveform: aud.waveform.clone().unwrap_or_default(),
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: aud.direct_path.clone(),
             media_key: aud.media_key.clone(),
@@ -3054,6 +3064,7 @@ fn extract_content_and_context(
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: doc.direct_path.clone(),
             media_key: doc.media_key.clone(),
@@ -3083,6 +3094,7 @@ fn extract_content_and_context(
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: stk.direct_path.clone(),
             media_key: stk.media_key.clone(),
@@ -3256,6 +3268,7 @@ mod tests {
             waveform: Vec::new(),
             local_path: Some(PathBuf::from("trail.jpg")),
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::Ready,
             direct_path: None,
             media_key: None,
@@ -3537,6 +3550,7 @@ mod tests {
                     waveform: Vec::new(),
                     local_path: Some(PathBuf::from("/tmp/diagram.png")),
                     thumb_path: Some(PathBuf::from("/tmp/diagram_thumb.png")),
+                    thumbnail: None,
                     download_state: MediaDownloadState::Ready,
                     direct_path: None,
                     media_key: None,

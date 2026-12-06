@@ -77,6 +77,9 @@ pub mod video {
 }
 
 pub mod layout {
+    /// WA Web's conversation photo and video frame (`WAWebMessageCropping`).
+    pub const MEDIA_FRAME_WIDTH: f32 = 330.0;
+    pub const MEDIA_PORTRAIT_WIDTH: f32 = 240.0;
     pub const HISTORY_SPINNER: f32 = 24.0;
     pub const NAV_RAIL_WIDTH: f32 = 64.0;
     pub const NAV_RAIL_COMPACT_WIDTH: f32 = 56.0;

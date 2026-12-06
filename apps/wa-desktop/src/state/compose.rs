@@ -174,6 +174,7 @@ fn local_sticker(cache_dir: &Path, source: &Path) -> Result<StickerItem, AppErro
             waveform: Vec::new(),
             local_path: Some(path),
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::Ready,
             direct_path: None,
             media_key: None,

@@ -162,6 +162,7 @@ fn remote_sticker_attachment(
         waveform: Vec::new(),
         local_path: None,
         thumb_path: None,
+        thumbnail: None,
         download_state: MediaDownloadState::RemoteAvailable,
         direct_path: Some(direct_path?),
         media_key: Some(media_key?),

@@ -5,6 +5,7 @@ mod selectable;
 #[cfg(test)]
 mod selection_tests;
 mod upload_state;
+mod visual_media;
 mod voice;
 #[cfg(test)]
 mod voice_tests;
@@ -23,7 +24,6 @@ use crate::model::{
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::playback::NotePlayback;
-use crate::state::video::VideoAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -837,8 +837,17 @@ fn message_bubble<'a>(
         &msg.content,
         MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Document
     );
+    let is_visual = matches!(
+        &msg.content,
+        MessageContent::Media { attachment, .. } if visual_media::is_visual(attachment.kind)
+    );
     let has_inset_card = is_document || msg.quoted.is_some();
-    let (padding, inset) = if has_inset_card {
+    let (padding, inset) = if is_visual {
+        (
+            Padding::new(visual_media::MEDIA_BUBBLE_PADDING),
+            visual_media::MEDIA_TEXT_INSET,
+        )
+    } else if has_inset_card {
         (DOCUMENT_BUBBLE_PADDING, DOCUMENT_TEXT_INSET)
     } else {
         (BUBBLE_PADDING, 0.0)
@@ -920,6 +929,8 @@ fn message_bubble<'a>(
             .padding(side_inset(inset))
             .into(),
         );
+    } else if is_visual {
+        sections.push(message_content_view(mode, msg, playback, spinner_frame));
     } else {
         sections.push(message_content_view(mode, msg, playback, spinner_frame));
         sections.push(
@@ -932,7 +943,9 @@ fn message_bubble<'a>(
     }
 
     let mut body = column![];
-    if let Some(quoted) = &msg.quoted {
+    if let Some(quoted) = &msg.quoted
+        && !is_visual
+    {
         body = body.push(space().width(Length::Fixed(quote_min_width(quoted, quote_art))));
     }
     for (idx, section) in sections.into_iter().enumerate() {
@@ -1164,8 +1177,10 @@ fn media_content_view<'a>(
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let card: Element<'a, Message> = match attachment.kind {
-        MediaKind::Image | MediaKind::Sticker => image_media_card(mode, msg, attachment),
-        MediaKind::Video => video_media_card(mode, msg, attachment),
+        MediaKind::Image | MediaKind::Video => {
+            return visual_media::bubble_body(mode, msg, attachment, caption, spinner_frame);
+        }
+        MediaKind::Sticker => sticker_card(mode, msg, attachment),
         MediaKind::VoiceNote | MediaKind::Audio => {
             voice::voice_audio_card(mode, msg, attachment, playback)
         }
@@ -1198,13 +1213,12 @@ fn media_content_view<'a>(
     .into()
 }
 
-fn image_media_card<'a>(
+fn sticker_card<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let is_sticker = attachment.kind == MediaKind::Sticker;
     let preview_path = attachment
         .local_path
         .as_deref()
@@ -1217,19 +1231,10 @@ fn image_media_card<'a>(
         });
 
     if let Some(path) = preview_path {
-        let (max_w, max_h) = if is_sticker {
-            (164.0, 164.0)
-        } else {
-            (300.0, 240.0)
-        };
         let img = image(image::Handle::from_path(path))
-            .width(Length::Fixed(max_w))
-            .height(Length::Fixed(max_h))
-            .content_fit(if is_sticker {
-                ContentFit::Contain
-            } else {
-                ContentFit::Cover
-            })
+            .width(Length::Fixed(164.0))
+            .height(Length::Fixed(164.0))
+            .content_fit(ContentFit::Contain)
             .border_radius(radius::BUBBLE);
 
         return button(img)
@@ -1241,18 +1246,11 @@ fn image_media_card<'a>(
 
     let size_label = attachment
         .file_size_bytes
-        .map(format_file_size)
-        .unwrap_or_else(|| {
-            if is_sticker {
-                "Sticker".to_string()
-            } else {
-                "Photo".to_string()
-            }
-        });
+        .map_or_else(|| "Sticker".to_string(), format_file_size);
 
     let placeholder_col = column![
         icon(Icon::Image, 30.0, p.text_secondary),
-        text(if is_sticker { "Sticker" } else { "Photo" })
+        text("Sticker")
             .size(typography::CHAT_PREVIEW)
             .font(medium_font())
             .color(p.text_primary),
@@ -1265,112 +1263,12 @@ fn image_media_card<'a>(
     .align_x(Alignment::Center);
 
     container(placeholder_col)
-        .width(Length::Fixed(if is_sticker { 164.0 } else { 264.0 }))
-        .height(Length::Fixed(if is_sticker { 148.0 } else { 160.0 }))
+        .width(Length::Fixed(164.0))
+        .height(Length::Fixed(148.0))
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .padding(spacing::MD)
         .style(styles::media_card(mode, msg.from_me))
-        .into()
-}
-
-fn video_media_card<'a>(
-    mode: ThemeMode,
-    msg: &'a UiMessage,
-    attachment: &'a MediaAttachment,
-) -> Element<'a, Message> {
-    let p = palette(mode);
-    let duration_label = format_duration(attachment.duration_secs.unwrap_or(0));
-    let thumb_path = attachment
-        .thumb_path
-        .as_deref()
-        .filter(|path| path.is_file());
-
-    let play_circle = container(icon(Icon::Play, 22.0, Color::WHITE))
-        .width(Length::Fixed(46.0))
-        .height(Length::Fixed(46.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.58))),
-            border: border::rounded(radius::PILL),
-            ..Default::default()
-        });
-
-    let duration_badge = container(
-        row![
-            icon(Icon::Video, 11.0, Color::WHITE),
-            text(duration_label).size(11.0).color(Color::WHITE),
-        ]
-        .spacing(spacing::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([2.0, 7.0]))
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
-        border: border::rounded(radius::PILL),
-        ..Default::default()
-    });
-
-    let open = Message::Video(VideoAction::Open(msg.id.clone()));
-    if let Some(path) = thumb_path {
-        let thumb = image(image::Handle::from_path(path))
-            .width(Length::Fixed(280.0))
-            .height(Length::Fixed(164.0))
-            .content_fit(ContentFit::Cover)
-            .border_radius(radius::BUBBLE);
-
-        let overlay = container(play_circle)
-            .width(Length::Fixed(280.0))
-            .height(Length::Fixed(164.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center);
-
-        let badge_layer = container(duration_badge)
-            .width(Length::Fixed(280.0))
-            .height(Length::Fixed(164.0))
-            .padding(spacing::SM)
-            .align_x(Alignment::Start)
-            .align_y(Alignment::End);
-
-        return button(stack![thumb, overlay, badge_layer])
-            .padding(0)
-            .style(styles::menu_item_button(mode))
-            .on_press(open)
-            .into();
-    }
-
-    let size_part = attachment
-        .file_size_bytes
-        .map(format_file_size)
-        .unwrap_or_else(|| "Video".to_string());
-
-    let content = column![
-        play_circle,
-        row![
-            duration_badge,
-            text(size_part)
-                .size(typography::DATE_PILL)
-                .color(p.text_secondary),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center),
-        media_download_pill(mode, msg, &attachment.download_state),
-    ]
-    .spacing(spacing::SM)
-    .align_x(Alignment::Center);
-
-    let card = container(content)
-        .width(Length::Fixed(268.0))
-        .height(Length::Fixed(158.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .padding(spacing::MD)
-        .style(styles::media_card(mode, msg.from_me));
-    button(card)
-        .padding(0)
-        .style(styles::menu_item_button(mode))
-        .on_press(open)
         .into()
 }
 
@@ -1479,16 +1377,27 @@ fn media_download_pill<'a>(
     }
 }
 
+/// Time and ticks sit on the bubble colour, or in white over a photo's shade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetaInk {
+    Bubble,
+    OverMedia,
+}
+
 fn metadata_row(mode: ThemeMode, msg: &UiMessage) -> Element<'static, Message> {
+    metadata_row_in(mode, msg, MetaInk::Bubble)
+}
+
+fn metadata_row_in(mode: ThemeMode, msg: &UiMessage, ink: MetaInk) -> Element<'static, Message> {
     let p = palette(mode);
+    let (muted, secondary) = match ink {
+        MetaInk::Bubble => (p.text_muted, p.text_secondary),
+        MetaInk::OverMedia => (Color::WHITE, Color::WHITE),
+    };
     let mut meta = row![].spacing(spacing::XS).align_y(Alignment::Center);
 
     if msg.is_edited {
-        meta = meta.push(
-            text("Edited")
-                .size(typography::BUBBLE_TIME)
-                .color(p.text_muted),
-        );
+        meta = meta.push(text("Edited").size(typography::BUBBLE_TIME).color(muted));
     }
 
     if msg.is_starred {
@@ -1498,14 +1407,14 @@ fn metadata_row(mode: ThemeMode, msg: &UiMessage) -> Element<'static, Message> {
     meta = meta.push(
         text(timefmt::hour_minute(timefmt::wall_clock(msg.timestamp)))
             .size(typography::BUBBLE_TIME)
-            .color(p.text_secondary),
+            .color(secondary),
     );
 
     if msg.from_me {
         let (tick_icon, tick_color) = match msg.receipt {
-            ReceiptStatus::Pending => (Icon::Clock, p.text_muted),
-            ReceiptStatus::Sent => (Icon::CheckSingle, p.text_secondary),
-            ReceiptStatus::Delivered => (Icon::CheckDouble, p.text_secondary),
+            ReceiptStatus::Pending => (Icon::Clock, muted),
+            ReceiptStatus::Sent => (Icon::CheckSingle, secondary),
+            ReceiptStatus::Delivered => (Icon::CheckDouble, secondary),
             ReceiptStatus::Read | ReceiptStatus::Played => (Icon::CheckDouble, p.tick_read),
             ReceiptStatus::Failed => (Icon::Info, p.danger),
         };
@@ -1734,6 +1643,7 @@ mod tests {
                 waveform: Vec::new(),
                 local_path: Some(PathBuf::from("photo.jpg")),
                 thumb_path: None,
+                thumbnail: None,
                 download_state: MediaDownloadState::Ready,
                 direct_path: None,
                 media_key: None,
@@ -1833,6 +1743,7 @@ mod tests {
                 waveform: Vec::new(),
                 local_path: None,
                 thumb_path: None,
+                thumbnail: None,
                 download_state: MediaDownloadState::Ready,
                 direct_path: None,
                 media_key: None,

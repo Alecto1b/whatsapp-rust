@@ -2,6 +2,7 @@ pub mod api;
 pub mod calls;
 pub mod capture;
 pub mod client_bridge;
+pub mod inline_thumbnail;
 pub mod media_cache;
 pub mod media_prep;
 pub mod notifier;

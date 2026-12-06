@@ -155,6 +155,7 @@ fn a_sticker_is_picked_from_its_own_segment_and_sent() {
             waveform: Vec::new(),
             local_path: None,
             thumb_path: None,
+            thumbnail: None,
             download_state: MediaDownloadState::RemoteAvailable,
             direct_path: None,
             media_key: None,

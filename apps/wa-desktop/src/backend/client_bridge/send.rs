@@ -57,6 +57,7 @@ pub(super) fn uploaded_attachment(
         waveform: Vec::new(),
         local_path: Some(local_path),
         thumb_path: None,
+        thumbnail: None,
         download_state: MediaDownloadState::Ready,
         direct_path: Some(upload.direct_path.clone()),
         media_key: Some(upload.media_key.to_vec()),

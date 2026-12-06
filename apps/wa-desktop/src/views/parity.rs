@@ -1,5 +1,6 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
@@ -44,6 +45,7 @@ fn document_attachment(name: &str, mime: &str, bytes: u64) -> MediaAttachment {
         waveform: Vec::new(),
         local_path: None,
         thumb_path: None,
+        thumbnail: None,
         download_state: MediaDownloadState::Ready,
         direct_path: None,
         media_key: None,
@@ -319,6 +321,12 @@ fn render_parity_snapshots() {
 }
 
 fn gradient(path: &Path, (width, height): (u32, u32), top: [u8; 3], bottom: [u8; 3]) {
+    gradient_image((width, height), top, bottom)
+        .save(path)
+        .expect("write gradient");
+}
+
+fn gradient_image((width, height): (u32, u32), top: [u8; 3], bottom: [u8; 3]) -> image::RgbImage {
     let mix = |y: u32, channel: usize| {
         let t = y as f32 / height.max(1) as f32;
         (f32::from(top[channel]) * (1.0 - t) + f32::from(bottom[channel]) * t) as u8
@@ -326,8 +334,97 @@ fn gradient(path: &Path, (width, height): (u32, u32), top: [u8; 3], bottom: [u8;
     image::RgbImage::from_fn(width, height, |_, y| {
         image::Rgb([mix(y, 0), mix(y, 1), mix(y, 2)])
     })
-    .save(path)
-    .expect("write gradient");
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_media_frame_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let files = temp_dir("parity_media_files");
+    let landscape = files.join("landscape.png");
+    gradient(
+        &landscape,
+        (1200, 800),
+        [0x3a, 0x7b, 0xd5],
+        [0x00, 0xd2, 0xff],
+    );
+    let portrait = files.join("portrait.png");
+    gradient(
+        &portrait,
+        (600, 900),
+        [0xf7, 0x97, 0x1e],
+        [0xff, 0xd2, 0x00],
+    );
+    let mut jpeg = Vec::new();
+    gradient_image((100, 56), [0x6b, 0x8e, 0x23], [0x22, 0x44, 0x88])
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode thumbnail");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_media", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        let start = state.messages.len().saturating_sub(4);
+        let photo = |path: &Path, (width, height): (u32, u32)| MediaAttachment {
+            kind: MediaKind::Image,
+            width: Some(width),
+            height: Some(height),
+            local_path: Some(path.to_path_buf()),
+            ..document_attachment("photo.png", "image/png", 48_128)
+        };
+        if let [captioned, tall, remote, quoting] = &mut state.messages[start..] {
+            captioned.from_me = false;
+            captioned.quoted = None;
+            captioned.content = MessageContent::Media {
+                attachment: Box::new(photo(&landscape, (1200, 800))),
+                caption: Some("Ridge at sunrise, the light was unreal".to_string()),
+            };
+            tall.from_me = true;
+            tall.quoted = None;
+            tall.receipt = ReceiptStatus::Read;
+            tall.content = MessageContent::Media {
+                attachment: Box::new(photo(&portrait, (600, 900))),
+                caption: None,
+            };
+            remote.from_me = false;
+            remote.quoted = None;
+            remote.content = MessageContent::Media {
+                attachment: Box::new(MediaAttachment {
+                    kind: MediaKind::Video,
+                    width: Some(1920),
+                    height: Some(1080),
+                    duration_secs: Some(42),
+                    file_size_bytes: Some(5_872_025),
+                    thumbnail: InlineThumbnail::from_jpeg(&jpeg),
+                    download_state: MediaDownloadState::RemoteAvailable,
+                    ..document_attachment("clip.mp4", "video/mp4", 5_872_025)
+                }),
+                caption: None,
+            };
+            quoting.from_me = true;
+            quoting.receipt = ReceiptStatus::Delivered;
+            quoting.quoted = Some(QuotedMessage {
+                message_id: Arc::clone(&captioned.id),
+                sender_name: Arc::from("Maya Lin"),
+                sender_color_idx: 2,
+                preview: "Ridge at sunrise, the light was unreal".to_string(),
+                media_badge: Some(MediaBadge::Image),
+            });
+            quoting.content = MessageContent::Media {
+                attachment: Box::new(photo(&landscape, (1200, 800))),
+                caption: Some("Same spot, an hour later".to_string()),
+            };
+        }
+        let path = dir.join(format!("media_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+    }
 }
 
 fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {

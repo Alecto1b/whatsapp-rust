@@ -1,5 +1,6 @@
 use crate::backend::api::{FeatureCommand, FeatureEvent};
 use crate::backend::calls::{CallCommand, CallEvent};
+use crate::backend::inline_thumbnail::InlineThumbnail;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -362,6 +363,12 @@ pub struct MediaAttachment {
     pub waveform: Vec<u8>,
     pub local_path: Option<PathBuf>,
     pub thumb_path: Option<PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::backend::inline_thumbnail::deserialize_lenient"
+    )]
+    pub thumbnail: Option<InlineThumbnail>,
     pub download_state: MediaDownloadState,
     pub direct_path: Option<String>,
     pub media_key: Option<Vec<u8>>,

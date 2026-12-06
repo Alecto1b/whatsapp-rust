@@ -83,6 +83,7 @@ pub(crate) fn local_attachment(
         waveform: Vec::new(),
         local_path: Some(path.to_path_buf()),
         thumb_path: None,
+        thumbnail: None,
         download_state: MediaDownloadState::Ready,
         direct_path: None,
         media_key: None,
