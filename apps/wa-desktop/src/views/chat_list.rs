@@ -85,7 +85,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 let selected = state.active_chat_id.as_ref() == Some(&chat.id);
                 let menu_open = matches!(&state.popup, Popup::ChatRowMenu(id) if *id == chat.id);
                 popover(
-                    chat_row_item(mode, chat, selected, now_ts),
+                    chat_row_item(mode, chat, state.draft_of(&chat.id), selected, now_ts),
                     menu_open.then(|| {
                         let saved = state.contact_saved(&chat.id);
                         menus::menu_panel(mode, menus::row_entries(chat, saved))
@@ -395,6 +395,7 @@ fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> 
 fn chat_row_item<'a>(
     mode: ThemeMode,
     chat: &'a ChatSummary,
+    draft: Option<&'a str>,
     selected: bool,
     now_ts: i64,
 ) -> Element<'a, Message> {
@@ -425,7 +426,7 @@ fn chat_row_item<'a>(
     .width(Length::Fill);
 
     let bottom_line = row![
-        chat_preview_segment(mode, chat),
+        chat_preview_segment(mode, chat, draft),
         row(trailing_meta(mode, chat))
             .spacing(spacing::XS)
             .align_y(Alignment::Center),
@@ -553,7 +554,11 @@ fn encryption_footer<'a>(mode: ThemeMode) -> Element<'a, Message> {
     .into()
 }
 
-fn chat_preview_segment<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'a, Message> {
+fn chat_preview_segment<'a>(
+    mode: ThemeMode,
+    chat: &'a ChatSummary,
+    draft: Option<&'a str>,
+) -> Element<'a, Message> {
     let p = palette(mode);
 
     let activity = match &chat.presence {
@@ -571,6 +576,25 @@ fn chat_preview_segment<'a>(mode: ThemeMode, chat: &'a ChatSummary) -> Element<'
         return ellipsis(&label, typography::CHAT_PREVIEW, p.accent)
             .font(FONT_MEDIUM)
             .into();
+    }
+
+    if let Some(draft) = draft {
+        return row![
+            text("Draft:")
+                .size(typography::CHAT_PREVIEW)
+                .font(FONT_MEDIUM)
+                .color(p.accent)
+                .wrapping(text::Wrapping::None),
+            ellipsis(
+                &formatting::plain(draft),
+                typography::CHAT_PREVIEW,
+                p.text_secondary
+            ),
+        ]
+        .spacing(spacing::XS)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into();
     }
 
     let mut parts: Vec<Element<'a, Message>> = Vec::new();
@@ -690,7 +714,8 @@ mod tests {
     fn hover_chevron_opens_the_row_menu_and_the_rest_of_the_row_selects_the_chat() {
         let chat = sample_chat("1@s.whatsapp.net", "Elena Lin", false, false, false, 2);
         let click = |at: iced::Point| {
-            let mut ui = iced_test::simulator(chat_row_item(ThemeMode::Dark, &chat, false, 0));
+            let mut ui =
+                iced_test::simulator(chat_row_item(ThemeMode::Dark, &chat, None, false, 0));
             ui.point_at(at);
             let _ = ui.simulate(iced_test::simulator::click());
             ui.into_messages().collect::<Vec<_>>()

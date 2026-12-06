@@ -7,6 +7,7 @@ pub mod compose;
 mod demo_actions;
 pub mod demo_seed;
 pub mod desktop;
+mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
@@ -330,6 +331,8 @@ pub struct AppState {
     desktop: desktop::DesktopShell,
     pending_reads: read_receipts::PendingReads,
     timeline_snap_pending: bool,
+    chat_drafts: drafts::ChatDrafts,
+    drafts_dirty: bool,
     alerted_chats: HashMap<ChatId, ChatSummary>,
     demo_store: Option<DemoStore>,
     warm: preload::WarmChats,
@@ -470,6 +473,11 @@ impl AppState {
             desktop: desktop::DesktopShell::default(),
             pending_reads: read_receipts::PendingReads::default(),
             timeline_snap_pending: false,
+            chat_drafts: match config.demo_mode {
+                DemoMode::Live => drafts::ChatDrafts::load(&config.data_dir),
+                DemoMode::DemoChats | DemoMode::DemoPairing => drafts::ChatDrafts::default(),
+            },
+            drafts_dirty: false,
             alerted_chats: HashMap::new(),
             config,
             backend,
@@ -775,10 +783,14 @@ impl AppState {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
-        match self.take_timeline_snap() {
-            Some(snap) => Task::batch([task, snap]),
-            None => task,
+        let follow_ups: Vec<Task<Message>> = [self.take_timeline_snap(), self.take_draft_save()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if follow_ups.is_empty() {
+            return task;
         }
+        Task::batch(std::iter::once(task).chain(follow_ups))
     }
 
     fn handle_message(&mut self, message: Message) -> Task<Message> {
@@ -1393,11 +1405,12 @@ impl AppState {
         self.stop_typing_if_needed();
 
         if !same_chat {
+            self.keep_draft();
             self.stash_open_chat();
             self.reset_chat_scoped_features();
             self.with_chat_window(|win| win.switch_chat(Some(chat_id.clone())));
             self.show_warm_chat(&chat_id);
-            self.composer.clear();
+            self.restore_draft(&chat_id);
             self.composer_mode = ComposerMode::Normal;
             self.popup = Popup::None;
             self.confirm = None;
@@ -1459,6 +1472,7 @@ impl AppState {
 
     fn handle_close_active_chat(&mut self) {
         self.stop_typing_if_needed();
+        self.keep_draft();
         self.stash_open_chat();
         self.reset_chat_scoped_features();
         self.with_chat_window(|win| win.switch_chat(None));
@@ -2062,6 +2076,7 @@ impl AppState {
             self.handle_close_active_chat();
         }
         self.forget_attach_preview(&chat_id);
+        self.drop_draft(&chat_id);
         self.chats.retain(|c| c.id != chat_id);
         self.warm.remove(&chat_id);
         self.recompute_chat_counters();
@@ -2310,6 +2325,7 @@ impl AppState {
                 ) {
                     self.reset_chat_scoped_features();
                     self.forget_attach_previews();
+                    self.drop_all_drafts();
                     self.warm.clear();
                 }
                 self.auth = auth;
@@ -2358,6 +2374,7 @@ impl AppState {
                     self.handle_close_active_chat();
                 }
                 self.forget_attach_preview(&chat_id);
+                self.drop_draft(&chat_id);
                 self.chats.retain(|c| c.id != chat_id);
                 self.warm.remove(&chat_id);
                 self.recompute_chat_counters();

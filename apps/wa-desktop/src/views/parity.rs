@@ -173,6 +173,18 @@ fn render_parity_snapshots() {
     let path = dir.join(format!("status_{}x{}_dark.png", size.0, size.1));
     render_png(&status_state, size, &path).expect("render");
 
+    let mut draft_state = sized_demo_state("parity_draft", ThemeMode::Dark, true, size);
+    let open_chat = draft_state.active_chat_id.clone();
+    let _ = draft_state.update(Message::SelectChat(ChatId::from(
+        crate::state::demo_seed::CHAT_OWEN,
+    )));
+    draft_state.type_draft("Bring the spare cable tomorrow");
+    if let Some(chat) = open_chat {
+        let _ = draft_state.update(Message::SelectChat(chat));
+    }
+    let path = dir.join(format!("draft_{}x{}_dark.png", size.0, size.1));
+    render_png(&draft_state, size, &path).expect("render");
+
     let mut voice_state = sized_demo_state("parity_voice", ThemeMode::Dark, false, size);
     let _ = voice_state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
     if let Some(note) = voice_state

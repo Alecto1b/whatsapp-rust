@@ -101,6 +101,9 @@ impl super::AppState {
 
     pub(super) fn handle_window_focus(&mut self, focused: bool) {
         self.window_focused = focused;
+        if !focused {
+            self.keep_draft();
+        }
         if focused && let Some(chat_id) = &self.active_chat_id {
             self.notifier.close_chat(chat_id);
             self.flush_pending_reads();
