@@ -222,6 +222,16 @@ impl From<String> for ChatId {
     }
 }
 
+const OPTIMISTIC_ID_PREFIX: &str = "local-tmp-";
+
+pub fn optimistic_id(seq: u64) -> Arc<str> {
+    Arc::from(format!("{OPTIMISTIC_ID_PREFIX}{seq}"))
+}
+
+pub fn is_optimistic_id(id: &str) -> bool {
+    id.starts_with(OPTIMISTIC_ID_PREFIX)
+}
+
 pub fn avatar_color_index_for(key: &str) -> usize {
     let mut hash: u32 = 2_166_136_261;
     for byte in key.as_bytes() {

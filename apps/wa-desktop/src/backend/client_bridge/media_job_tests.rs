@@ -3,7 +3,10 @@ use super::media_job::{
 };
 use super::media_send::local_attachment;
 use super::session_end::tests::{Account, linked_account, run};
-use crate::model::{AppError, BackendCommand, BackendEvent, ChatFilter, ChatId, SendAs};
+use crate::model::{
+    AppError, BackendCommand, BackendEvent, ChatFilter, ChatId, MessageContent, ReceiptStatus,
+    SendAs, UiMessage, optimistic_id,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,44 +19,51 @@ use whatsapp_rust::download::MediaType;
 
 const CHAT: &str = "15550100001@s.whatsapp.net";
 
-type Gate = (Arc<str>, oneshot::Receiver<()>);
-
-/// Each upload waits for the gate opened for its file contents, then reports
-/// the server id paired with that gate.
+/// Each upload waits for the gate opened for its file contents. Message ids are
+/// handed out in order as `srv-1`, `srv-2`, ...
 #[derive(Default)]
 struct GatedUploader {
     calls: AtomicUsize,
-    gates: Mutex<HashMap<Vec<u8>, Gate>>,
+    ids: AtomicUsize,
+    gates: Mutex<HashMap<Vec<u8>, oneshot::Receiver<()>>>,
 }
 
 impl GatedUploader {
-    fn gate(&self, contents: &[u8], server_id: &str) -> oneshot::Sender<()> {
+    fn gate(&self, contents: &[u8]) -> oneshot::Sender<()> {
         let (open, wait) = oneshot::channel();
         self.gates
             .lock()
             .expect("gates")
-            .insert(contents.to_vec(), (Arc::from(server_id), wait));
+            .insert(contents.to_vec(), wait);
         open
     }
 }
 
 impl MediaUploader for GatedUploader {
+    fn new_message_id(&self) -> Arc<str> {
+        Arc::from(format!(
+            "srv-{}",
+            self.ids.fetch_add(1, Ordering::SeqCst) + 1
+        ))
+    }
+
     fn upload_and_send(
         &self,
         _to: Jid,
+        _message_id: Arc<str>,
         (bytes, _media_type): (Vec<u8>, MediaType),
         _build: BuildMessage,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let gate = self.gates.lock().expect("gates").remove(&bytes);
+        let sent_name = format!("{}.pdf", String::from_utf8_lossy(&bytes));
         Box::pin(async move {
-            let (id, wait) = gate.ok_or_else(|| AppError::Media("upload failed".to_string()))?;
+            let wait = gate.ok_or_else(|| AppError::Media("upload failed".to_string()))?;
             wait.await
                 .map_err(|_| AppError::Media("upload failed".to_string()))?;
             Ok(SentMedia {
-                id,
                 message: Arc::new(wa::Message::default()),
-                attachment: local_attachment(Path::new("sent.pdf"), SendAs::Document, None),
+                attachment: local_attachment(Path::new(&sent_name), SendAs::Document, None),
             })
         })
     }
@@ -108,6 +118,32 @@ fn confirmed(events: &[BackendEvent], temp: &str) -> Option<Arc<str>> {
     })
 }
 
+fn sent(events: &[BackendEvent], id: &str) -> bool {
+    events.iter().any(|event| {
+        matches!(event, BackendEvent::MessageUpserted(m)
+            if m.id.as_ref() == id && m.receipt == ReceiptStatus::Sent)
+    })
+}
+
+fn stored(account: &Account, id: &str) -> UiMessage {
+    let (messages, _) = account
+        .ctx
+        .store
+        .query_messages(&ChatId::from(CHAT), None, 50)
+        .expect("messages");
+    messages
+        .into_iter()
+        .find(|m| m.id.as_ref() == id)
+        .expect("stored message")
+}
+
+fn file_name(message: &UiMessage) -> Option<String> {
+    match &message.content {
+        MessageContent::Media { attachment, .. } => attachment.file_name.clone(),
+        _ => None,
+    }
+}
+
 fn failure(events: &[BackendEvent], temp: &str) -> Option<String> {
     events.iter().find_map(|event| match event {
         BackendEvent::MessageSendFailed { temp_id, error, .. } if temp_id.as_ref() == temp => {
@@ -121,58 +157,92 @@ fn failure(events: &[BackendEvent], temp: &str) -> Option<String> {
 fn out_of_order_uploads_confirm_their_own_bubbles() {
     let mut account = linked_account("media-order");
     let uploader = Arc::new(GatedUploader::default());
-    let open_first = uploader.gate(b"first", "srv-first");
-    let open_second = uploader.gate(b"second", "srv-second");
+    let open_first = uploader.gate(b"first");
+    let open_second = uploader.gate(b"second");
     let first = file(&account, "first.pdf", b"first");
     let second = file(&account, "second.pdf", b"second");
+    let (temp_first, temp_second) = (optimistic_id(1), optimistic_id(2));
 
-    let events = run(async {
+    let (first_id, second_id) = run(async {
         let deps = deps(&account, &uploader);
         account
             .ctx
-            .spawn_media_send(job(first, "tmp-first"), deps.clone());
+            .spawn_media_send(job(first, &temp_first), deps.clone());
         account
             .ctx
-            .spawn_media_send(job(second, "tmp-second"), deps);
+            .spawn_media_send(job(second, &temp_second), deps);
         let mut seen = Vec::new();
         events_until(&account, &mut seen, |e| {
-            e.iter()
-                .filter(|e| matches!(e, BackendEvent::MessageUpserted(_)))
-                .count()
-                == 2
+            confirmed(e, &temp_first).is_some() && confirmed(e, &temp_second).is_some()
         })
         .await;
+        let first_id = confirmed(&seen, &temp_first).expect("first id");
+        let second_id = confirmed(&seen, &temp_second).expect("second id");
         open_second.send(()).expect("second gate");
-        events_until(&account, &mut seen, |e| {
-            confirmed(e, "tmp-second").is_some()
-        })
-        .await;
-        assert_eq!(confirmed(&seen, "tmp-first"), None);
+        events_until(&account, &mut seen, |e| sent(e, &second_id)).await;
+        assert!(!sent(&seen, &first_id));
         open_first.send(()).expect("first gate");
-        events_until(&account, &mut seen, |e| confirmed(e, "tmp-first").is_some()).await;
+        events_until(&account, &mut seen, |e| sent(e, &first_id)).await;
+        (first_id, second_id)
+    });
+
+    assert_ne!(first_id, second_id);
+    let (first_row, second_row) = (stored(&account, &first_id), stored(&account, &second_id));
+    assert_eq!(file_name(&first_row).as_deref(), Some("first.pdf"));
+    assert_eq!(file_name(&second_row).as_deref(), Some("second.pdf"));
+    assert_eq!(first_row.receipt, ReceiptStatus::Sent);
+    assert_eq!(second_row.receipt, ReceiptStatus::Sent);
+}
+
+#[test]
+fn a_delivery_receipt_that_beats_the_send_result_is_kept() {
+    let mut account = linked_account("media-early-receipt");
+    let uploader = Arc::new(GatedUploader::default());
+    let open = uploader.gate(b"quick");
+    let quick = file(&account, "quick.pdf", b"quick");
+    let temp = optimistic_id(1);
+
+    let id = run(async {
+        account
+            .ctx
+            .spawn_media_send(job(quick, &temp), deps(&account, &uploader));
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |e| confirmed(e, &temp).is_some()).await;
+        let id = confirmed(&seen, &temp).expect("message id");
+        let upgraded = account
+            .ctx
+            .store
+            .update_receipt(&ChatId::from(CHAT), &id, ReceiptStatus::Delivered)
+            .expect("receipt");
+        assert!(upgraded, "the receipt should find the pending row");
+        open.send(()).expect("gate");
+        events_until(&account, &mut seen, |e| sent(e, &id)).await;
+        id
+    });
+
+    assert_eq!(stored(&account, &id).receipt, ReceiptStatus::Delivered);
+}
+
+#[test]
+fn a_retry_resends_under_the_id_the_bubble_already_has() {
+    let mut account = linked_account("media-retry-id");
+    let uploader = Arc::new(GatedUploader::default());
+    let open = uploader.gate(b"again");
+    let again = file(&account, "again.pdf", b"again");
+    open.send(()).expect("gate");
+
+    let events = run(async {
+        account
+            .ctx
+            .spawn_media_send(job(again, "srv-earlier"), deps(&account, &uploader));
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |e| sent(e, "srv-earlier")).await;
         seen
     });
 
-    assert_eq!(
-        confirmed(&events, "tmp-first").as_deref(),
-        Some("srv-first")
-    );
-    assert_eq!(
-        confirmed(&events, "tmp-second").as_deref(),
-        Some("srv-second")
-    );
-    let (stored, _) = account
-        .ctx
-        .store
-        .query_messages(&ChatId::from(CHAT), None, 50)
-        .expect("messages");
-    let ids: Vec<&str> = stored
-        .iter()
-        .filter(|m| m.from_me)
-        .map(|m| m.id.as_ref())
-        .collect();
-    assert_eq!(ids.len(), 2, "{ids:?}");
-    assert!(ids.contains(&"srv-first") && ids.contains(&"srv-second"));
+    assert_eq!(confirmed(&events, "srv-earlier"), None);
+    assert_eq!(uploader.ids.load(Ordering::SeqCst), 0);
+    assert_eq!(stored(&account, "srv-earlier").receipt, ReceiptStatus::Sent);
 }
 
 #[test]
@@ -199,7 +269,7 @@ fn a_file_deleted_before_sending_fails_without_uploading() {
 fn an_upload_in_flight_does_not_hold_up_other_commands() {
     let mut account = linked_account("media-busy");
     let uploader = Arc::new(GatedUploader::default());
-    let _never_opened = uploader.gate(b"big", "srv-big");
+    let _never_opened = uploader.gate(b"big");
     let big = file(&account, "big.pdf", b"big");
 
     let events = run(async {
@@ -226,14 +296,17 @@ fn an_upload_in_flight_does_not_hold_up_other_commands() {
             .iter()
             .any(|e| matches!(e, BackendEvent::ChatsLoaded { .. }))
     );
-    assert_eq!(confirmed(&events, "tmp-big"), None);
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        BackendEvent::MessageUpserted(m) if m.receipt == ReceiptStatus::Sent
+    )));
 }
 
 #[test]
 fn logging_out_stops_uploads_in_flight() {
     let mut account = linked_account("media-logout");
     let uploader = Arc::new(GatedUploader::default());
-    let open = uploader.gate(b"late", "srv-late");
+    let open = uploader.gate(b"late");
     let late = file(&account, "late.pdf", b"late");
 
     let events = run(async {

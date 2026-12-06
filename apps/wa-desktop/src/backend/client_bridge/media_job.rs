@@ -5,7 +5,7 @@ use super::send::uploaded_attachment;
 use crate::backend::store::UiCacheStore;
 use crate::model::{
     AppError, BackendEvent, ChatId, MediaAttachment, MediaKind, MessageContent, ReceiptStatus,
-    SendAs, UiMessage, avatar_color_index_for,
+    SendAs, UiMessage, avatar_color_index_for, is_optimistic_id,
 };
 use std::future::Future;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use wacore_binary::Jid;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::upload::UploadResponse;
-use whatsapp_rust::{Client, SendRequest, UploadOptions};
+use whatsapp_rust::{Client, MessageId, SendOptions, SendRequest, UploadOptions};
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -23,7 +23,6 @@ pub(super) type BuildMessage =
     Box<dyn FnOnce(UploadResponse) -> (wa::Message, MediaAttachment) + Send>;
 
 pub(super) struct SentMedia {
-    pub id: Arc<str>,
     pub message: Arc<wa::Message>,
     pub attachment: MediaAttachment,
 }
@@ -31,33 +30,40 @@ pub(super) struct SentMedia {
 /// The upload and the send stay behind one call because the SDK's upload and
 /// send results cannot be built outside it, so a fake replaces both at once.
 pub(super) trait MediaUploader: Send + Sync {
+    fn new_message_id(&self) -> Arc<str>;
+
     fn upload_and_send(
         &self,
         to: Jid,
+        message_id: Arc<str>,
         upload: (Vec<u8>, MediaType),
         build: BuildMessage,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>>;
 }
 
 impl MediaUploader for Client {
+    fn new_message_id(&self) -> Arc<str> {
+        Arc::from(self.generate_message_id().as_str())
+    }
+
     fn upload_and_send(
         &self,
         to: Jid,
+        message_id: Arc<str>,
         (bytes, media_type): (Vec<u8>, MediaType),
         build: BuildMessage,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>> {
         Box::pin(async move {
+            let message_id = MessageId::try_from(message_id.as_ref()).map_err(send_failed)?;
             let upload = self
                 .upload(bytes, media_type, UploadOptions::default())
                 .await
                 .map_err(|err| AppError::Media(format!("upload failed: {err}")))?;
             let (message, attachment) = build(upload);
-            let sent = self
-                .send(SendRequest::new(&to, message))
-                .await
-                .map_err(send_failed)?;
+            let request = SendRequest::new(&to, message)
+                .with_options(SendOptions::default().with_message_id(message_id));
+            let sent = self.send(request).await.map_err(send_failed)?;
             Ok(SentMedia {
-                id: Arc::from(sent.message_id.as_str()),
                 message: sent.message,
                 attachment,
             })
@@ -115,41 +121,55 @@ impl BridgeContext {
     }
 }
 
-pub(super) async fn send_media_job(job: MediaSendJob, deps: MediaSendDeps) {
-    let Err(err) = deliver(&job, &deps).await else {
+/// The message id is fixed before the upload starts and the bubble takes it
+/// at once, so a receipt that races the end of the send still finds its row.
+/// A retry keeps the id of the attempt that never reached the server.
+async fn send_media_job(job: MediaSendJob, deps: MediaSendDeps) {
+    let message_id = if is_optimistic_id(&job.temp_id) {
+        deps.uploader.new_message_id()
+    } else {
+        Arc::clone(&job.temp_id)
+    };
+    let Err((err, shown_as)) = deliver(&job, &deps, message_id).await else {
         return;
     };
     let store = deps.store.clone();
-    let (chat_id, temp_id) = (job.chat_id.clone(), Arc::clone(&job.temp_id));
+    let (chat_id, id) = (job.chat_id.clone(), Arc::clone(&shown_as));
     if let Err(store_err) =
-        off_thread(move || store.update_receipt(&chat_id, &temp_id, ReceiptStatus::Failed)).await
+        off_thread(move || store.update_receipt(&chat_id, &id, ReceiptStatus::Failed)).await
     {
         log::warn!("mark media send failed: {store_err}");
     }
     deps.emit(BackendEvent::MessageSendFailed {
         chat_id: job.chat_id,
-        temp_id: job.temp_id,
+        temp_id: shown_as,
         error: err.to_string(),
     });
 }
 
-async fn deliver(job: &MediaSendJob, deps: &MediaSendDeps) -> Result<(), AppError> {
-    let jid = parse_jid(&job.chat_id)?;
+async fn deliver(
+    job: &MediaSendJob,
+    deps: &MediaSendDeps,
+    message_id: Arc<str>,
+) -> Result<(), (AppError, Arc<str>)> {
+    let before_rename = |err| (err, Arc::clone(&job.temp_id));
+    let jid = parse_jid(&job.chat_id).map_err(before_rename)?;
     let (path, send_as) = (job.path.clone(), job.send_as);
-    let local = off_thread(move || media_send::read_local(&path, send_as)).await?;
     let LocalMedia {
         kind,
         media_type,
         mime_type,
         bytes,
         meta,
-    } = local;
+    } = off_thread(move || media_send::read_local(&path, send_as))
+        .await
+        .map_err(before_rename)?;
 
     let timestamp = wacore::time::now_secs();
     let pending = own_message(
         job,
         deps,
-        (Arc::clone(&job.temp_id), timestamp),
+        (Arc::clone(&message_id), timestamp),
         meta.describe(media_send::local_attachment(
             &job.path,
             job.send_as,
@@ -159,43 +179,57 @@ async fn deliver(job: &MediaSendJob, deps: &MediaSendDeps) -> Result<(), AppErro
     );
     let store = deps.store.clone();
     let stored = pending.clone();
-    let summary = off_thread(move || store.upsert_message(&stored, false)).await?;
+    let summary = off_thread(move || store.upsert_message(&stored, false))
+        .await
+        .map_err(before_rename)?;
+    if job.temp_id != message_id {
+        deps.emit(BackendEvent::MessageSentConfirmed {
+            chat_id: job.chat_id.clone(),
+            temp_id: Arc::clone(&job.temp_id),
+            server_id: Arc::clone(&message_id),
+            receipt: ReceiptStatus::Pending,
+        });
+    }
     deps.emit(BackendEvent::MessageUpserted(Box::new(pending)));
     deps.emit(BackendEvent::ChatUpserted(Box::new(summary)));
 
-    let upload = deps
+    let sent = deps
         .uploader
         .upload_and_send(
             jid,
+            Arc::clone(&message_id),
             (bytes, media_type),
             outbound_builder(job, kind, mime_type, meta),
         )
-        .await?;
+        .await
+        .map_err(|err| (err, Arc::clone(&message_id)))?;
 
     let message = own_message(
         job,
         deps,
-        (Arc::clone(&upload.id), timestamp),
-        upload.attachment,
+        (message_id, timestamp),
+        sent.attachment,
         ReceiptStatus::Sent,
     );
-    let store = deps.store.clone();
-    let (temp_id, stored, payload) = (Arc::clone(&job.temp_id), message.clone(), upload.message);
-    let summary = off_thread(move || {
-        store.confirm_sent_message(&stored.chat_id, &temp_id, &stored.id, ReceiptStatus::Sent)?;
-        store.save_payload(&stored.chat_id, &stored.id, &payload)?;
-        store.upsert_message(&stored, false)
-    })
-    .await?;
-    deps.emit(BackendEvent::MessageSentConfirmed {
-        chat_id: job.chat_id.clone(),
-        temp_id: Arc::clone(&job.temp_id),
-        server_id: upload.id,
-        receipt: ReceiptStatus::Sent,
-    });
+    record_sent(deps, message.clone(), sent.message).await;
     deps.emit(BackendEvent::MessageUpserted(Box::new(message)));
-    deps.emit(BackendEvent::ChatUpserted(Box::new(summary)));
     Ok(())
+}
+
+/// The server has the message by now, so a cache write that fails is only
+/// logged: reporting it as a failed send would offer a Retry that sends twice.
+async fn record_sent(deps: &MediaSendDeps, message: UiMessage, payload: Arc<wa::Message>) {
+    let store = deps.store.clone();
+    let summary = off_thread(move || {
+        store.update_receipt(&message.chat_id, &message.id, ReceiptStatus::Sent)?;
+        store.save_payload(&message.chat_id, &message.id, &payload)?;
+        store.upsert_message(&message, false)
+    })
+    .await;
+    match summary {
+        Ok(summary) => deps.emit(BackendEvent::ChatUpserted(Box::new(summary))),
+        Err(err) => log::warn!("record sent media: {err}"),
+    }
 }
 
 fn outbound_builder(

@@ -15,12 +15,15 @@ impl AppState {
         caption: Option<String>,
         send_as: SendAs,
     ) {
-        let size = std::fs::metadata(&path).ok().map(|meta| meta.len());
+        let demo = self.demo_store.is_some();
+        let size = demo
+            .then(|| std::fs::metadata(&path).ok().map(|meta| meta.len()))
+            .flatten();
         let content = MessageContent::Media {
             attachment: Box::new(local_attachment(&path, send_as, size)),
             caption: caption.clone(),
         };
-        if self.demo_store.is_some() {
+        if demo {
             self.deliver_demo(chat_id, content, false);
             return;
         }
