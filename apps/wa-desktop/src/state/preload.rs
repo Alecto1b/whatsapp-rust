@@ -59,7 +59,7 @@ impl AppState {
 mod tests {
     use crate::backend::test_support::temp_dir;
     use crate::model::{AppConfig, BackendEvent, ChatId, DemoMode, MessagePage, ThemeMode};
-    use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN, build_demo_dataset};
+    use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN, DemoDataset, build_demo_dataset};
     use crate::state::{AppState, Message};
 
     fn live_like_state(label: &str) -> AppState {
@@ -76,8 +76,12 @@ mod tests {
     }
 
     fn page(chat: &str) -> MessagePage {
+        page_in(&build_demo_dataset(), chat)
+    }
+
+    fn page_in(data: &DemoDataset, chat: &str) -> MessagePage {
         let chat_id = ChatId::from(chat);
-        let (messages, has_more_local) = build_demo_dataset().store.initial_page(&chat_id);
+        let (messages, has_more_local) = data.store.initial_page(&chat_id);
         assert!(!messages.is_empty());
         MessagePage {
             chat_id,
@@ -179,19 +183,21 @@ mod tests {
     #[test]
     fn only_chats_whose_messages_are_missing_or_outdated_are_preloaded() {
         let mut state = live_like_state("preload_stale");
-        let maya = page(CHAT_MAYA);
-        let mut outdated = page(CHAT_OWEN);
+        let data = build_demo_dataset();
+        let maya = page_in(&data, CHAT_MAYA);
+        let mut outdated = page_in(&data, CHAT_OWEN);
         outdated.messages.pop();
         receive(
             &mut state,
             BackendEvent::MessagesPreloaded(vec![maya, outdated]),
         );
-        let chats: Vec<_> = build_demo_dataset()
+        let chats: Vec<_> = data
             .chats
-            .into_iter()
+            .iter()
             .filter(|chat| [CHAT_MAYA, CHAT_OWEN].contains(&chat.id.as_str()))
+            .cloned()
             .map(|mut chat| {
-                chat.last_message_ts = page(chat.id.as_str())
+                chat.last_message_ts = page_in(&data, chat.id.as_str())
                     .messages
                     .last()
                     .map_or(0, |m| m.timestamp);
