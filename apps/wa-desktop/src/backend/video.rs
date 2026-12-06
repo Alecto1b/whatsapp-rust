@@ -1,3 +1,4 @@
+use crate::backend::media_prep::{MEDIA_THUMB_DIM, VisualMeta};
 use bytes::Bytes;
 use portable_atomic::{AtomicBool, Ordering};
 use std::io::{self, Read};
@@ -442,6 +443,50 @@ fn probe(program: &str, path: &Path) -> Result<VideoInfo, VideoError> {
     parse_probe(&String::from_utf8_lossy(&output.stderr))
 }
 
+/// One ffmpeg run reads the stream info from stderr and writes the first frame,
+/// already upright and scaled to the thumbnail size, as a JPEG on stdout.
+pub fn video_meta(decoder: VideoDecoder, path: &Path) -> Result<(VisualMeta, u32), VideoError> {
+    let scale =
+        format!("scale={MEDIA_THUMB_DIM}:{MEDIA_THUMB_DIM}:force_original_aspect_ratio=decrease");
+    let output = Command::new(decoder.program)
+        .args(["-nostdin", "-hide_banner", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-an",
+            "-vf",
+            &scale,
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            "5",
+            "-f",
+            "image2pipe",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| spawn_error(&err))?;
+    video_meta_from(&String::from_utf8_lossy(&output.stderr), output.stdout)
+}
+
+fn video_meta_from(probe_output: &str, jpeg: Vec<u8>) -> Result<(VisualMeta, u32), VideoError> {
+    let info = parse_probe(probe_output)?;
+    if jpeg.is_empty() {
+        return Err(VideoError::Decode("no frame for the thumbnail".to_string()));
+    }
+    let seconds = u32::try_from(info.duration_ms.div_ceil(1_000)).unwrap_or(u32::MAX);
+    let meta = VisualMeta {
+        width: info.width,
+        height: info.height,
+        jpeg_thumbnail: jpeg,
+    };
+    Ok((meta, seconds))
+}
+
 fn decode_size(info: VideoInfo, bounds: (u32, u32)) -> (u32, u32) {
     let source = (info.width, info.height);
     fit_within(
@@ -642,6 +687,31 @@ At least one output file must be specified
         assert!((info.fps - 29.97).abs() < 1e-9);
         assert_eq!(info.duration_ms, 63_480);
         assert!(info.has_audio);
+    }
+
+    #[test]
+    fn video_meta_gives_upright_size_whole_seconds_and_the_frame() {
+        let (meta, seconds) = video_meta_from(PROBE_SAMPLE, vec![0xFF, 0xD8]).expect("meta");
+
+        assert_eq!((meta.width, meta.height), (640, 360));
+        assert_eq!(seconds, 64);
+        assert_eq!(meta.jpeg_thumbnail, vec![0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn video_meta_without_a_frame_is_an_error() {
+        assert!(matches!(
+            video_meta_from(PROBE_SAMPLE, Vec::new()),
+            Err(VideoError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn video_meta_without_ffmpeg_reports_it() {
+        assert_eq!(
+            video_meta(VideoDecoder::missing(), Path::new("clip.mp4")).map(|_| ()),
+            Err(VideoError::MissingFfmpeg)
+        );
     }
 
     #[test]

@@ -9,8 +9,8 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MediaKind, MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage,
-    ReceiptStatus, StatusItem, UiMessage, avatar_color_index_for,
+    MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage, ReceiptStatus,
+    StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,7 +22,6 @@ use wacore_binary::{Jid, JidExt};
 use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use whatsapp_rust::bot::{Bot, BotHandle};
-use whatsapp_rust::download::MediaType;
 use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
@@ -36,12 +35,14 @@ mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_send;
 mod names;
 mod older_history;
 mod send;
 mod session_end;
 mod social;
 
+pub(crate) use media_send::local_file_kind;
 use older_history::{
     HistorySyncKind, PendingOlderHistories, PendingOlderHistory, history_sync_kind,
 };
@@ -2019,8 +2020,15 @@ impl BridgeContext {
         };
 
         let path_for_read = path.clone();
-        let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&path_for_read)).await {
-            Ok(Ok(data)) => data,
+        let (kind, media_type, mime_type) = media_send::classify_local_file(&path);
+        let read = tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&path_for_read)?;
+            let meta = media_send::MediaMeta::read(kind, &path_for_read, &bytes);
+            Ok::<_, std::io::Error>((bytes, meta))
+        })
+        .await;
+        let (bytes, meta) = match read {
+            Ok(Ok(read)) => read,
             Ok(Err(err)) => {
                 self.emit_error(AppError::Io(format!("read media file: {err}")));
                 return;
@@ -2035,7 +2043,6 @@ impl BridgeContext {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "attachment".to_string());
-        let (kind, media_type, mime_type) = classify_local_file(&path);
 
         let upload = match client
             .upload(bytes, media_type, UploadOptions::default())
@@ -2048,13 +2055,14 @@ impl BridgeContext {
             }
         };
 
+        let attachment = meta.describe(send::uploaded_attachment(kind, &mime_type, &upload, path));
         let proto =
-            build_outbound_media_proto(kind, &mime_type, &file_name, caption.as_deref(), &upload);
+            media_send::OutboundMedia::new(kind, &mime_type, &file_name, caption.as_deref(), &meta)
+                .into_message(upload);
         match client.send(SendRequest::new(&jid, proto)).await {
             Ok(sent) => {
                 let own_jid: Arc<str> =
                     Arc::from(self.own_jid_string().unwrap_or_else(|| "me".to_string()));
-                let attachment = send::uploaded_attachment(kind, &mime_type, &upload, path);
                 let ui_msg = UiMessage {
                     id: Arc::from(sent.message_id.as_str()),
                     chat_id: chat_id.clone(),
@@ -2162,130 +2170,6 @@ fn build_outbound_text_proto(
     ctx.remote_jid = Some(chat_jid.to_non_ad_string());
     ctx.quoted_message = MessageField::some(wa::Message::text(&quoted.preview));
     wa::Message::text_with_context(text, ctx)
-}
-
-pub(crate) fn local_file_kind(path: &std::path::Path) -> (MediaKind, String) {
-    let (kind, _, mime_type) = classify_local_file(path);
-    (kind, mime_type)
-}
-
-fn classify_local_file(path: &std::path::Path) -> (MediaKind, MediaType, String) {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "jpg" | "jpeg" => (MediaKind::Image, MediaType::Image, "image/jpeg".to_string()),
-        "png" => (MediaKind::Image, MediaType::Image, "image/png".to_string()),
-        "gif" => (MediaKind::Image, MediaType::Image, "image/gif".to_string()),
-        "webp" => (MediaKind::Image, MediaType::Image, "image/webp".to_string()),
-        "mp4" => (MediaKind::Video, MediaType::Video, "video/mp4".to_string()),
-        "webm" => (MediaKind::Video, MediaType::Video, "video/webm".to_string()),
-        "ogg" | "opus" => (
-            MediaKind::Audio,
-            MediaType::Audio,
-            "audio/ogg; codecs=opus".to_string(),
-        ),
-        "mp3" => (MediaKind::Audio, MediaType::Audio, "audio/mpeg".to_string()),
-        "m4a" => (MediaKind::Audio, MediaType::Audio, "audio/mp4".to_string()),
-        "pdf" => (
-            MediaKind::Document,
-            MediaType::Document,
-            "application/pdf".to_string(),
-        ),
-        "txt" => (
-            MediaKind::Document,
-            MediaType::Document,
-            "text/plain".to_string(),
-        ),
-        _ => (
-            MediaKind::Document,
-            MediaType::Document,
-            "application/octet-stream".to_string(),
-        ),
-    }
-}
-
-fn build_outbound_media_proto(
-    kind: MediaKind,
-    mime_type: &str,
-    file_name: &str,
-    caption: Option<&str>,
-    upload: &whatsapp_rust::upload::UploadResponse,
-) -> wa::Message {
-    let mut msg = wa::Message::default();
-    match kind {
-        MediaKind::Sticker => {
-            let mut sticker = wa::message::StickerMessage::default();
-            sticker.url = Some(upload.url.clone());
-            sticker.direct_path = Some(upload.direct_path.clone());
-            sticker.media_key = Some(upload.media_key.to_vec());
-            sticker.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            sticker.file_sha256 = Some(upload.file_sha256.to_vec());
-            sticker.file_length = Some(upload.file_length);
-            sticker.media_key_timestamp = Some(upload.media_key_timestamp);
-            sticker.mimetype = Some(mime_type.to_string());
-            msg.sticker_message = MessageField::some(sticker);
-        }
-        MediaKind::Image => {
-            let mut img = wa::message::ImageMessage::default();
-            img.url = Some(upload.url.clone());
-            img.direct_path = Some(upload.direct_path.clone());
-            img.media_key = Some(upload.media_key.to_vec());
-            img.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            img.file_sha256 = Some(upload.file_sha256.to_vec());
-            img.file_length = Some(upload.file_length);
-            img.media_key_timestamp = Some(upload.media_key_timestamp);
-            img.mimetype = Some(mime_type.to_string());
-            img.caption = caption.map(ToOwned::to_owned);
-            msg.image_message = MessageField::some(img);
-        }
-        MediaKind::Video => {
-            let mut vid = wa::message::VideoMessage::default();
-            vid.url = Some(upload.url.clone());
-            vid.direct_path = Some(upload.direct_path.clone());
-            vid.media_key = Some(upload.media_key.to_vec());
-            vid.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            vid.file_sha256 = Some(upload.file_sha256.to_vec());
-            vid.file_length = Some(upload.file_length);
-            vid.media_key_timestamp = Some(upload.media_key_timestamp);
-            vid.mimetype = Some(mime_type.to_string());
-            vid.caption = caption.map(ToOwned::to_owned);
-            vid.streaming_sidecar = upload.streaming_sidecar.clone();
-            msg.video_message = MessageField::some(vid);
-        }
-        MediaKind::Audio | MediaKind::VoiceNote => {
-            let mut aud = wa::message::AudioMessage::default();
-            aud.url = Some(upload.url.clone());
-            aud.direct_path = Some(upload.direct_path.clone());
-            aud.media_key = Some(upload.media_key.to_vec());
-            aud.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            aud.file_sha256 = Some(upload.file_sha256.to_vec());
-            aud.file_length = Some(upload.file_length);
-            aud.media_key_timestamp = Some(upload.media_key_timestamp);
-            aud.mimetype = Some(mime_type.to_string());
-            aud.ptt = Some(kind == MediaKind::VoiceNote);
-            aud.streaming_sidecar = upload.streaming_sidecar.clone();
-            msg.audio_message = MessageField::some(aud);
-        }
-        MediaKind::Document => {
-            let mut doc = wa::message::DocumentMessage::default();
-            doc.url = Some(upload.url.clone());
-            doc.direct_path = Some(upload.direct_path.clone());
-            doc.media_key = Some(upload.media_key.to_vec());
-            doc.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            doc.file_sha256 = Some(upload.file_sha256.to_vec());
-            doc.file_length = Some(upload.file_length);
-            doc.media_key_timestamp = Some(upload.media_key_timestamp);
-            doc.mimetype = Some(mime_type.to_string());
-            doc.file_name = Some(file_name.to_string());
-            doc.title = Some(file_name.to_string());
-            doc.caption = caption.map(ToOwned::to_owned);
-            msg.document_message = MessageField::some(doc);
-        }
-    }
-    msg
 }
 
 /// Only someone else's message in a group is addressed with its author.

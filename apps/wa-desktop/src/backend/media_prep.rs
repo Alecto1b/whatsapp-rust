@@ -2,13 +2,22 @@ use crate::model::AppError;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
+use std::io::Cursor;
 use std::path::Path;
 
 pub const STICKER_DIM: u32 = 512;
+pub const MEDIA_THUMB_DIM: u32 = 100;
 const PROFILE_PHOTO_DIM: u32 = 640;
 const STATUS_THUMB_DIM: u32 = 100;
 const JPEG_QUALITY: u8 = 85;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualMeta {
+    pub width: u32,
+    pub height: u32,
+    pub jpeg_thumbnail: Vec<u8>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSticker {
@@ -93,6 +102,25 @@ pub fn prepare_status_image(path: &Path) -> Result<(Vec<u8>, Vec<u8>), AppError>
     Ok((body, thumb))
 }
 
+/// Size as the recipient sees it, so a camera photo stored sideways with an EXIF
+/// rotation reports its upright size.
+pub fn image_meta(bytes: &[u8]) -> Result<VisualMeta, AppError> {
+    let failed = |e: image::ImageError| AppError::Media(format!("read image: {e}"));
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| AppError::Media(format!("read image: {e}")))?
+        .into_decoder()
+        .map_err(failed)?;
+    let orientation = decoder.orientation().map_err(failed)?;
+    let mut upright = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    upright.apply_orientation(orientation);
+    Ok(VisualMeta {
+        width: upright.width(),
+        height: upright.height(),
+        jpeg_thumbnail: encode_jpeg(&upright.thumbnail(MEDIA_THUMB_DIM, MEDIA_THUMB_DIM))?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +145,49 @@ mod tests {
         assert_eq!(decoded.get_pixel(256, 4).0[3], 0);
         assert_eq!(decoded.get_pixel(256, 256).0[3], 255);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn image_meta_reads_size_and_makes_a_small_jpeg_thumbnail() {
+        let mut png = Vec::new();
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(640, 480, Rgba([9, 99, 199, 255])))
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+
+        let meta = image_meta(&png).expect("meta");
+
+        assert_eq!((meta.width, meta.height), (640, 480));
+        assert_eq!(
+            image::guess_format(&meta.jpeg_thumbnail).expect("format"),
+            image::ImageFormat::Jpeg
+        );
+        let thumb = decode(&meta.jpeg_thumbnail).expect("decode");
+        assert_eq!((thumb.width(), thumb.height()), (MEDIA_THUMB_DIM, 75));
+    }
+
+    #[test]
+    fn image_meta_rejects_undecodable_bytes() {
+        assert!(image_meta(b"definitely not an image").is_err());
+    }
+
+    #[test]
+    fn a_sideways_camera_photo_reports_its_upright_size() {
+        use image::ImageEncoder;
+        let rotate_90 = [
+            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0,
+            0,
+        ];
+        let pixels = image::RgbImage::from_pixel(40, 20, image::Rgb([5, 50, 150]));
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
+        encoder.set_exif_metadata(rotate_90.to_vec()).expect("exif");
+        encoder
+            .write_image(pixels.as_raw(), 40, 20, image::ExtendedColorType::Rgb8)
+            .expect("encode");
+
+        let meta = image_meta(&jpeg).expect("meta");
+
+        assert_eq!((meta.width, meta.height), (20, 40));
     }
 
     #[test]
