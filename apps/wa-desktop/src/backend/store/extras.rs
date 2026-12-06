@@ -423,7 +423,7 @@ impl UiCacheStore {
 
     pub fn unfavorite_sticker(&self, id: &str) -> Result<(), AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("UPDATE stickers SET is_favorite = 0 WHERE id = ?1")
                 .bind::<Text, _>(id)
                 .execute(conn)?;
@@ -436,7 +436,7 @@ impl UiCacheStore {
     /// `not_after` keeps a sticker that was used again after the removal.
     pub fn forget_recent_sticker(&self, id: &str, not_after: Option<i64>) -> Result<(), AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query(
                 "UPDATE stickers SET last_used_ts = 0
                  WHERE id = ?1 AND (?2 IS NULL OR last_used_ts <= ?2)",

@@ -296,7 +296,7 @@ impl UiCacheStore {
     /// Takes `(jid, verified_name)` pairs and renames the chats they identify.
     pub fn save_business_names(&self, names: &[(String, String)]) -> Result<(), AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             names
                 .iter()
                 .try_for_each(|(jid, name)| save_business_name_tx(conn, jid, name))
@@ -326,7 +326,7 @@ impl UiCacheStore {
 
     pub fn mark_looked_up(&self, jids: &[String]) -> Result<(), AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             jids.iter().try_for_each(|jid| {
                 sql_query("INSERT OR IGNORE INTO business_lookups (jid) VALUES (?1)")
                     .bind::<Text, _>(jid)
@@ -363,7 +363,7 @@ impl UiCacheStore {
     /// Takes `(lid_jid, pn_jid)` pairs and renames the chats they identify.
     pub fn save_lid_numbers(&self, pairs: &[(String, String)]) -> Result<(), AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             pairs.iter().try_for_each(|(lid, pn)| {
                 sql_query(
                     "INSERT INTO lid_numbers (lid_jid, pn_jid) VALUES (?1, ?2)

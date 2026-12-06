@@ -564,7 +564,7 @@ impl UiCacheStore {
         )
         .load(&mut conn)
         .map_err(|e| crate::model::AppError::Database(format!("list tables: {e}")))?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             tables.iter().try_for_each(|table| {
                 sql_query(format!("DELETE FROM \"{}\"", table.name))
                     .execute(conn)
@@ -622,7 +622,7 @@ impl UiCacheStore {
             || !remainder.favorite_stickers.is_empty()
         {
             let mut conn = self.conn()?;
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
                 for sticker in remainder
                     .recent_stickers
                     .iter()
@@ -711,7 +711,7 @@ impl UiCacheStore {
             HistoryScope::Backfill => BACKFILL_CHAT_UPDATE,
         };
 
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query(format!(
                 "INSERT INTO chats (
                     jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts,
@@ -1135,7 +1135,7 @@ impl UiCacheStore {
         increment_unread: bool,
     ) -> Result<ChatSummary, crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let already_stored = message_exists_tx(conn, &msg.chat_id, &msg.id)?;
             upsert_message_row_tx(conn, msg)?;
 
@@ -1201,7 +1201,7 @@ impl UiCacheStore {
         receipt: ReceiptStatus,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query(
                 "UPDATE messages SET id = ?3, receipt = ?4
                  WHERE chat_jid = ?1 AND id = ?2",
@@ -1240,7 +1240,7 @@ impl UiCacheStore {
         new_text: &str,
     ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             edit_message_tx(conn, chat_id.as_str(), message_id, new_text)
         })
         .map_err(|e| crate::model::AppError::Database(format!("edit_message: {e}")))
@@ -1252,7 +1252,7 @@ impl UiCacheStore {
         message_id: &str,
     ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             revoke_message_tx(conn, chat_id.as_str(), message_id)
         })
         .map_err(|e| crate::model::AppError::Database(format!("revoke_message: {e}")))
@@ -1264,7 +1264,7 @@ impl UiCacheStore {
         message_id: &str,
     ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("DELETE FROM reactions WHERE chat_jid = ?1 AND message_id = ?2")
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Text, _>(message_id)
@@ -1288,7 +1288,7 @@ impl UiCacheStore {
         receipt: ReceiptStatus,
     ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let current: Option<TextRow> = sql_query(
                 "SELECT receipt AS val FROM messages WHERE chat_jid = ?1 AND id = ?2",
             )
@@ -1357,7 +1357,7 @@ impl UiCacheStore {
         timestamp: i64,
     ) -> Result<Vec<ReactionSummary>, crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             upsert_reaction_tx(
                 conn,
                 chat_id.as_str(),
@@ -1455,7 +1455,7 @@ impl UiCacheStore {
         blocked: bool,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("UPDATE chats SET is_blocked = ?2 WHERE jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Integer, _>(i32::from(blocked))
@@ -1491,7 +1491,7 @@ impl UiCacheStore {
         favorite_jids: &[String],
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("UPDATE chats SET is_favorite = 0 WHERE is_favorite = 1").execute(conn)?;
             sql_query("DELETE FROM favorites").execute(conn)?;
             for (position, jid) in favorite_jids.iter().enumerate() {
@@ -1514,7 +1514,7 @@ impl UiCacheStore {
         delete_starred: bool,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             if delete_starred {
                 sql_query("DELETE FROM reactions WHERE chat_jid = ?1")
                     .bind::<Text, _>(chat_id.as_str())
@@ -1544,7 +1544,7 @@ impl UiCacheStore {
 
     pub fn delete_chat(&self, chat_id: &ChatId) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("DELETE FROM reactions WHERE chat_jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .execute(conn)?;
@@ -1570,7 +1570,7 @@ impl UiCacheStore {
         push_name: Option<&str>,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let phone_display = phone_display_from_jid(jid);
             sql_query(
                 "INSERT INTO contacts (jid, full_name, first_name, push_name, phone_display)
@@ -1594,7 +1594,7 @@ impl UiCacheStore {
 
     pub fn remove_contact(&self, jid: &str) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             identity::forget_saved_name_tx(conn, jid)
         })
         .map_err(|e| crate::model::AppError::Database(format!("remove_contact: {e}")))
@@ -1602,7 +1602,7 @@ impl UiCacheStore {
 
     pub fn update_user_about(&self, jid: &str, about: &str) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query(
                 "INSERT INTO contacts (jid, about) VALUES (?1, ?2)
                  ON CONFLICT(jid) DO UPDATE SET about = excluded.about",
@@ -1627,7 +1627,7 @@ impl UiCacheStore {
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
         let path_str = avatar_path.map(|p| p.to_string_lossy().into_owned());
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             sql_query("UPDATE chats SET avatar_path = ?2, avatar_id = ?3 WHERE jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Nullable<Text>, _>(path_str.as_deref())
@@ -1651,7 +1651,7 @@ impl UiCacheStore {
         thumb_path: Option<&Path>,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let row: Option<MessageRow> = sql_query(
                 "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
                         content_kind, body_text, content_json, receipt, is_edited,
@@ -1753,7 +1753,7 @@ impl UiCacheStore {
         participants: &[GroupParticipantInfo],
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let title = subject
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
@@ -1947,7 +1947,7 @@ impl UiCacheStore {
         channels: &[ChannelSummary],
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             for ch in channels {
                 sql_query(
                     "INSERT INTO channels (
@@ -2010,7 +2010,7 @@ impl UiCacheStore {
         communities: &[CommunitySummary],
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             for comm in communities {
                 let subgroups_json =
                     serde_json::to_string(&comm.subgroups).unwrap_or_else(|_| "[]".to_string());
@@ -3211,6 +3211,32 @@ mod tests {
             quoted: None,
             reactions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn concurrent_message_writes_wait_for_each_other() {
+        let dir = crate::backend::test_support::temp_dir("store-concurrent");
+        let store = UiCacheStore::open(&dir.join("ui_cache.db")).unwrap();
+        let chat = "15550001002@s.whatsapp.net";
+        let writers: Vec<_> = (0..4)
+            .map(|writer| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    (0..25).try_for_each(|n| {
+                        let id = format!("w{writer}-{n}");
+                        store
+                            .upsert_message(&sample_msg(chat, &id, n, true, "hi"), false)
+                            .map(drop)
+                    })
+                })
+            })
+            .collect();
+
+        for writer in writers {
+            writer.join().unwrap().unwrap();
+        }
+        let (messages, _) = store.query_messages(&ChatId::new(chat), None, 200).unwrap();
+        assert_eq!(messages.len(), 100);
     }
 
     #[test]
