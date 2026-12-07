@@ -11,6 +11,7 @@ use crate::model::{
 use crate::state::compose::ComposeAction;
 use crate::state::edit_draft::{EditAction, is_editable};
 use crate::state::motion::Motion;
+use crate::state::pins::{PinAction, PinMenu};
 use crate::state::selection::{ForwardAction, SelectionAction};
 use crate::state::{AppState, Message};
 use crate::theme::{EMOJI_FONT, Icon, icon, palette, spacing, styles};
@@ -25,13 +26,20 @@ const MORE_REACTIONS_ID: &str = "more-reactions";
 /// What hangs off a message bubble: nothing, its context menu, or the full reaction picker.
 pub enum MenuLayer<'a> {
     Closed,
-    Menu,
+    Menu(PinMenu),
     ReactionPicker(Element<'a, Message>),
 }
 
 pub fn layer_for<'a>(state: &'a AppState, message_id: &'a Arc<str>) -> MenuLayer<'a> {
     match &state.popup {
-        Popup::MessageMenu(id) if id == message_id => MenuLayer::Menu,
+        Popup::MessageMenu(id) if id == message_id => MenuLayer::Menu(
+            state
+                .messages
+                .iter()
+                .find(|message| message.id == *message_id)
+                .map(|message| state.pin_menu(message, wacore::time::now_secs()))
+                .unwrap_or_default(),
+        ),
         Popup::ReactionPicker(id) if id == message_id => {
             MenuLayer::ReactionPicker(emoji_panel::reaction_picker(state, message_id))
         }
@@ -70,7 +78,10 @@ pub fn with_message_menu<'a>(
     };
     let (panel, width) = match layer_state {
         MenuLayer::Closed => (None, REACTION_MENU_WIDTH),
-        MenuLayer::Menu => (Some(message_menu(mode, msg, motion)), REACTION_MENU_WIDTH),
+        MenuLayer::Menu(pins) => (
+            Some(message_menu(mode, msg, pins, motion)),
+            REACTION_MENU_WIDTH,
+        ),
         MenuLayer::ReactionPicker(picker) => (Some(picker), emoji_panel::REACTION_PICKER_WIDTH),
     };
 
@@ -80,7 +91,12 @@ pub fn with_message_menu<'a>(
         .into()
 }
 
-fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Element<'a, Message> {
+fn message_menu<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    pins: PinMenu,
+    motion: &Motion,
+) -> Element<'a, Message> {
     let more = container(
         button(icon(Icon::Plus, 20.0, palette(mode).text_secondary))
             .padding(Padding::from([5.0, 6.0]))
@@ -116,13 +132,13 @@ fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Ele
             .center_x(Length::Fill)
             .padding(spacing::XS)
             .style(styles::menu_panel(mode)),
-        menus::menu_panel(mode, entries(msg, wacore::time::now_secs())),
+        menus::menu_panel(mode, entries(msg, wacore::time::now_secs(), pins)),
     ]
     .spacing(spacing::XS)
     .into()
 }
 
-fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
+fn entries(msg: &UiMessage, now_secs: i64, pins: PinMenu) -> Vec<MenuEntry> {
     let copyable = match &msg.content {
         MessageContent::Text(body) => Some(body.clone()),
         MessageContent::Media { caption, .. } => caption.clone(),
@@ -160,6 +176,30 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
                 "Send this sticker",
                 Message::Compose(ComposeAction::ResendSticker(Arc::clone(&msg.id))),
             )
+        }),
+        pins.pin.map(|pinned| match pinned {
+            true => MenuEntry::new(
+                Icon::PushPinSlash,
+                "Unpin",
+                Message::Pins(PinAction::Unpin(Arc::clone(&msg.id))),
+            ),
+            false => MenuEntry::new(
+                Icon::PushPin,
+                "Pin",
+                Message::Pins(PinAction::Pin(Arc::clone(&msg.id))),
+            ),
+        }),
+        pins.keep.map(|kept| match kept {
+            true => MenuEntry::new(
+                Icon::BookmarkSlash,
+                "Unkeep",
+                Message::Pins(PinAction::Unkeep(Arc::clone(&msg.id))),
+            ),
+            false => MenuEntry::new(
+                Icon::Bookmark,
+                "Keep",
+                Message::Pins(PinAction::Keep(Arc::clone(&msg.id))),
+            ),
         }),
         Some(MenuEntry::new(
             Icon::Star,
@@ -267,9 +307,47 @@ mod tests {
             from_me,
             ..state.messages[0].clone()
         };
-        entries(&message, message.timestamp)
+        entries(&message, message.timestamp, PinMenu::default())
             .iter()
             .any(|entry| entry.label() == "Reply privately")
+    }
+
+    #[test]
+    fn pin_and_keep_sit_after_forward_and_before_star_and_read_as_undo_when_on() {
+        let state = demo_state_with("pin-menu", ThemeMode::Dark, true);
+        let message = state
+            .messages
+            .iter()
+            .find(|m| matches!(m.content, MessageContent::Text(_)))
+            .expect("text message");
+        let labels = |pins| -> Vec<String> {
+            entries(message, message.timestamp, pins)
+                .iter()
+                .map(|entry| entry.label().to_string())
+                .collect()
+        };
+        let off = labels(PinMenu {
+            pin: Some(false),
+            keep: Some(false),
+        });
+        let at = |labels: &[String], label: &str| labels.iter().position(|l| l == label);
+        assert!(at(&off, "Forward") < at(&off, "Pin"));
+        assert_eq!(at(&off, "Pin").map(|i| i + 1), at(&off, "Keep"));
+        assert_eq!(at(&off, "Keep").map(|i| i + 1), at(&off, "Star"));
+
+        let on = labels(PinMenu {
+            pin: Some(true),
+            keep: Some(true),
+        });
+        assert!(at(&on, "Unpin").is_some() && at(&on, "Pin").is_none());
+        assert!(at(&on, "Unkeep").is_some() && at(&on, "Keep").is_none());
+
+        let hidden = labels(PinMenu::default());
+        assert!(
+            ["Pin", "Unpin", "Keep", "Unkeep"]
+                .iter()
+                .all(|label| at(&hidden, label).is_none())
+        );
     }
 
     #[test]

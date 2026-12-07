@@ -1,5 +1,6 @@
 mod attach_preview;
 mod message_menu;
+mod pinned_banner;
 mod poll;
 mod reactors;
 mod selectable;
@@ -88,6 +89,8 @@ const QUOTE_PREVIEW_CHARS: usize = 96;
 const MESSAGE_CHAR_WIDTH: f32 = 9.0;
 const INLINE_META_WIDTH: f32 = 84.0;
 const INLINE_EDITED_META_WIDTH: f32 = 120.0;
+/// WA Web draws the kept bookmark about 15x15 and the pin 15 wide.
+const META_MARK_SIZE: f32 = 15.0;
 
 fn fits_beside_time(body: &str, is_edited: bool, width: f32) -> bool {
     let meta_width = if is_edited {
@@ -135,6 +138,7 @@ struct RowExtras<'a> {
     sender_photo: Option<&'a Path>,
     reactors: Option<Element<'a, Message>>,
     motion: &'a Motion,
+    marks: MetaMarks,
 }
 
 /// A picture is only known while the quoted message is loaded and its media is on disk.
@@ -191,7 +195,17 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             let body = column![message_timeline(state, chat), composer::view(state)]
                 .width(Length::Fill)
                 .height(Length::Fill);
+            let banner = pinned_banner::view(state);
+            let body = column![
+                banner
+                    .is_some()
+                    .then(|| space().height(Length::Fixed(pinned_banner::HEIGHT))),
+                body
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill);
             stack![theme::wallpaper::view(mode), body]
+                .push(banner)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -498,7 +512,6 @@ fn format_participants_preview(participants: &[crate::model::GroupParticipantInf
 fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
-    let now_secs = wacore::time::now_secs();
     let max_bubble_width = geometry::bubble_max_width(
         state.window_width,
         state.right_drawer != RightDrawerMode::Closed,
@@ -555,6 +568,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
     let mut prev_day = None;
     let mut prev_sender: Option<(&str, bool)> = None;
+    let now_secs = wacore::time::now_secs();
     let mut above_divider = None;
 
     for msg in &state.messages {
@@ -639,6 +653,10 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .flatten(),
                 reactors: reactors::layer(state, &msg.id),
                 motion: &state.motion,
+                marks: MetaMarks {
+                    kept: state.is_kept(&msg.id),
+                    pinned: state.is_pinned(&msg.id, now_secs),
+                },
             },
         );
         let row_widget = match &state.selection {
@@ -743,6 +761,7 @@ fn message_row<'a>(
         sender_photo,
         reactors: reactors_panel,
         motion,
+        marks,
     } = extras;
     let bubble = message_bubble(
         mode,
@@ -757,6 +776,7 @@ fn message_row<'a>(
             sender_photo,
             reactors: None,
             motion,
+            marks,
         },
     );
     let bubble = match menu {
@@ -852,6 +872,7 @@ fn message_bubble<'a>(
         sender_photo: _,
         reactors: _,
         motion: _,
+        marks,
     } = extras;
     let p = palette(mode);
     let mut sections: Vec<Element<'a, Message>> = Vec::new();
@@ -926,9 +947,9 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback, spinner_frame),
+                    message_content_view(mode, msg, playback, (spinner_frame, marks)),
                     space().width(Length::Fill),
-                    metadata_row(mode, msg)
+                    metadata_row(mode, msg, marks)
                 ]
                 .align_y(Alignment::End),
             )
@@ -939,8 +960,8 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback, spinner_frame),
-                    metadata_row(mode, msg)
+                    message_content_view(mode, msg, playback, (spinner_frame, marks)),
+                    metadata_row(mode, msg, marks)
                 ]
                 .spacing(spacing::MD)
                 .align_y(Alignment::End)
@@ -952,11 +973,21 @@ fn message_bubble<'a>(
             .into(),
         );
     } else if is_visual {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(message_content_view(
+            mode,
+            msg,
+            playback,
+            (spinner_frame, marks),
+        ));
     } else {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(message_content_view(
+            mode,
+            msg,
+            playback,
+            (spinner_frame, marks),
+        ));
         sections.push(
-            container(metadata_row(mode, msg))
+            container(metadata_row(mode, msg, marks))
                 .width(Length::Fill)
                 .align_x(Alignment::End)
                 .padding(side_inset(inset))
@@ -1123,7 +1154,7 @@ fn message_content_view<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     playback: NotePlayback<'a>,
-    spinner_frame: u8,
+    (spinner_frame, marks): (u8, MetaMarks),
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
@@ -1136,7 +1167,7 @@ fn message_content_view<'a>(
             msg,
             attachment,
             caption.as_deref(),
-            (playback, spinner_frame),
+            (playback, spinner_frame, marks),
         ),
         MessageContent::Poll { .. } => poll::view(mode, msg).unwrap_or_else(|| space().into()),
         MessageContent::Revoked => row![
@@ -1195,12 +1226,18 @@ fn media_content_view<'a>(
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
-    (playback, spinner_frame): (NotePlayback<'a>, u8),
+    (playback, spinner_frame, marks): (NotePlayback<'a>, u8, MetaMarks),
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let card: Element<'a, Message> = match attachment.kind {
         MediaKind::Image | MediaKind::Video => {
-            return visual_media::bubble_body(mode, msg, attachment, caption, spinner_frame);
+            return visual_media::bubble_body(
+                mode,
+                msg,
+                attachment,
+                caption,
+                (spinner_frame, marks),
+            );
         }
         MediaKind::Sticker => sticker_card(mode, msg, attachment),
         MediaKind::VoiceNote | MediaKind::Audio => {
@@ -1406,11 +1443,23 @@ enum MetaInk {
     OverMedia,
 }
 
-fn metadata_row(mode: ThemeMode, msg: &UiMessage) -> Element<'static, Message> {
-    metadata_row_in(mode, msg, MetaInk::Bubble)
+/// What the meta row shows that the message itself does not carry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MetaMarks {
+    kept: bool,
+    pinned: bool,
 }
 
-fn metadata_row_in(mode: ThemeMode, msg: &UiMessage, ink: MetaInk) -> Element<'static, Message> {
+fn metadata_row(mode: ThemeMode, msg: &UiMessage, marks: MetaMarks) -> Element<'static, Message> {
+    metadata_row_in(mode, msg, MetaInk::Bubble, marks)
+}
+
+fn metadata_row_in(
+    mode: ThemeMode,
+    msg: &UiMessage,
+    ink: MetaInk,
+    marks: MetaMarks,
+) -> Element<'static, Message> {
     let p = palette(mode);
     let (muted, secondary) = match ink {
         MetaInk::Bubble => (p.text_muted, p.text_secondary),
@@ -1424,6 +1473,14 @@ fn metadata_row_in(mode: ThemeMode, msg: &UiMessage, ink: MetaInk) -> Element<'s
 
     if msg.is_starred {
         meta = meta.push(icon(Icon::Star, 11.0, p.warning));
+    }
+
+    if marks.kept {
+        meta = meta.push(icon(Icon::BookmarkFilled, META_MARK_SIZE, secondary));
+    }
+
+    if marks.pinned {
+        meta = meta.push(icon(Icon::PushPin, META_MARK_SIZE, secondary));
     }
 
     meta = meta.push(

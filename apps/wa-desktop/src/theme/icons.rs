@@ -73,6 +73,11 @@ pub enum Icon {
     Key,
     FileShape,
     Person,
+    PushPin,
+    PushPinSlash,
+    Bookmark,
+    BookmarkFilled,
+    BookmarkSlash,
 }
 
 impl Icon {
@@ -145,6 +150,11 @@ impl Icon {
         Self::Key,
         Self::FileShape,
         Self::Person,
+        Self::PushPin,
+        Self::PushPinSlash,
+        Self::Bookmark,
+        Self::BookmarkFilled,
+        Self::BookmarkSlash,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -217,6 +227,11 @@ impl Icon {
             Self::Key => SVG_KEY,
             Self::FileShape => SVG_FILE_SHAPE,
             Self::Person => SVG_PERSON,
+            Self::PushPin => SVG_PUSH_PIN,
+            Self::PushPinSlash => SVG_PUSH_PIN_SLASH,
+            Self::Bookmark => SVG_BOOKMARK,
+            Self::BookmarkFilled => SVG_BOOKMARK_FILLED,
+            Self::BookmarkSlash => SVG_BOOKMARK_SLASH,
         }
     }
 
@@ -286,6 +301,16 @@ const SVG_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const SVG_MORE_VERT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><circle cx="12" cy="5.5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="18.5" r="1.75"/></svg>"##;
 
 const SVG_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4l5 5-3.5 3.5L18 16l-2 2-4.5-4.5L6 19l-1-1 5.5-5.5L6 8l2-2 3.5 1.5L15 4z"/></svg>"##;
+
+const SVG_PUSH_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M16 5v7l1.7 1.7a1 1 0 0 1 .3.73V15c0 .28-.1.52-.29.71A.94.94 0 0 1 17 16h-4v5.85c0 .28-.1.52-.29.71a.94.94 0 0 1-.71.29.97.97 0 0 1-.71-.29.97.97 0 0 1-.29-.71V16H7a.97.97 0 0 1-.71-.29A.97.97 0 0 1 6 15v-.57a1.03 1.03 0 0 1 .3-.73L8 12V5a.97.97 0 0 1-.71-.29A.97.97 0 0 1 7 4c0-.28.1-.52.29-.71.19-.2.43-.29.71-.29h8c.28 0 .52.1.71.29.2.19.29.43.29.71 0 .28-.1.52-.29.71A.94.94 0 0 1 16 5Zm-7.15 9h6.3L14 12.85V5h-4v7.85L8.85 14Z"/></svg>"##;
+
+const SVG_PUSH_PIN_SLASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M14.71 4h-4v2.17L7.96 3.42a.85.85 0 0 1-.18-.27.77.77 0 0 1-.07-.3.9.9 0 0 1 .23-.59.75.75 0 0 1 .6-.26h8.17c.29 0 .52.1.71.29.2.19.3.43.3.71 0 .27-.13.45-.37.56-.24.11-.45.26-.64.44v6c0 .28-.1.52-.29.71a.91.91 0 0 1-.7.29.97.97 0 0 1-.72-.29.97.97 0 0 1-.29-.71V4Zm-3 17v-6h-3.6c-.41 0-.75-.15-1-.44a1.48 1.48 0 0 1-.26-1.54c.08-.18.2-.35.36-.52l1.5-1.5V9.85L2.81 3.9a.98.98 0 0 1-.28-.69.95.95 0 0 1 .99-.99c.28 0 .5.1.7.28l16.97 16.98c.2.2.3.43.29.7a1.02 1.02 0 0 1-1.02 1 .92.92 0 0 1-.7-.28l-5.9-5.9h-.15v6c0 .28-.1.52-.29.71a.91.91 0 0 1-.7.29.97.97 0 0 1-.72-.29.97.97 0 0 1-.29-.71Zm-2.15-8h2.3l-1.1-1.1-.05-.05L9.56 13Z"/></svg>"##;
+
+const SVG_BOOKMARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="m12 18-4.2 1.8c-.67.28-1.3.23-1.9-.16-.6-.4-.9-.95-.9-1.66V5c0-.55.2-1.02.59-1.41C5.98 3.19 6.45 3 7 3h10c.55 0 1.02.2 1.41.59.4.39.59.86.59 1.41v12.98c0 .71-.3 1.27-.9 1.66-.6.39-1.23.44-1.9.16L12 18Zm0-2.2 5 2.15V5H7v12.95l5-2.15Z"/></svg>"##;
+
+const SVG_BOOKMARK_FILLED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="m12 18-4.2 1.8c-.67.28-1.3.23-1.9-.16-.6-.4-.9-.95-.9-1.66V5c0-.55.2-1.02.59-1.41C5.98 3.19 6.45 3 7 3h10c.55 0 1.02.2 1.41.59.4.39.59.86.59 1.41v12.98c0 .71-.3 1.27-.9 1.66-.6.39-1.23.44-1.9.16L12 18Z"/></svg>"##;
+
+const SVG_BOOKMARK_SLASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M17 5v8.59l2 2V5a2 2 0 0 0-2-2H7a2 2 0 0 0-.52.07L8.41 5H17Z"/><path fill-rule="evenodd" d="M5 6.41V18a2 2 0 0 0 2.74 1.86l4.26-1.7 4.26 1.7a2 2 0 0 0 1.93-.25l1.1 1.1a1 1 0 0 0 1.42-1.42l-16-16a1 1 0 0 0-1.42 1.42L5 6.4Zm2 2 9.31 9.31L12 16l-5 2V8.41Z"/></svg>"##;
 
 const SVG_MUTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>"##;
 

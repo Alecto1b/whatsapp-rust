@@ -1315,6 +1315,7 @@ impl AppState {
             || self.drafts.contact_form.is_some()
             || self.status_compose.is_some()
             || self.library.dialog.is_some()
+            || self.pins.dialog.is_some()
             || self.camera != CameraState::Idle
             || self.media_viewer.is_some()
             || self.video.is_some()
@@ -1330,6 +1331,8 @@ impl AppState {
             selection.confirm_delete = false;
         } else if self.library.dialog.is_some() {
             self.library.dialog = None;
+        } else if self.pins.dialog.is_some() {
+            self.pins.dialog = None;
         } else if self.forward.is_some() {
             self.forward = None;
         } else if self.edit_draft.is_some() {
