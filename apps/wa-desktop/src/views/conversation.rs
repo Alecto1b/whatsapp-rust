@@ -619,7 +619,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         let menu = state
             .selection
             .is_none()
-            .then(|| state.popup == Popup::MessageMenu(msg.id.clone()));
+            .then(|| message_menu::layer_for(state, &msg.id));
         let row_widget = message_row(
             mode,
             chat.is_group,
@@ -729,7 +729,7 @@ fn message_row<'a>(
     msg: &'a UiMessage,
     is_first_in_group: bool,
     max_bubble_width: f32,
-    menu: Option<bool>,
+    menu: Option<message_menu::MenuLayer<'a>>,
     extras: RowExtras<'a>,
 ) -> Element<'a, Message> {
     let sender_photo = extras.sender_photo;

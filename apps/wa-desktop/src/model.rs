@@ -69,6 +69,7 @@ pub enum Popup {
     AttachMenu,
     EmojiPanel,
     MessageMenu(Arc<str>),
+    ReactionPicker(Arc<str>),
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
