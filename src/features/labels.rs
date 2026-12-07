@@ -26,7 +26,22 @@ use wacore::types::events::{
 };
 use wacore::types::labels::ChatLabelsView;
 use wacore_binary::Jid;
+use waproto::protobuf::Enumeration;
 use waproto::whatsapp as wa;
+use waproto::whatsapp::sync_action_value::label_edit_action::ListType as LabelListType;
+
+/// `getLabelMutation` in WA Web's `WAWebLabelSync`: name and `deleted`, the color and predefined
+/// id when known, and the active flag and a recognised list type.
+fn label_edit(label: &wacore::types::labels::ChatLabel) -> wa::sync_action_value::LabelEditAction {
+    let mut proto = wa::sync_action_value::LabelEditAction::default();
+    proto.name = Some(label.name.clone());
+    proto.deleted = Some(false);
+    proto.color = label.color;
+    proto.predefined_id = label.predefined_id;
+    proto.is_active = label.is_active;
+    proto.r#type = label.list_type.and_then(LabelListType::from_i32);
+    proto
+}
 
 /// Dispatch inbound label mutations synced from a linked device, returning the
 /// [`crate::client::AppStateDispatchOutcome`] for the semantic per-mutation
@@ -320,6 +335,69 @@ impl<'a> Labels<'a> {
         };
         self.client
             .send_app_state_action(&schemas::LABEL_EDIT, &[label_id], &value)
+            .await
+    }
+
+    /// Create a custom chat list, written as WA Web's `labelAddAction` writes one: active and of
+    /// type `CUSTOM`, so other devices show it among the user's lists.
+    pub async fn create_list(
+        &self,
+        label_id: &str,
+        name: &str,
+        color: i32,
+    ) -> Result<(), AppStateError> {
+        let mut list = wacore::types::labels::ChatLabel::new(label_id, name);
+        list.color = Some(color);
+        list.is_active = Some(true);
+        list.list_type = Some(LabelListType::CUSTOM.to_i32());
+        self.send_label_edit(&list).await
+    }
+
+    /// Rename a label the way WA Web's `labelEditAction` does. The persisted color, predefined
+    /// id, active flag and list type are sent with the new name, so no other device sees the
+    /// list change kind or switch off. Like WA Web, the order index, immutability and mute are
+    /// not part of an edit.
+    pub async fn rename_label(&self, label_id: &str, name: &str) -> Result<(), AppStateError> {
+        if label_id.is_empty() {
+            return Err(AppStateError::InvalidRequest(
+                "label_id cannot be empty".into(),
+            ));
+        }
+        let view = self.view().await?;
+        let Some(mut label) = view.labels.into_iter().find(|label| label.id == label_id) else {
+            return Err(AppStateError::InvalidRequest("unknown label".into()));
+        };
+        name.clone_into(&mut label.name);
+        self.send_label_edit(&label).await
+    }
+
+    async fn send_label_edit(
+        &self,
+        label: &wacore::types::labels::ChatLabel,
+    ) -> Result<(), AppStateError> {
+        if label.id.is_empty() {
+            return Err(AppStateError::InvalidRequest(
+                "label_id cannot be empty".into(),
+            ));
+        }
+        if label.name.is_empty() {
+            return Err(AppStateError::InvalidRequest(
+                "label name cannot be empty".into(),
+            ));
+        }
+        debug!(
+            "Editing label {} (name_len={})",
+            fingerprint_id(&label.id),
+            label.name.len()
+        );
+        let value = {
+            let mut proto = wa::SyncActionValue::default();
+            proto.label_edit_action = waproto::protobuf::MessageField::some(label_edit(label));
+            proto.timestamp = Some(self.client.runtime.wall_time_millis());
+            proto
+        };
+        self.client
+            .send_app_state_action(&schemas::LABEL_EDIT, &[label.id.as_str()], &value)
             .await
     }
 
@@ -851,6 +929,87 @@ mod tests {
         assert!(client.labels().delete_label("").await.is_err());
         assert!(client.labels().add_chat_label("", &jid).await.is_err());
         assert!(client.labels().remove_chat_label("", &jid).await.is_err());
+    }
+
+    fn sent_edit(mutation: &Mutation) -> wa::sync_action_value::LabelEditAction {
+        mutation
+            .action_value
+            .as_ref()
+            .and_then(|value| value.label_edit_action.as_option())
+            .cloned()
+            .expect("a label edit rides on SyncActionValue.labelEditAction")
+    }
+
+    /// WA Web's `labelEditAction` (WAWebBizLabelEditingAction) passes the label's color,
+    /// predefined id, isActive and type back to `getLabelMutation`, which leaves orderIndex,
+    /// isImmutable and muteEndTimeMs out of an edit.
+    #[tokio::test]
+    async fn renaming_a_list_keeps_its_kind_color_and_active_flag() {
+        let mutation = capture("regular", |client| async move {
+            let mut stored = wacore::types::labels::ChatLabel::new("7", "Work");
+            stored.color = Some(4);
+            stored.predefined_id = Some(12);
+            stored.order_index = Some(3);
+            stored.is_active = Some(false);
+            stored.list_type = Some(LabelListType::CUSTOM.to_i32());
+            stored.is_immutable = Some(true);
+            stored.mute_end_time_ms = Some(9_000);
+            client
+                .persistence_manager
+                .backend()
+                .set_version_with_labels(
+                    "regular",
+                    wacore::appstate::hash::HashState {
+                        version: 7,
+                        bootstrapped: true,
+                        ..Default::default()
+                    },
+                    Some(wacore::types::labels::LabelCommit {
+                        replace: true,
+                        ops: &[wacore::types::labels::LabelMutationOp::UpsertLabel(stored)],
+                    }),
+                )
+                .await
+                .expect("seed the stored list");
+            client.labels().rename_label("7", "Clients").await
+        })
+        .await;
+        assert_eq!(mutation.index, vec!["label_edit", "7"]);
+        let edit = sent_edit(&mutation);
+        assert_eq!(edit.name.as_deref(), Some("Clients"));
+        assert_eq!(edit.deleted, Some(false));
+        assert_eq!(edit.color, Some(4));
+        assert_eq!(edit.predefined_id, Some(12));
+        assert_eq!(edit.is_active, Some(false));
+        assert_eq!(edit.r#type, Some(LabelListType::CUSTOM));
+        assert_eq!(edit.order_index, None);
+        assert_eq!(edit.is_immutable, None);
+        assert_eq!(edit.mute_end_time_ms, None);
+    }
+
+    #[tokio::test]
+    async fn renaming_a_list_this_device_never_saw_sends_nothing() {
+        let client = crate::test_utils::create_test_client().await;
+        let err = client
+            .labels()
+            .rename_label("7", "Clients")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown label"));
+    }
+
+    #[tokio::test]
+    async fn a_new_list_is_an_active_custom_list() {
+        let mutation = capture("regular", |client| async move {
+            client.labels().create_list("8", "Family", 2).await
+        })
+        .await;
+        let edit = sent_edit(&mutation);
+        assert_eq!(edit.name.as_deref(), Some("Family"));
+        assert_eq!(edit.color, Some(2));
+        assert_eq!(edit.is_active, Some(true));
+        assert_eq!(edit.r#type, Some(LabelListType::CUSTOM));
+        assert_eq!(edit.deleted, Some(false));
     }
 
     /// The exact index `label_message` puts on the wire.
