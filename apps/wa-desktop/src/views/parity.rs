@@ -180,6 +180,12 @@ fn render_parity_snapshots() {
     let _ = status_state.update(Message::SelectNavTab(NavTab::Status));
     let path = dir.join(format!("status_{}x{}_dark.png", size.0, size.1));
     render_png(&status_state, size, &path).expect("render");
+    if let Some(first) = status_state.statuses.first().map(|s| s.id.clone()) {
+        let _ = status_state.update(Message::SelectStatus(first));
+        let _ = status_state.update(Message::StatusReplyChanged("Looks great".to_string()));
+        let path = dir.join(format!("status_reply_{}x{}_dark.png", size.0, size.1));
+        render_png(&status_state, size, &path).expect("render");
+    }
 
     let mut draft_state = sized_demo_state("parity_draft", ThemeMode::Dark, true, size);
     let open_chat = draft_state.active_chat_id.clone();

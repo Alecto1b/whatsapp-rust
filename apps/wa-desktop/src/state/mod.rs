@@ -30,6 +30,7 @@ pub mod security_code;
 pub mod selection;
 mod session_end;
 pub mod shortcuts;
+mod status_reply;
 pub mod text_buffer;
 pub mod unread_divider;
 pub mod updates;
@@ -248,6 +249,8 @@ pub enum Message {
     ReconnectSession,
     SelectStatus(Arc<str>),
     CloseStatusViewer,
+    StatusReplyChanged(String),
+    SendStatusReply,
     StatusTick,
     EscapePressed,
     UpdateProfileNameInput(String),
@@ -317,6 +320,7 @@ pub struct AppState {
     pub statuses: Vec<StatusItem>,
     pub active_status_id: Option<Arc<str>>,
     pub status_elapsed_ms: u64,
+    pub status_reply: String,
     pub channels: Vec<ChannelSummary>,
     pub communities: Vec<CommunitySummary>,
     pub starred_messages: Vec<StarredMessageItem>,
@@ -548,6 +552,7 @@ impl AppState {
             statuses: Vec::new(),
             active_status_id: None,
             status_elapsed_ms: 0,
+            status_reply: String::new(),
             channels: Vec::new(),
             communities: Vec::new(),
             starred_messages: Vec::new(),
@@ -1026,7 +1031,12 @@ impl AppState {
             }
             Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
             Message::CloseStatusViewer => self.show_status(None),
+            Message::StatusReplyChanged(reply) => self.status_reply = reply,
+            Message::SendStatusReply => self.send_status_reply(),
             Message::StatusTick => {
+                if !self.status_reply.is_empty() {
+                    return Task::none();
+                }
                 self.status_elapsed_ms += STATUS_TICK_MS;
                 if self.status_elapsed_ms >= STATUS_DURATION_MS {
                     let next = self.adjacent_status(1);
@@ -1270,6 +1280,7 @@ impl AppState {
         }
         self.active_status_id = status_id;
         self.status_elapsed_ms = 0;
+        self.status_reply.clear();
     }
 
     /// The status `step` places away from the one on screen, if there is one.
@@ -1626,7 +1637,15 @@ impl AppState {
         self.keep_draft();
         self.popup = Popup::None;
         self.stop_typing_if_needed();
+        self.send_text_message(chat_id, text, reply_to);
+    }
 
+    fn send_text_message(
+        &mut self,
+        chat_id: ChatId,
+        text: String,
+        reply_to: Option<QuotedMessage>,
+    ) {
         let (sender_jid, sender_name) = self.self_sender();
 
         let is_demo = self.demo_store.is_some();

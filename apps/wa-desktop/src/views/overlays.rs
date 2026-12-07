@@ -7,7 +7,7 @@ use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::{self, Border};
-use iced::widget::{Button, button, column, container, opaque, row, space, text};
+use iced::widget::{Button, button, column, container, opaque, row, space, text, text_input};
 use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 const VIEWER_BACKDROP: Color = Color::from_rgb(0.04, 0.04, 0.05);
@@ -99,7 +99,23 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
         ..Default::default()
     });
 
+    let reply = state.can_reply_to_status(status).then(|| {
+        let send = (!state.status_reply.trim().is_empty()).then_some(Message::SendStatusReply);
+        row![
+            text_input("Type a reply…", &state.status_reply)
+                .on_input(Message::StatusReplyChanged)
+                .on_submit_maybe(send.clone())
+                .padding(Padding::from([spacing::SM, spacing::LG]))
+                .size(typography::COMPOSER)
+                .style(styles::composer_input(ThemeMode::Dark)),
+            round_action(ThemeMode::Dark, Icon::Send, send),
+        ]
+        .spacing(spacing::SM)
+        .align_y(Alignment::Center)
+    });
+
     let center = column![progress_bar(state.status_progress()), header, story]
+        .push(reply)
         .spacing(spacing::MD)
         .width(Length::Fixed(STATUS_COLUMN_WIDTH))
         .height(Length::Fill);
