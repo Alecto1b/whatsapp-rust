@@ -3,7 +3,7 @@ use super::demo_seed::{CHAT_RUST_CORE, DemoStore};
 use crate::backend::api::FeatureCommand;
 use crate::backend::pins::{ChatPins, MAX_PINS, PinChange, PinLength, PinTarget, PinnedMessage};
 use crate::model::{ChatId, MediaKind, MessageContent, ReceiptStatus, UiMessage};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum PinDialog {
 
 #[derive(Debug, Clone, Default)]
 pub struct Pins {
-    by_chat: HashMap<ChatId, ChatPins>,
+    pub(super) by_chat: HashMap<ChatId, ChatPins>,
     /// `None` shows the newest pin, as WhatsApp Web does whenever the pins change.
     banner_index: Option<usize>,
     pub dialog: Option<PinDialog>,
@@ -158,7 +158,6 @@ impl AppState {
                     .map(|shown| Arc::clone(&shown.pin.target.message_id))
                 {
                     self.unpin(&id);
-                    self.show_next_pin();
                 }
             }
         }
@@ -175,6 +174,7 @@ impl AppState {
         self.pins.banner_index = None;
         self.pins.dialog = None;
         if self.demo_store.is_none() {
+            self.pins.by_chat.remove(chat_id);
             self.send_feature(FeatureCommand::LoadPins {
                 chat_id: chat_id.clone(),
             });
@@ -341,7 +341,10 @@ impl AppState {
     fn edit_open_pins(
         &mut self,
         chat_id: &ChatId,
-        edit: impl FnOnce(Vec<PinnedMessage>, Vec<Arc<str>>) -> (Vec<PinnedMessage>, Vec<Arc<str>>),
+        edit: impl FnOnce(
+            Vec<PinnedMessage>,
+            HashSet<Arc<str>>,
+        ) -> (Vec<PinnedMessage>, HashSet<Arc<str>>),
     ) {
         let current = self
             .pins
@@ -610,5 +613,21 @@ mod tests {
         let _ = state.update(pins(PinAction::UnpinShown));
         assert!(!state.is_pinned(&ids[1], now));
         assert_eq!(state.banner_pin(now).map(|shown| shown.count), Some(2));
+        assert_eq!(
+            shown(&state).as_ref(),
+            Some(&ids[2]),
+            "the banner goes back to the newest pin"
+        );
+    }
+
+    #[test]
+    fn reopening_a_chat_shows_no_pins_until_the_stored_ones_arrive() {
+        let mut state = open(CHAT_MAYA);
+        let _commands = live(&mut state);
+        let id = last_text_id(&state);
+        pin(&mut state, &id);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        assert!(!state.is_pinned(&id, wacore::time::now_secs()));
     }
 }

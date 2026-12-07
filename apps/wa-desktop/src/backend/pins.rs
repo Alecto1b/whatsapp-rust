@@ -3,7 +3,9 @@
 
 use crate::backend::store::{ExtractedProtoAction, ProtoMessageMeta};
 use crate::model::{ChatId, UiMessage};
+use std::collections::HashSet;
 use std::sync::Arc;
+use wacore_binary::Jid;
 use waproto::whatsapp as wa;
 use whatsapp_rust::PinDuration;
 
@@ -104,7 +106,7 @@ impl PinnedMessage {
 pub struct ChatPins {
     pub chat_id: ChatId,
     pub pins: Vec<PinnedMessage>,
-    pub kept: Vec<Arc<str>>,
+    pub kept: HashSet<Arc<str>>,
 }
 
 impl ChatPins {
@@ -112,11 +114,11 @@ impl ChatPins {
         Self {
             chat_id,
             pins: Vec::new(),
-            kept: Vec::new(),
+            kept: HashSet::new(),
         }
     }
 
-    pub fn sorted(chat_id: ChatId, pins: Vec<PinnedMessage>, kept: Vec<Arc<str>>) -> Self {
+    pub fn sorted(chat_id: ChatId, pins: Vec<PinnedMessage>, kept: HashSet<Arc<str>>) -> Self {
         let mut pins = pins;
         pins.sort_by_key(PinnedMessage::timeline_ts);
         Self {
@@ -133,7 +135,7 @@ impl ChatPins {
     }
 
     pub fn is_kept(&self, message_id: &str) -> bool {
-        self.kept.iter().any(|id| &**id == message_id)
+        self.kept.contains(message_id)
     }
 
     /// The pin a new one replaces when the chat is full: the one pinned longest ago.
@@ -155,6 +157,26 @@ pub struct PinUpdate {
     pub target: PinTarget,
     pub state: PinState,
     pub at_ms: i64,
+}
+
+impl PinUpdate {
+    /// Someone else's group pin names my message by my phone number or my LID, while
+    /// its key's `fromMe` only says the message was not theirs.
+    pub fn claimed_by(self, own_jids: &[Jid]) -> Self {
+        let mine = self.target.from_me
+            || self.target.sender_jid.parse::<Jid>().is_ok_and(|sender| {
+                own_jids
+                    .iter()
+                    .any(|own| own.user == sender.user && own.server == sender.server)
+            });
+        Self {
+            target: PinTarget {
+                from_me: mine,
+                ..self.target
+            },
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,7 +256,7 @@ fn expiry(pinned_at_secs: i64, duration_secs: Option<u32>) -> Option<i64> {
 
 /// The key's `fromMe` is seen from whoever sent the pin, so it only means "mine" when
 /// that was me. In a one-to-one chat someone else's "not mine" is mine; in a group the
-/// participant names the sender and the cached message settles `from_me`.
+/// participant names the sender, which [`PinUpdate::claimed_by`] checks against my JIDs.
 fn target_of(meta: &ProtoMessageMeta, key: &wa::MessageKey) -> Option<PinTarget> {
     let message_id = key.id.as_deref().filter(|id| !id.is_empty())?;
     let key_from_me = key.from_me.unwrap_or(false);
@@ -299,7 +321,10 @@ pub fn history_updates(
             .and_then(|info| info.message_add_on_duration_in_secs);
         Some(history_pin(message, state, pinned_at, duration, at_ms))
     });
-    let pins = pinned_now.into_iter().chain(add_ons).collect();
+    let pins = match web_msg.pin_in_chat.as_option() {
+        Some(_) => pinned_now.into_iter().collect(),
+        None => add_ons.collect(),
+    };
 
     let keep = web_msg.keep_in_chat.as_option().and_then(|keep| {
         let kept = match keep.keep_type? {
@@ -349,6 +374,8 @@ mod tests {
 
     const BOB: &str = "15550100002@s.whatsapp.net";
     const GROUP: &str = "120363000000000999@g.us";
+    const MY_PN: &str = "15550100009@s.whatsapp.net";
+    const MY_LID: &str = "100000000000009@lid";
 
     fn meta(chat: &str, from_me: bool) -> ProtoMessageMeta {
         ProtoMessageMeta {
@@ -456,6 +483,84 @@ mod tests {
             panic!("an undo is read as a keep change");
         };
         assert!(!undo.kept);
+    }
+
+    #[test]
+    fn a_group_pin_by_someone_else_naming_my_number_or_lid_targets_my_message() {
+        let own: Vec<Jid> = [MY_PN, MY_LID]
+            .iter()
+            .map(|jid| jid.parse().expect("jid"))
+            .collect();
+        let pinned = |participant: &str| {
+            let message = pin_message(
+                key("TARGET", false, Some(participant)),
+                wa::message::pin_in_chat_message::Type::PIN_FOR_ALL,
+                None,
+            );
+            let Some(ExtractedProtoAction::Pin(update)) =
+                inbound_action(&meta(GROUP, false), &message)
+            else {
+                panic!("a pin is read as a pin");
+            };
+            update.claimed_by(&own).target.from_me
+        };
+        assert!(pinned(MY_PN));
+        assert!(pinned(MY_LID));
+        assert!(!pinned(BOB));
+    }
+
+    #[test]
+    fn a_history_message_with_its_own_pin_ignores_the_pin_add_ons() {
+        let message = UiMessage {
+            id: Arc::from("OLD"),
+            chat_id: ChatId::from(BOB),
+            sender_jid: Arc::from(BOB),
+            sender_name: Arc::from("Bob"),
+            sender_color_idx: 0,
+            from_me: false,
+            timestamp: 1_699_000_000,
+            content: MessageContent::Text("hello".into()),
+            receipt: ReceiptStatus::Delivered,
+            is_edited: false,
+            is_starred: false,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        };
+        let unpin_add_on = {
+            let mut add_on = wa::MessageAddOn::default();
+            add_on.message_add_on = waproto::protobuf::MessageField::some({
+                let mut inner = wa::Message::default();
+                inner.pin_in_chat_message = waproto::protobuf::MessageField::some({
+                    let mut pin = wa::message::PinInChatMessage::default();
+                    pin.r#type = Some(wa::message::pin_in_chat_message::Type::UNPIN_FOR_ALL);
+                    pin
+                });
+                inner
+            });
+            add_on.sender_timestamp_ms = Some(1_699_600_000_000);
+            add_on
+        };
+        let mut web = wa::WebMessageInfo::default();
+        web.message_add_ons = vec![unpin_add_on];
+        let (pins, _) = history_updates(&message, &web);
+        assert_eq!(
+            pins.iter().map(|pin| pin.state).collect::<Vec<_>>(),
+            [PinState::Unpinned],
+            "without its own pin the message's add-ons are read"
+        );
+
+        web.pin_in_chat = waproto::protobuf::MessageField::some({
+            let mut pin = wa::PinInChat::default();
+            pin.r#type = Some(wa::pin_in_chat::Type::PIN_FOR_ALL);
+            pin.sender_timestamp_ms = Some(1_699_500_000_000);
+            pin
+        });
+        let (pins, _) = history_updates(&message, &web);
+        assert_eq!(
+            pins.iter().map(|pin| pin.state).collect::<Vec<_>>(),
+            [PinState::Pinned { expires_at: None }]
+        );
     }
 
     #[test]

@@ -871,7 +871,11 @@ impl UiCacheStore {
                             timestamp,
                         )?;
                     }
-                    ExtractedProtoAction::Pin(update) => pins::apply_pin_tx(conn, &update)?,
+                    ExtractedProtoAction::Pin(update) => {
+                        let own: Vec<wacore_binary::Jid> =
+                            own_jid.and_then(|jid| jid.parse().ok()).into_iter().collect();
+                        pins::apply_pin_tx(conn, &update.claimed_by(&own))?
+                    }
                     ExtractedProtoAction::Keep(update) => pins::apply_keep_tx(conn, &update)?,
                     ExtractedProtoAction::Ignore => {}
                 }
@@ -1287,6 +1291,7 @@ impl UiCacheStore {
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Text, _>(message_id)
                 .execute(conn)?;
+            pins::forget_message_tx(conn, chat_id.as_str(), message_id)?;
             let affected = sql_query("DELETE FROM messages WHERE chat_jid = ?1 AND id = ?2")
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Text, _>(message_id)
@@ -1551,6 +1556,7 @@ impl UiCacheStore {
                     .bind::<Text, _>(chat_id.as_str())
                     .execute(conn)?;
             }
+            pins::forget_removed_tx(conn, chat_id.as_str())?;
             refresh_chat_last_message_tx(conn, chat_id.as_str())?;
             sql_query("UPDATE chats SET unread_count = 0 WHERE jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
@@ -1569,6 +1575,7 @@ impl UiCacheStore {
             sql_query("DELETE FROM messages WHERE chat_jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .execute(conn)?;
+            pins::forget_removed_tx(conn, chat_id.as_str())?;
             sql_query("DELETE FROM group_participants WHERE group_jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .execute(conn)?;

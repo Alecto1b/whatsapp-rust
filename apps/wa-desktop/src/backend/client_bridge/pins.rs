@@ -38,9 +38,17 @@ impl BridgeContext {
 
     pub(super) async fn apply_inbound_pin(&self, update: PinUpdate) -> Result<(), AppError> {
         let chat_id = update.chat_id.clone();
+        let update = update.claimed_by(&self.own_jids());
         self.with_store(move |store| store.apply_pin(&update))
             .await?;
         self.emit_pins(chat_id).await
+    }
+
+    fn own_jids(&self) -> Vec<Jid> {
+        self.client
+            .as_ref()
+            .map(|client| [client.pn(), client.lid()].into_iter().flatten().collect())
+            .unwrap_or_default()
     }
 
     pub(super) async fn apply_inbound_keep(&self, update: KeepUpdate) -> Result<(), AppError> {
@@ -160,12 +168,17 @@ fn message_ref<'a>(
 #[cfg(test)]
 mod tests {
     use super::super::session_end::tests::{linked_account, run};
+    use super::{message_ref, sender_jid};
     use crate::backend::api::{FeatureCommand, FeatureEvent};
     use crate::backend::pins::{ChatPins, PinChange, PinLength, PinState, PinTarget, PinUpdate};
     use crate::model::{AppError, BackendCommand, BackendEvent, ChatId};
     use std::sync::Arc;
+    use wacore_binary::Jid;
 
     const MAYA: &str = "15550100001@s.whatsapp.net";
+    const GROUP: &str = "120363000000000999@g.us";
+    const MY_PN: &str = "15550100009@s.whatsapp.net";
+    const MY_LID: &str = "100000000000009@lid";
 
     fn target(id: &str) -> PinTarget {
         PinTarget {
@@ -211,6 +224,46 @@ mod tests {
                 .expect("pins")
                 .is_pinned("m-1")
         );
+    }
+
+    #[test]
+    fn a_group_pin_by_someone_else_naming_me_is_stored_and_unpinned_as_mine() {
+        let account = linked_account("pin_names_me");
+        let own: Vec<Jid> = [MY_PN, MY_LID]
+            .iter()
+            .map(|jid| jid.parse().expect("jid"))
+            .collect();
+        let update = PinUpdate {
+            chat_id: ChatId::from(GROUP),
+            target: PinTarget {
+                message_id: Arc::from("g-1"),
+                sender_jid: Arc::from(MY_LID),
+                from_me: false,
+            },
+            state: PinState::Pinned { expires_at: None },
+            at_ms: 1,
+        };
+        account
+            .ctx
+            .store
+            .apply_pin(&update.claimed_by(&own))
+            .expect("apply");
+
+        let stored = account
+            .ctx
+            .store
+            .chat_pins(&ChatId::from(GROUP), 0)
+            .expect("pins")
+            .pins
+            .remove(0)
+            .target;
+        let chat: Jid = GROUP.parse().expect("group");
+        let sender = sender_jid(&stored).expect("sender");
+        let key = message_ref(&chat, &stored, sender.as_ref())
+            .expect("ref")
+            .to_raw_key();
+        assert_eq!(key.from_me, Some(true));
+        assert_eq!(key.participant, None);
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub(super) fn apply_pin_tx(conn: &mut SqliteConnection, update: &PinUpdate) -> Q
          ON CONFLICT(chat_jid, message_id) DO UPDATE SET
             sender_jid = CASE WHEN excluded.sender_jid = '' THEN sender_jid
                               ELSE excluded.sender_jid END,
-            from_me = excluded.from_me,
+            from_me = max(from_me, excluded.from_me),
             pinned = excluded.pinned,
             at_ms = excluded.at_ms,
             expires_at = excluded.expires_at
@@ -104,6 +104,37 @@ pub(super) fn apply_keep_tx(conn: &mut SqliteConnection, update: &KeepUpdate) ->
     .bind::<Integer, _>(i32::from(update.kept))
     .bind::<BigInt, _>(update.at_ms)
     .execute(conn)?;
+    Ok(())
+}
+
+/// WhatsApp Web deletes the pins and keeps that point at a message when it removes it.
+pub(super) fn forget_message_tx(
+    conn: &mut SqliteConnection,
+    chat_jid: &str,
+    message_id: &str,
+) -> QueryResult<()> {
+    for sql in [
+        "DELETE FROM message_pins WHERE chat_jid = ?1 AND message_id = ?2",
+        "DELETE FROM kept_messages WHERE chat_jid = ?1 AND message_id = ?2",
+    ] {
+        sql_query(sql)
+            .bind::<Text, _>(chat_jid)
+            .bind::<Text, _>(message_id)
+            .execute(conn)?;
+    }
+    Ok(())
+}
+
+/// After a chat is cleared or deleted only the messages it still holds keep their pins.
+pub(super) fn forget_removed_tx(conn: &mut SqliteConnection, chat_jid: &str) -> QueryResult<()> {
+    for sql in [
+        "DELETE FROM message_pins WHERE chat_jid = ?1
+         AND message_id NOT IN (SELECT id FROM messages WHERE chat_jid = ?1)",
+        "DELETE FROM kept_messages WHERE chat_jid = ?1
+         AND message_id NOT IN (SELECT id FROM messages WHERE chat_jid = ?1)",
+    ] {
+        sql_query(sql).bind::<Text, _>(chat_jid).execute(conn)?;
+    }
     Ok(())
 }
 
@@ -150,11 +181,14 @@ impl UiCacheStore {
             .into_iter()
             .map(|row| {
                 let message = self.get_message(chat_id, &row.message_id)?.map(Box::new);
+                let from_me = message
+                    .as_ref()
+                    .map_or(row.from_me != 0, |message| message.from_me);
                 Ok(PinnedMessage {
                     target: PinTarget {
                         message_id: Arc::from(row.message_id),
                         sender_jid: Arc::from(row.sender_jid),
-                        from_me: row.from_me != 0,
+                        from_me,
                     },
                     pinned_at_ms: row.at_ms,
                     expires_at: row.expires_at,
@@ -175,8 +209,117 @@ impl UiCacheStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{MessageContent, ReceiptStatus, UiMessage};
 
     const CHAT: &str = "15550100002@s.whatsapp.net";
+
+    fn message(id: &str, starred: bool) -> UiMessage {
+        UiMessage {
+            id: Arc::from(id),
+            chat_id: ChatId::from(CHAT),
+            sender_jid: Arc::from(CHAT),
+            sender_name: Arc::from("Bob"),
+            sender_color_idx: 0,
+            from_me: false,
+            timestamp: 1_700_000_000,
+            content: MessageContent::Text("hi".into()),
+            receipt: ReceiptStatus::Delivered,
+            is_edited: false,
+            is_starred: starred,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        }
+    }
+
+    fn pin_and_keep(store: &UiCacheStore, id: &str, at_ms: i64) {
+        store
+            .apply_pin(&pin(id, PinState::Pinned { expires_at: None }, at_ms))
+            .expect("pin");
+        store
+            .apply_keep(&KeepUpdate {
+                chat_id: ChatId::from(CHAT),
+                message_id: Arc::from(id),
+                kept: true,
+                at_ms,
+            })
+            .expect("keep");
+    }
+
+    fn kept_ids(store: &UiCacheStore) -> Vec<String> {
+        let mut ids: Vec<String> = store
+            .chat_pins(&ChatId::from(CHAT), 0)
+            .expect("pins")
+            .kept
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn removing_messages_forgets_their_pins_and_keeps() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let chat = ChatId::from(CHAT);
+        for (id, starred) in [("A", false), ("B", false), ("S", true)] {
+            store
+                .upsert_message(&message(id, starred), true)
+                .expect("message");
+        }
+        for (at_ms, id) in [(1, "A"), (2, "S"), (3, "UNCACHED")] {
+            pin_and_keep(&store, id, at_ms);
+        }
+
+        store.delete_message(&chat, "A").expect("delete");
+        assert_eq!(pinned_ids(&store, 0), ["S", "UNCACHED"]);
+        assert_eq!(kept_ids(&store), ["S", "UNCACHED"]);
+
+        store.clear_chat(&chat, false).expect("clear");
+        assert_eq!(
+            pinned_ids(&store, 0),
+            ["S"],
+            "a starred message stays pinned"
+        );
+        assert_eq!(kept_ids(&store), ["S"]);
+
+        store.delete_chat(&chat).expect("delete chat");
+        assert!(pinned_ids(&store, 0).is_empty());
+        assert!(kept_ids(&store).is_empty());
+    }
+
+    #[test]
+    fn a_pin_that_does_not_know_the_message_is_mine_keeps_it_mine() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let mine = PinUpdate {
+            target: PinTarget {
+                from_me: true,
+                ..pin("M", PinState::Unpinned, 0).target
+            },
+            ..pin("M", PinState::Pinned { expires_at: None }, 1)
+        };
+        store.apply_pin(&mine).expect("my pin");
+        store
+            .apply_pin(&pin("M", PinState::Pinned { expires_at: None }, 2))
+            .expect("their pin");
+        let pins = store.chat_pins(&ChatId::from(CHAT), 0).expect("pins");
+        assert!(pins.pins[0].target.from_me);
+    }
+
+    #[test]
+    fn a_cached_message_says_whose_the_pinned_message_is() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let mine = UiMessage {
+            from_me: true,
+            ..message("M", false)
+        };
+        store.upsert_message(&mine, false).expect("message");
+        store
+            .apply_pin(&pin("M", PinState::Pinned { expires_at: None }, 1))
+            .expect("pin");
+        let pins = store.chat_pins(&ChatId::from(CHAT), 0).expect("pins");
+        assert!(pins.pins[0].target.from_me);
+    }
 
     fn pin(id: &str, state: PinState, at_ms: i64) -> PinUpdate {
         PinUpdate {
