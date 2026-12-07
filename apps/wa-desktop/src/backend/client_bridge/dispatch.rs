@@ -89,6 +89,9 @@ impl BridgeContext {
             }
             FeatureCommand::LoadBlocked => self.emit_blocked().await,
             FeatureCommand::SetDefaultTimer(timer) => self.set_default_timer(timer).await,
+            FeatureCommand::SetChatTimer { chat_id, timer } => {
+                self.set_chat_timer(chat_id, timer).await
+            }
             FeatureCommand::SetProfilePhoto { path } => self.set_profile_photo(path).await,
         }
     }

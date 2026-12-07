@@ -134,6 +134,15 @@ impl DisappearingTimer {
             Self::NinetyDays => 7_776_000,
         }
     }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Day => "24 hours",
+            Self::Week => "7 days",
+            Self::NinetyDays => "90 days",
+        }
+    }
 }
 
 pub const fn privacy_options(category: &PrivacyCategory) -> &'static [PrivacyValue] {
@@ -246,6 +255,10 @@ pub enum FeatureCommand {
     },
     LoadBlocked,
     SetDefaultTimer(DisappearingTimer),
+    SetChatTimer {
+        chat_id: ChatId,
+        timer: DisappearingTimer,
+    },
     SetProfilePhoto {
         path: PathBuf,
     },
@@ -276,5 +289,9 @@ pub enum FeatureEvent {
     PrivacyLoaded(Vec<(PrivacyCategory, PrivacyValue)>),
     BlockedLoaded(Vec<BlockedContact>),
     DefaultTimerChanged(DisappearingTimer),
+    ChatTimerChanged {
+        chat_id: ChatId,
+        timer: DisappearingTimer,
+    },
     ProfilePhotoChanged(Option<PathBuf>),
 }

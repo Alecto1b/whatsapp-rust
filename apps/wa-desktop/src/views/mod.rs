@@ -8,6 +8,7 @@ mod connection_banner;
 pub mod conversation;
 mod conversation_dialogs;
 mod dialogs;
+mod disappearing_drawer;
 mod ellipsis;
 mod emoji_panel;
 mod empty_shortcuts;
@@ -622,6 +623,7 @@ mod tests {
                     RightDrawerMode::ChatInfo,
                     RightDrawerMode::SearchInChat,
                     RightDrawerMode::Media,
+                    RightDrawerMode::Disappearing,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [

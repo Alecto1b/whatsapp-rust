@@ -1,5 +1,5 @@
 use super::BridgeContext;
-use super::dispatch::{off_thread, protocol_failed};
+use super::dispatch::{off_thread, parse_jid, protocol_failed};
 use super::own_photo::save_photo;
 use crate::backend::api::{
     BlockedContact, DisappearingTimer, FeatureEvent, PrivacyCategory, PrivacyValue,
@@ -70,6 +70,32 @@ impl BridgeContext {
             .await
             .map_err(protocol_failed)?;
         self.emit_feature(FeatureEvent::DefaultTimerChanged(timer));
+        Ok(())
+    }
+
+    pub(super) async fn set_chat_timer(
+        &self,
+        chat_id: ChatId,
+        timer: DisappearingTimer,
+    ) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let jid = parse_jid(&chat_id)?;
+        if chat_id.is_group() {
+            client
+                .groups()
+                .set_ephemeral(jid, timer.secs())
+                .await
+                .map_err(protocol_failed)?;
+        } else {
+            client
+                .set_chat_disappearing_timer(jid, timer.secs())
+                .await
+                .map_err(protocol_failed)?;
+        }
+        let store = self.store.clone();
+        let stored = chat_id.clone();
+        off_thread(move || store.set_chat_timer(&stored, timer.secs())).await?;
+        self.emit_feature(FeatureEvent::ChatTimerChanged { chat_id, timer });
         Ok(())
     }
 

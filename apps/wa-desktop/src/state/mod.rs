@@ -1,6 +1,7 @@
 pub mod account;
 pub mod attach_preview;
 pub mod calls;
+mod chat_timer;
 pub mod chat_window;
 pub mod chats;
 pub mod compose;
@@ -217,6 +218,7 @@ pub enum Message {
     OpenLightbox(PathBuf),
     MediaViewer(media_viewer::ViewerAction),
     ToggleRightDrawer(RightDrawerMode),
+    SetChatTimer(ChatId, crate::backend::api::DisappearingTimer),
     SearchInChatChanged(String),
     SubmitSearchInChat,
     TogglePinChat(ChatId),
@@ -962,6 +964,7 @@ impl AppState {
             Message::MediaViewer(action) => return self.handle_media_viewer(action),
             Message::Video(action) => self.handle_video(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
+            Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
             Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),

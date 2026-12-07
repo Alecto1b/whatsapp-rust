@@ -511,6 +511,16 @@ impl UiCacheStore {
         Ok(rows.into_iter().filter_map(StickerRow::into_item).collect())
     }
 
+    pub fn set_chat_timer(&self, chat_id: &ChatId, secs: u32) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        sql_query("UPDATE chats SET ephemeral_secs = ?1 WHERE jid = ?2")
+            .bind::<Integer, _>(i32::try_from(secs).unwrap_or(i32::MAX))
+            .bind::<Text, _>(chat_id.as_str())
+            .execute(&mut conn)
+            .map_err(database("set_chat_timer"))?;
+        Ok(())
+    }
+
     pub fn remove_channel(&self, jid: &str) -> Result<(), AppError> {
         let mut conn = self.conn()?;
         sql_query("DELETE FROM channels WHERE jid = ?1")

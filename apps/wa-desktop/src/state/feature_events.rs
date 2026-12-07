@@ -43,6 +43,9 @@ impl AppState {
             }
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
             FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
+            FeatureEvent::ChatTimerChanged { chat_id, timer } => {
+                self.chat_timer_changed(&chat_id, timer);
+            }
             FeatureEvent::DefaultTimerChanged(timer) => {
                 self.account.default_timer = timer;
                 self.save_preferences();

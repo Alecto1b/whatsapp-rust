@@ -46,6 +46,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::SearchInChat => search_messages_view(state),
         RightDrawerMode::ChatInfo => chat_info_view(state),
         RightDrawerMode::Media => media_panel::drawer(state),
+        RightDrawerMode::Disappearing => super::disappearing_drawer::view(state),
     };
 
     container(body)
@@ -689,7 +690,7 @@ fn quick_settings_section<'a>(
     .width(Length::Fill)
     .padding(Padding::from([10.0, spacing::SM]));
 
-    let disappearing_row = container(
+    let disappearing_row = button(
         row![
             icon(Icon::Clock, 18.0, p.text_secondary),
             text("Disappearing messages")
@@ -699,13 +700,16 @@ fn quick_settings_section<'a>(
             text(disappearing_status)
                 .size(typography::CONV_SUBTITLE)
                 .color(p.text_secondary),
+            icon(Icon::ChevronRight, 14.0, p.text_secondary),
         ]
         .spacing(spacing::MD)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding(Padding::from([10.0, spacing::SM]));
+    .padding(Padding::from([10.0, spacing::SM]))
+    .style(styles::drawer_row_button(mode))
+    .on_press(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
 
     let encryption_row = container(
         row![

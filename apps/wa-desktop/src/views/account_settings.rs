@@ -275,15 +275,6 @@ fn privacy_section<'a>(
     .into()
 }
 
-fn timer_label(timer: DisappearingTimer) -> &'static str {
-    match timer {
-        DisappearingTimer::Off => "Off",
-        DisappearingTimer::Day => "24 hours",
-        DisappearingTimer::Week => "7 days",
-        DisappearingTimer::NinetyDays => "90 days",
-    }
-}
-
 pub(super) fn privacy_page<'a>(
     state: &'a AppState,
     blocked_row: Element<'a, Message>,
@@ -292,7 +283,7 @@ pub(super) fn privacy_page<'a>(
     let timers = DisappearingTimer::ALL.into_iter().map(|timer| {
         choice(
             mode,
-            timer_label(timer),
+            timer.label(),
             state.account.default_timer == timer,
             AccountAction::SetDefaultTimer(timer),
         )

@@ -156,6 +156,7 @@ pub enum RightDrawerMode {
     ChatInfo,
     SearchInChat,
     Media,
+    Disappearing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

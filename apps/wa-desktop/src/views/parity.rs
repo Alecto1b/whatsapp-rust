@@ -6,7 +6,8 @@ use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
     AuthState, BackendEvent, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MessageContent, NavTab, QuotedMessage, ReceiptStatus, SendAs, ThemeMode, UiMessage,
+    MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs, ThemeMode,
+    UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
@@ -614,6 +615,12 @@ fn render_new_chat_snapshots() {
             "new_chat_number_{}x{}_{theme_name}.png",
             size.0, size.1
         ));
+        render_png(&state, size, &path).expect("render");
+
+        let mut state = sized_demo_state("parity_chat_timer", theme, true, size);
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
+        let path = dir.join(format!("chat_timer_{}x{}_{theme_name}.png", size.0, size.1));
         render_png(&state, size, &path).expect("render");
     }
 }

@@ -1179,6 +1179,23 @@ pub fn checkbox(
     }
 }
 
+pub fn radio(mode: ThemeMode) -> impl Fn(&Theme, widget::radio::Status) -> widget::radio::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let selected = match status {
+            widget::radio::Status::Active { is_selected }
+            | widget::radio::Status::Hovered { is_selected } => is_selected,
+        };
+        widget::radio::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            dot_color: p.accent,
+            border_width: 2.0,
+            border_color: if selected { p.accent } else { p.text_secondary },
+            text_color: Some(p.text_primary),
+        }
+    }
+}
+
 pub fn toggler(
     mode: ThemeMode,
 ) -> impl Fn(&Theme, widget::toggler::Status) -> widget::toggler::Style {
