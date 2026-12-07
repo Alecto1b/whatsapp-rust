@@ -263,9 +263,14 @@ impl AppState {
         let Some(phone) = self.desktop.pending_link.take() else {
             return Task::none();
         };
-        let chat_id = phone.chat_id();
+        let number = phone.chat_id();
+        let chat_id = self.chat_of_person(number.clone());
         if self.chats.iter().any(|chat| chat.id == chat_id) {
             return self.update(Message::SelectChat(chat_id));
+        }
+        if chat_id != number {
+            let title = std::sync::Arc::from(crate::phone::format_digits(phone.digits()));
+            return self.open_chat_with(chat_id, title);
         }
         let tab = self.update(Message::SelectNavTab(NavTab::NewChat));
         let form = self.update(Message::Chats(ChatsAction::OpenContactForm(None)));

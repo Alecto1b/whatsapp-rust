@@ -273,6 +273,7 @@ impl BridgeContext {
                     archived_count: page.archived_count,
                     total_unread: page.total_unread,
                 });
+                self.emit_person_chats().await;
             }
             Ok(Err(err)) => self.emit_error(err),
             Err(err) => self.emit_error(AppError::Backend(format!("load chats join: {err}"))),
@@ -1130,6 +1131,9 @@ impl BridgeContext {
                             archived_count: page.archived_count,
                             total_unread: page.total_unread,
                         });
+                        if offset == 0 {
+                            self.emit_person_chats().await;
+                        }
                     }
                     Ok(Err(err)) => self.emit_error(err),
                     Err(err) => self.emit_error(AppError::Backend(err.to_string())),

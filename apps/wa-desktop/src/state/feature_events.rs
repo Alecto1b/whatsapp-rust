@@ -16,6 +16,9 @@ impl AppState {
                 reactors,
             } => self.reactors_loaded(&chat_id, &message_id, reactors),
             FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
+            FeatureEvent::PersonChatsLoaded(pairs) => {
+                self.person_chats = super::person_chats::PersonChats::new(pairs);
+            }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
             }
