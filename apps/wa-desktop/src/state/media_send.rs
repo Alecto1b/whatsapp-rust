@@ -16,6 +16,7 @@ impl AppState {
         send_as: SendAs,
         quality: MediaQuality,
     ) {
+        self.list_unlisted_chat();
         let demo = self.demo_store.is_some();
         let size = demo
             .then(|| std::fs::metadata(&path).ok().map(|meta| meta.len()))

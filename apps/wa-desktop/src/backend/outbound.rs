@@ -2,7 +2,8 @@ use crate::backend::api::{
     ChatMediaIndex, ContactCard, LinkItem, MAX_POLL_OPTIONS, PollRequest, StickerItem,
 };
 use crate::model::{
-    AppError, ChatId, MediaAttachment, MediaKind, MessageContent, PollOptionView, UiMessage,
+    AppError, ChatId, MediaAttachment, MediaKind, MessageContent, PollOptionView, QuotedMessage,
+    UiMessage,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::MessageBuilderExt;
@@ -14,6 +15,22 @@ const MEDIA_INDEX_LIMIT: usize = 200;
 
 /// Key under which this account's own poll vote is cached.
 pub const OWN_VOTER: &str = "me";
+
+pub fn text_message(text: &str, reply_to: Option<&QuotedMessage>, chat: &Jid) -> wa::Message {
+    let Some(quoted) = reply_to else {
+        return wa::Message::text(text);
+    };
+    let mut ctx = wa::ContextInfo::default();
+    ctx.stanza_id = Some(quoted.message_id.to_string());
+    ctx.participant = quoted.sender_jid.as_deref().map(ToOwned::to_owned);
+    ctx.remote_jid = quoted
+        .origin_chat
+        .as_ref()
+        .filter(|origin| origin.as_str() != chat.to_non_ad_string())
+        .map(|origin| origin.as_str().to_owned());
+    ctx.quoted_message = MessageField::some(wa::Message::text(&quoted.preview));
+    wa::Message::text_with_context(text, ctx)
+}
 
 fn escape_vcard(value: &str) -> String {
     value
@@ -397,6 +414,46 @@ mod tests {
 
     const ALICE: &str = "15550100201@s.whatsapp.net";
     const BOB: &str = "15550100202@s.whatsapp.net";
+    const GROUP: &str = "120363000000000001@g.us";
+
+    fn quote(sender: &str, origin: Option<&str>) -> QuotedMessage {
+        QuotedMessage {
+            message_id: Arc::from("quoted-1"),
+            sender_name: Arc::from("Alice"),
+            sender_color_idx: 0,
+            preview: "Lunch at noon?".to_string(),
+            media_badge: None,
+            sender_jid: Some(Arc::from(sender)),
+            origin_chat: origin.map(ChatId::from),
+        }
+    }
+
+    fn reply_context(message: &wa::Message) -> &wa::ContextInfo {
+        message
+            .extended_text_message
+            .as_option()
+            .and_then(|text| text.context_info.as_option())
+            .expect("reply context")
+    }
+
+    #[test]
+    fn a_reply_in_a_group_names_the_author_of_the_quoted_message() {
+        let group: Jid = GROUP.parse().expect("group");
+        let message = text_message("Yes", Some(&quote(ALICE, Some(GROUP))), &group);
+        let ctx = reply_context(&message);
+        assert_eq!(ctx.stanza_id.as_deref(), Some("quoted-1"));
+        assert_eq!(ctx.participant.as_deref(), Some(ALICE));
+        assert_eq!(ctx.remote_jid, None);
+    }
+
+    #[test]
+    fn a_private_reply_points_back_to_the_group_it_quotes() {
+        let alice: Jid = ALICE.parse().expect("alice");
+        let message = text_message("Just you", Some(&quote(ALICE, Some(GROUP))), &alice);
+        let ctx = reply_context(&message);
+        assert_eq!(ctx.participant.as_deref(), Some(ALICE));
+        assert_eq!(ctx.remote_jid.as_deref(), Some(GROUP));
+    }
 
     fn card(name: &str, phone: &str) -> ContactCard {
         ContactCard {

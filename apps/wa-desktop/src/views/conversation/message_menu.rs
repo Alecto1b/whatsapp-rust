@@ -104,6 +104,13 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
             "Reply",
             Message::StartReply(build_quoted_message(msg)),
         )),
+        (msg.chat_id.is_group() && !msg.from_me).then(|| {
+            MenuEntry::new(
+                Icon::Reply,
+                "Reply privately",
+                Message::ReplyPrivately(build_quoted_message(msg)),
+            )
+        }),
         copyable.map(|body| MenuEntry::new(Icon::Copy, "Copy", Message::CopyText(body))),
         can_forward(&msg.content).then(|| {
             MenuEntry::new(
@@ -210,5 +217,34 @@ pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
         sender_color_idx: msg.sender_color_idx,
         preview,
         media_badge,
+        sender_jid: Some(Arc::clone(&msg.sender_jid)),
+        origin_chat: Some(msg.chat_id.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::entries;
+    use crate::model::{ChatId, ThemeMode};
+    use crate::state::demo_seed::CHAT_RUST_CORE;
+    use crate::views::test_support::demo_state_with;
+
+    fn offers_private_reply(chat: &str, from_me: bool) -> bool {
+        let state = demo_state_with("private-reply-menu", ThemeMode::Dark, true);
+        let message = crate::model::UiMessage {
+            chat_id: ChatId::from(chat),
+            from_me,
+            ..state.messages[0].clone()
+        };
+        entries(&message, message.timestamp)
+            .iter()
+            .any(|entry| entry.label() == "Reply privately")
+    }
+
+    #[test]
+    fn only_someone_elses_group_message_can_be_answered_privately() {
+        assert!(offers_private_reply(CHAT_RUST_CORE, false));
+        assert!(!offers_private_reply(CHAT_RUST_CORE, true));
+        assert!(!offers_private_reply("15550100001@s.whatsapp.net", false));
     }
 }

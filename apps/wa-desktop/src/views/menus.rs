@@ -64,6 +64,11 @@ impl MenuEntry {
             ..self
         }
     }
+
+    #[cfg(test)]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
 }
 
 pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry) -> Element<'a, Message> {

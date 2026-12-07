@@ -253,6 +253,8 @@ fn render_parity_snapshots() {
                 sender_color_idx: 2,
                 preview: preview.to_string(),
                 media_badge,
+                sender_jid: None,
+                origin_chat: None,
             })
         };
         let mut attachment = document_attachment("invoice.pdf", "application/pdf", 96_256);
@@ -435,6 +437,8 @@ fn render_media_frame_snapshots() {
                 sender_color_idx: 2,
                 preview: "Ridge at sunrise, the light was unreal".to_string(),
                 media_badge: Some(MediaBadge::Image),
+                sender_jid: None,
+                origin_chat: None,
             });
             quoting.content = MessageContent::Media {
                 attachment: Box::new(photo(&landscape, (1200, 800))),

@@ -3196,6 +3196,8 @@ fn extract_quoted_message(ctx: &wa::ContextInfo) -> Option<QuotedMessage> {
         sender_color_idx: avatar_color_index_for(participant),
         preview,
         media_badge,
+        sender_jid: ctx.participant.as_deref().map(Arc::from),
+        origin_chat: ctx.remote_jid.as_deref().map(ChatId::new),
     })
 }
 

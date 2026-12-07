@@ -1302,6 +1302,8 @@ fn build_rust_core_messages(
         preview: "Key rule: switching chats drops and shrinks the Vec<UiMessage> immediately..."
             .to_string(),
         media_badge: None,
+        sender_jid: Some(Arc::from(priya_jid)),
+        origin_chat: None,
     });
     reply_msg.is_edited = true;
     reply_msg.is_starred = true;
@@ -1402,6 +1404,8 @@ fn build_maya_messages(chat_id: &ChatId, yesterday_base: i64, now: i64) -> Vec<U
         sender_color_idx: avatar_color_index_for(maya_jid),
         preview: "Remember the 4 responsive breakpoints: >=1301px inline 4-col...".to_string(),
         media_badge: None,
+        sender_jid: Some(Arc::from(maya_jid)),
+        origin_chat: None,
     });
 
     let earlier = [

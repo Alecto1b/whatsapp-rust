@@ -15,6 +15,7 @@ pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
 pub mod notifications;
+mod open_chat;
 mod people_photos;
 pub mod playback;
 pub mod preferences;
@@ -179,6 +180,7 @@ pub enum Message {
     ComposerAction(text_editor::Action),
     SendComposerMessage,
     StartReply(QuotedMessage),
+    ReplyPrivately(QuotedMessage),
     CancelComposerMode,
     TogglePopup(Popup),
     ClosePopup,
@@ -309,6 +311,7 @@ pub struct AppState {
     pub profile_name_draft: String,
     pub profile_about_draft: String,
     pub media_viewer: Option<media_viewer::MediaViewer>,
+    unlisted_chat: Option<ChatSummary>,
     pub memory_stats: MemoryStats,
     pub toast_error: Option<String>,
     pub selection: Option<Selection>,
@@ -535,6 +538,7 @@ impl AppState {
             profile_name_draft: String::new(),
             profile_about_draft: String::new(),
             media_viewer: None,
+            unlisted_chat: None,
             memory_stats: baseline_memory_stats(0, 0),
             toast_error,
             demo_store: None,
@@ -635,7 +639,10 @@ impl AppState {
 
     pub fn active_chat(&self) -> Option<&ChatSummary> {
         let active = self.active_chat_id.as_ref()?;
-        self.chats.iter().find(|c| &c.id == active)
+        self.chats
+            .iter()
+            .find(|c| &c.id == active)
+            .or_else(|| self.unlisted_active_chat())
     }
 
     pub fn active_status(&self) -> Option<&StatusItem> {
@@ -843,6 +850,7 @@ impl AppState {
                 self.composer_mode = ComposerMode::ReplyingTo(quoted);
                 return iced::widget::operation::focus(COMPOSER_ID);
             }
+            Message::ReplyPrivately(quoted) => return self.reply_privately(quoted),
             Message::CancelComposerMode => {
                 self.composer_mode = ComposerMode::Normal;
                 return iced::widget::operation::focus(COMPOSER_ID);
@@ -1638,6 +1646,7 @@ impl AppState {
                 .push(ui_msg);
         }
 
+        self.list_unlisted_chat();
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview = if chat.is_group {
                 format!("You: {text}")
@@ -2824,6 +2833,8 @@ mod tests {
             sender_color_idx: 2,
             preview: "WDS dark palette".to_string(),
             media_badge: None,
+            sender_jid: None,
+            origin_chat: None,
         }));
         state.type_draft("Testing demo reply bubble");
         let _ = state.update(Message::SendComposerMessage);

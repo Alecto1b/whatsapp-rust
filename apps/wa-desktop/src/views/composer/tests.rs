@@ -74,6 +74,8 @@ fn escape_cancels_a_reply_before_anything_else() {
         sender_color_idx: 0,
         preview: "quoted".to_string(),
         media_badge: None,
+        sender_jid: None,
+        origin_chat: None,
     }));
 
     key_in_composer(&mut state, Named::Escape, Modifiers::empty());

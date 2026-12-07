@@ -9,8 +9,8 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, QuotedMessage, ReceiptStatus,
-    StatusItem, UiMessage, avatar_color_index_for,
+    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, StatusItem, UiMessage,
+    avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -18,7 +18,6 @@ use wacore::time::Instant;
 use wacore::types::events::{Event, EventHandler, EventInterest, EventKind};
 use wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use wacore_binary::{Jid, JidExt};
-use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use whatsapp_rust::bot::{Bot, BotHandle};
 use whatsapp_rust::http::UreqHttpClient;
@@ -1437,7 +1436,7 @@ impl BridgeContext {
                     tokio::task::spawn_blocking(move || store.upsert_message(&opt_clone, false))
                         .await;
 
-                let proto = build_outbound_text_proto(&text, reply_to.as_ref(), &jid);
+                let proto = crate::backend::outbound::text_message(&text, reply_to.as_ref(), &jid);
                 match client.send(SendRequest::new(&jid, proto)).await {
                     Ok(sent) => {
                         let server_id: Arc<str> = Arc::from(sent.message_id.as_str());
@@ -2076,21 +2075,6 @@ pub async fn run_bridge(
     }
 }
 
-fn build_outbound_text_proto(
-    text: &str,
-    reply_to: Option<&QuotedMessage>,
-    chat_jid: &Jid,
-) -> wa::Message {
-    let Some(quoted) = reply_to else {
-        return wa::Message::text(text);
-    };
-    let mut ctx = wa::ContextInfo::default();
-    ctx.stanza_id = Some(quoted.message_id.to_string());
-    ctx.remote_jid = Some(chat_jid.to_non_ad_string());
-    ctx.quoted_message = MessageField::some(wa::Message::text(&quoted.preview));
-    wa::Message::text_with_context(text, ctx)
-}
-
 /// Only someone else's message in a group is addressed with its author.
 fn participant_for_delete(chat: &Jid, sender_jid: &str, from_me: bool) -> Option<Jid> {
     (chat.is_group() && !from_me)
@@ -2136,6 +2120,7 @@ mod tests {
     use super::*;
     use wacore::types::events::{BatchOrigin, InboundMessage, MessageBatch};
     use wacore::types::message::{MessageInfo, MessageSource};
+    use waproto::protobuf::MessageField;
 
     fn status_revoke(id: &str, sender: &str) -> Arc<Event> {
         let mut key = wa::MessageKey::default();

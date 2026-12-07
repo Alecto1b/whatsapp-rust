@@ -1665,6 +1665,8 @@ mod tests {
             sender_color_idx: 0,
             preview: "preview".to_string(),
             media_badge,
+            sender_jid: None,
+            origin_chat: None,
         };
         let loaded = [original];
         let id = Arc::clone(&loaded[0].id);
@@ -1696,6 +1698,8 @@ mod tests {
             sender_color_idx: 0,
             preview: "The venue opens at nine".to_string(),
             media_badge: None,
+            sender_jid: None,
+            origin_chat: None,
         });
 
         crate::views::test_support::interact(&mut state, view, |ui| {
@@ -1723,6 +1727,8 @@ mod tests {
             sender_color_idx: 0,
             preview: "Jordan Vale".to_string(),
             media_badge: Some(MediaBadge::Contact),
+            sender_jid: None,
+            origin_chat: None,
         });
 
         crate::views::test_support::interact(&mut state, view, |ui| {

@@ -109,6 +109,8 @@ fn replying_from_the_viewer_closes_it_and_quotes_the_photo() {
         sender_color_idx: 0,
         preview: "Photo".to_string(),
         media_badge: None,
+        sender_jid: None,
+        origin_chat: None,
     };
     act(
         &mut state,

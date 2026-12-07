@@ -429,6 +429,12 @@ pub struct QuotedMessage {
     pub sender_color_idx: usize,
     pub preview: String,
     pub media_badge: Option<MediaBadge>,
+    /// Author of the quoted message, which the recipient needs to attribute the quote.
+    #[serde(default)]
+    pub sender_jid: Option<Arc<str>>,
+    /// Set when the quote comes from another chat, as with a private reply to a group message.
+    #[serde(default)]
+    pub origin_chat: Option<ChatId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
