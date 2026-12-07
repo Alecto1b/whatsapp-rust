@@ -469,6 +469,7 @@ impl AppState {
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
+                view_once_intro_seen: preferences.view_once_intro_seen,
                 ..AccountState::default()
             },
             selection: None,

@@ -7,6 +7,7 @@ mod selectable;
 mod selection_tests;
 mod timeline_cues;
 mod upload_state;
+mod view_once;
 mod visual_media;
 mod voice;
 #[cfg(test)]
@@ -861,7 +862,12 @@ fn message_bubble<'a>(
     );
     let is_visual = matches!(
         &msg.content,
-        MessageContent::Media { attachment, .. } if visual_media::is_visual(attachment.kind)
+        MessageContent::Media { attachment, .. }
+            if visual_media::is_visual(attachment.kind) && !view_once::is_view_once(attachment)
+    );
+    let is_view_once = matches!(
+        &msg.content,
+        MessageContent::Media { attachment, .. } if view_once::is_view_once(attachment)
     );
     let has_inset_card = is_document || msg.quoted.is_some();
     let (padding, inset) = if is_visual {
@@ -935,7 +941,7 @@ fn message_bubble<'a>(
             .padding(side_inset(inset))
             .into(),
         );
-    } else if matches!(msg.content, MessageContent::Text(_)) {
+    } else if matches!(msg.content, MessageContent::Text(_)) || is_view_once {
         sections.push(
             container(
                 row![
@@ -1198,6 +1204,9 @@ fn media_content_view<'a>(
     (playback, spinner_frame): (NotePlayback<'a>, u8),
 ) -> Element<'a, Message> {
     let p = palette(mode);
+    if view_once::is_view_once(attachment) {
+        return view_once::card(mode, msg, attachment, spinner_frame);
+    }
     let card: Element<'a, Message> = match attachment.kind {
         MediaKind::Image | MediaKind::Video => {
             return visual_media::bubble_body(mode, msg, attachment, caption, spinner_frame);
@@ -1677,6 +1686,7 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
             }),
             caption: None,
         };
@@ -1783,6 +1793,7 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
             }),
             caption: None,
         };

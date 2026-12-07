@@ -92,6 +92,7 @@ fn job(path: PathBuf, temp_id: &str) -> MediaSendJob {
         caption: None,
         send_as: SendAs::Document,
         quality: MediaQuality::Standard,
+        view_once: false,
     }
 }
 

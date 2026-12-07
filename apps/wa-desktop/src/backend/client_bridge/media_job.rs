@@ -77,6 +77,7 @@ pub(super) struct MediaSendJob {
     pub caption: Option<String>,
     pub send_as: SendAs,
     pub quality: MediaQuality,
+    pub view_once: bool,
 }
 
 #[derive(Clone)]
@@ -169,11 +170,14 @@ async fn deliver(
         job,
         deps,
         (Arc::clone(&message_id), timestamp),
-        meta.describe(media_send::local_attachment(
-            &job.path,
-            job.send_as,
-            Some(bytes.len() as u64),
-        )),
+        MediaAttachment {
+            view_once: job.view_once,
+            ..meta.describe(media_send::local_attachment(
+                &job.path,
+                job.send_as,
+                Some(bytes.len() as u64),
+            ))
+        },
         ReceiptStatus::Pending,
     );
     let store = deps.store.clone();
@@ -243,15 +247,23 @@ fn outbound_builder(
     mime_type: String,
     meta: MediaMeta,
 ) -> BuildMessage {
-    let (path, caption) = (job.path.clone(), job.caption.clone());
+    let (path, caption, view_once) = (job.path.clone(), job.caption.clone(), job.view_once);
     Box::new(move |upload| {
-        let attachment = meta.describe(uploaded_attachment(kind, &mime_type, &upload, path));
+        let attachment = MediaAttachment {
+            view_once,
+            ..meta.describe(uploaded_attachment(kind, &mime_type, &upload, path))
+        };
         let file_name = attachment
             .file_name
             .clone()
             .unwrap_or_else(|| "attachment".to_string());
         let proto = OutboundMedia::new(kind, &mime_type, &file_name, caption.as_deref(), &meta)
             .into_message(upload);
+        let proto = if view_once {
+            media_send::as_view_once(proto)
+        } else {
+            proto
+        };
         (proto, attachment)
     })
 }

@@ -174,6 +174,7 @@ fn remote_sticker_attachment(
         media_key: Some(media_key?),
         file_sha256: Some(file_sha256?),
         file_enc_sha256,
+        view_once: false,
     })
 }
 

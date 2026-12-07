@@ -1,7 +1,8 @@
 //! The screen between picking files and sending them: one caption per file,
-//! removing and adding files, and the photo quality choice. Like WA Web, each
+//! removing and adding files, the photo quality choice and view once. Like WA Web, each
 //! chat keeps its own selection while the user looks at other chats.
 
+use super::media_send::SendChoice;
 use super::{AppState, Message};
 use crate::backend::client_bridge::local_attachment;
 use crate::backend::media_prep::{PhotoPreview, photo_preview};
@@ -29,9 +30,15 @@ pub struct PreviewItem {
     pub thumb: Option<image::Handle>,
     pub caption: String,
     pub quality: MediaQuality,
+    pub view_once: bool,
 }
 
 impl PreviewItem {
+    /// WA Web offers view once for photos and videos, not for documents.
+    pub fn can_view_once(&self) -> bool {
+        matches!(self.kind, MediaKind::Image | MediaKind::Video)
+    }
+
     pub fn hd_capable(&self) -> bool {
         self.dimensions
             .is_some_and(|(w, h)| w.max(h) >= HD_MIN_SIDE)
@@ -43,6 +50,7 @@ pub enum PreviewPrompt {
     Discard,
     NotHd,
     Quality,
+    ViewOnceIntro,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +88,7 @@ pub enum PreviewAction {
     KeepEditing,
     QualityButton,
     SetQuality(MediaQuality),
+    ToggleViewOnce,
     Send,
 }
 
@@ -127,6 +136,7 @@ fn read_item(path: PathBuf, send_as: SendAs) -> PreviewItem {
         dimensions,
         caption: String::new(),
         quality: MediaQuality::Standard,
+        view_once: false,
         path,
     }
 }
@@ -214,13 +224,17 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return Task::none();
         };
+        let intro_seen = self.account.view_once_intro_seen;
         let Some(preview) = self.active_attach_preview_mut() else {
             return Task::none();
         };
         if preview.prompt.is_some()
             && matches!(
                 action,
-                PreviewAction::Send | PreviewAction::CaptionChanged(_) | PreviewAction::AddMore
+                PreviewAction::Send
+                    | PreviewAction::CaptionChanged(_)
+                    | PreviewAction::AddMore
+                    | PreviewAction::ToggleViewOnce
             )
         {
             return Task::none();
@@ -243,6 +257,20 @@ impl AppState {
                 );
             }
             PreviewAction::Send => self.send_attach_preview(chat_id),
+            PreviewAction::ToggleViewOnce => {
+                let Some(item) = preview.items.get_mut(preview.selected) else {
+                    return Task::none();
+                };
+                if !item.can_view_once() {
+                    return Task::none();
+                }
+                item.view_once = !item.view_once;
+                if item.view_once && !intro_seen {
+                    preview.prompt = Some(PreviewPrompt::ViewOnceIntro);
+                    self.account.view_once_intro_seen = true;
+                    self.save_preferences();
+                }
+            }
             PreviewAction::Discard => {
                 self.attach_previews.remove(&chat_id);
             }
@@ -298,7 +326,10 @@ impl AppState {
                 item.path,
                 caption,
                 preview.send_as,
-                item.quality,
+                SendChoice {
+                    quality: item.quality,
+                    view_once: item.view_once,
+                },
             );
         }
     }

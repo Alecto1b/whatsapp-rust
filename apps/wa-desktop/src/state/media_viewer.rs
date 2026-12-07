@@ -62,7 +62,7 @@ fn shown_file(message: &UiMessage) -> Option<&Path> {
     let MessageContent::Media { attachment, .. } = &message.content else {
         return None;
     };
-    if attachment.kind != MediaKind::Image {
+    if attachment.kind != MediaKind::Image || attachment.view_once {
         return None;
     }
     [&attachment.local_path, &attachment.thumb_path]

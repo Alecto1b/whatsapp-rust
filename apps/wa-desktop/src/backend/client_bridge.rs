@@ -1653,6 +1653,7 @@ impl BridgeContext {
                 caption,
                 send_as,
                 quality,
+                view_once,
                 temp_id,
             } => self.start_media_send(media_job::MediaSendJob {
                 chat_id,
@@ -1661,6 +1662,7 @@ impl BridgeContext {
                 caption,
                 send_as,
                 quality,
+                view_once,
             }),
             BackendCommand::DownloadMedia {
                 chat_id,

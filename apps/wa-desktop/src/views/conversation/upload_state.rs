@@ -59,7 +59,7 @@ fn uploading<'a>(spinner_frame: u8) -> Element<'a, Message> {
         .into()
 }
 
-fn retry(msg: &UiMessage) -> Element<'_, Message> {
+pub(super) fn retry(msg: &UiMessage) -> Element<'_, Message> {
     button(
         row![
             icon(Icon::Refresh, 16.0, Color::WHITE),

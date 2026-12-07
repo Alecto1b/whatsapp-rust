@@ -2973,6 +2973,7 @@ fn extract_content_and_context(
             media_key: img.media_key.clone(),
             file_sha256: img.file_sha256.clone(),
             file_enc_sha256: img.file_enc_sha256.clone(),
+            view_once: img.view_once == Some(true),
         };
         return (
             Some(MessageContent::Media {
@@ -3006,6 +3007,7 @@ fn extract_content_and_context(
             media_key: vid.media_key.clone(),
             file_sha256: vid.file_sha256.clone(),
             file_enc_sha256: vid.file_enc_sha256.clone(),
+            view_once: vid.view_once == Some(true),
         };
         return (
             Some(MessageContent::Media {
@@ -3041,6 +3043,7 @@ fn extract_content_and_context(
             media_key: aud.media_key.clone(),
             file_sha256: aud.file_sha256.clone(),
             file_enc_sha256: aud.file_enc_sha256.clone(),
+            view_once: aud.view_once == Some(true),
         };
         return (
             Some(MessageContent::Media {
@@ -3071,6 +3074,7 @@ fn extract_content_and_context(
             media_key: doc.media_key.clone(),
             file_sha256: doc.file_sha256.clone(),
             file_enc_sha256: doc.file_enc_sha256.clone(),
+            view_once: false,
         };
         return (
             Some(MessageContent::Media {
@@ -3101,6 +3105,7 @@ fn extract_content_and_context(
             media_key: stk.media_key.clone(),
             file_sha256: stk.file_sha256.clone(),
             file_enc_sha256: stk.file_enc_sha256.clone(),
+            view_once: false,
         };
         return (
             Some(MessageContent::Media {
@@ -3277,6 +3282,7 @@ mod tests {
             media_key: None,
             file_sha256: None,
             file_enc_sha256: None,
+            view_once: false,
         };
         let mut message = sample_msg(chat, "m1", 100, true, "");
         message.content = MessageContent::Media {
@@ -3559,6 +3565,7 @@ mod tests {
                     media_key: None,
                     file_sha256: None,
                     file_enc_sha256: None,
+                    view_once: false,
                 }),
                 caption: Some("Architecture".to_string()),
             },

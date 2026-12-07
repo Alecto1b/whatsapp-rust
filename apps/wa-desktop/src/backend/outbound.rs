@@ -218,11 +218,13 @@ pub fn library_sticker_proto(sticker: &StickerItem) -> Result<wa::Message, AppEr
         .ok_or_else(|| AppError::Media("This sticker can't be sent again".to_string()))
 }
 
+/// WA Web never forwards view once media.
 pub fn can_forward(content: &MessageContent) -> bool {
-    matches!(
-        content,
-        MessageContent::Text(_) | MessageContent::Media { .. } | MessageContent::Unsupported(_)
-    )
+    match content {
+        MessageContent::Media { attachment, .. } => !attachment.view_once,
+        MessageContent::Text(_) | MessageContent::Unsupported(_) => true,
+        _ => false,
+    }
 }
 
 /// Rebuilds a sendable body from the cached row, for messages whose original
@@ -382,7 +384,7 @@ pub fn build_media_index(chat_id: ChatId, messages: &[UiMessage]) -> ChatMediaIn
             .into_iter()
             .filter(|message| {
                 matches!(&message.content, MessageContent::Media { attachment, .. }
-                    if kinds.contains(&attachment.kind))
+                    if kinds.contains(&attachment.kind) && !attachment.view_once)
             })
             .take(MEDIA_INDEX_LIMIT)
             .cloned()

@@ -1,11 +1,18 @@
 use super::AppState;
 use crate::backend::client_bridge::local_attachment;
 use crate::model::{
-    BackendCommand, ChatId, MediaKind, MediaQuality, MessageContent, ReceiptStatus, SendAs,
-    UiMessage, avatar_color_index_for,
+    BackendCommand, ChatId, MediaAttachment, MediaKind, MediaQuality, MessageContent,
+    ReceiptStatus, SendAs, UiMessage, avatar_color_index_for,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// How a picked file is sent, as chosen in the send preview.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SendChoice {
+    pub quality: MediaQuality,
+    pub view_once: bool,
+}
 
 impl AppState {
     pub(super) fn handle_send_attachment(
@@ -14,7 +21,7 @@ impl AppState {
         path: PathBuf,
         caption: Option<String>,
         send_as: SendAs,
-        quality: MediaQuality,
+        choice: SendChoice,
     ) {
         self.list_unlisted_chat(&chat_id);
         let demo = self.demo_store.is_some();
@@ -22,7 +29,10 @@ impl AppState {
             .then(|| std::fs::metadata(&path).ok().map(|meta| meta.len()))
             .flatten();
         let content = MessageContent::Media {
-            attachment: Box::new(local_attachment(&path, send_as, size)),
+            attachment: Box::new(MediaAttachment {
+                view_once: choice.view_once,
+                ..local_attachment(&path, send_as, size)
+            }),
             caption: caption.clone(),
         };
         if demo {
@@ -56,7 +66,8 @@ impl AppState {
             path,
             caption,
             send_as,
-            quality,
+            quality: choice.quality,
+            view_once: choice.view_once,
             temp_id,
         });
     }
@@ -113,6 +124,7 @@ fn resend_command(message: &UiMessage) -> Option<BackendCommand> {
         caption: caption.clone(),
         send_as,
         quality: MediaQuality::Standard,
+        view_once: attachment.view_once,
         temp_id: Arc::clone(&message.id),
     })
 }

@@ -381,6 +381,9 @@ pub struct MediaAttachment {
     pub media_key: Option<Vec<u8>>,
     pub file_sha256: Option<Vec<u8>>,
     pub file_enc_sha256: Option<Vec<u8>>,
+    /// Sent to be opened once; WhatsApp Web shows only a labelled bubble for it.
+    #[serde(default)]
+    pub view_once: bool,
 }
 
 /// Who a one-to-one chat is with, as far as this device knows.
@@ -715,6 +718,7 @@ pub enum BackendCommand {
         caption: Option<String>,
         send_as: SendAs,
         quality: MediaQuality,
+        view_once: bool,
         temp_id: Arc<str>,
     },
     DownloadMedia {

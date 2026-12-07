@@ -54,6 +54,7 @@ fn document_attachment(name: &str, mime: &str, bytes: u64) -> MediaAttachment {
         media_key: None,
         file_sha256: None,
         file_enc_sha256: None,
+        view_once: false,
     }
 }
 
@@ -467,6 +468,34 @@ fn render_media_frame_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+
+        let mut state = sized_demo_state("parity_view_once", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        let start = state.messages.len().saturating_sub(3);
+        let receipts = [
+            (MediaKind::Image, ReceiptStatus::Delivered),
+            (MediaKind::Video, ReceiptStatus::Played),
+            (MediaKind::Image, ReceiptStatus::Pending),
+        ];
+        for (message, (kind, receipt)) in state.messages[start..].iter_mut().zip(receipts) {
+            message.from_me = true;
+            message.quoted = None;
+            message.receipt = receipt;
+            message.content = MessageContent::Media {
+                attachment: Box::new(MediaAttachment {
+                    kind,
+                    view_once: true,
+                    local_path: Some(landscape.clone()),
+                    ..document_attachment("once.png", "image/png", 48_128)
+                }),
+                caption: None,
+            };
+        }
+        let path = dir.join(format!(
+            "view_once_bubbles_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
     }
 }
 
@@ -504,18 +533,35 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
     std::fs::write(&pdf, b"%PDF-1.4\n% test\n").expect("write pdf");
 
     let cases = [
-        ("preview_photos", SendAs::Detect, photo_paths, None),
+        (
+            "preview_photos",
+            SendAs::Detect,
+            photo_paths.clone(),
+            vec![],
+        ),
         (
             "preview_document",
             SendAs::Document,
             vec![pdf, files.join("landscape.png")],
-            None,
+            vec![],
         ),
         (
             "preview_discard",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(PreviewAction::Close),
+            vec![PreviewAction::Close],
+        ),
+        (
+            "preview_view_once_intro",
+            SendAs::Detect,
+            photo_paths.clone(),
+            vec![PreviewAction::ToggleViewOnce],
+        ),
+        (
+            "preview_view_once",
+            SendAs::Detect,
+            photo_paths,
+            vec![PreviewAction::ToggleViewOnce, PreviewAction::KeepEditing],
         ),
     ];
     for (name, send_as, paths, then) in cases {
@@ -527,7 +573,7 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
                 items: read_items(paths.clone(), send_as),
             }));
             let _ = state.update(Message::AttachPreview(PreviewAction::Select(0)));
-            if let Some(action) = then.clone() {
+            for action in then.iter().cloned() {
                 let _ = state.update(Message::AttachPreview(action));
             }
             let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
