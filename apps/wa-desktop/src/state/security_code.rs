@@ -125,5 +125,6 @@ mod tests {
 
         let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
         assert_eq!(state.active_security_code(), None);
+        assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
     }
 }

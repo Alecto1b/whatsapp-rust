@@ -70,8 +70,29 @@ fn starting_a_chat_with_a_contact_opens_it_before_any_message() {
     );
 }
 
+fn lookups(commands: &async_channel::Receiver<BackendCommand>) -> Vec<String> {
+    std::iter::from_fn(|| commands.try_recv().ok())
+        .filter_map(|command| match command {
+            BackendCommand::Feature(feature) => match *feature {
+                FeatureCommand::LookUpNumber { digits } => Some(digits),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn answer(digits: &str, chat_id: Result<Option<ChatId>, String>) -> Message {
+    Message::BackendEvent(Box::new(BackendEvent::Feature(Box::new(
+        FeatureEvent::NumberLookedUp {
+            digits: digits.to_string(),
+            chat_id,
+        },
+    ))))
+}
+
 #[test]
-fn a_typed_number_is_looked_up_once_and_offered_when_it_is_on_whatsapp() {
+fn only_the_number_the_user_stops_at_is_looked_up_and_offered() {
     let mut state = new_chat("new-chat-lookup");
     let dir = temp_dir("new-chat-lookup-backend");
     let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
@@ -80,36 +101,23 @@ fn a_typed_number_is_looked_up_once_and_offered_when_it_is_on_whatsapp() {
 
     let _ = state.update(Message::NewChatQueryChanged("+1 555 0109".to_string()));
     let _ = state.update(Message::NewChatQueryChanged("+1 555 01099".to_string()));
+    let _ = state.update(Message::NumberLookupDue("15550109".to_string()));
+    assert!(lookups(&commands).is_empty());
+    let _ = state.update(Message::NumberLookupDue("155501099".to_string()));
     let _ = state.update(Message::NewChatQueryChanged("+1 555 0109 9".to_string()));
-    let lookups: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
-        .filter_map(|command| match command {
-            BackendCommand::Feature(feature) => match *feature {
-                FeatureCommand::LookUpNumber { digits } => Some(digits),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(lookups, ["15550109", "155501099"]);
+    let _ = state.update(Message::NumberLookupDue("155501099".to_string()));
+    assert_eq!(lookups(&commands), ["155501099"]);
     assert_eq!(
         state.typed_number_lookup(),
         Some(("155501099", &NumberLookup::Checking))
     );
 
-    let answer = |digits: &str, chat: Option<&str>| {
-        Message::BackendEvent(Box::new(BackendEvent::Feature(Box::new(
-            FeatureEvent::NumberLookedUp {
-                digits: digits.to_string(),
-                chat_id: chat.map(ChatId::from),
-            },
-        ))))
-    };
-    let _ = state.update(answer("15550109", None));
+    let _ = state.update(answer("15550109", Ok(None)));
     assert_eq!(
         state.typed_number_lookup(),
         Some(("155501099", &NumberLookup::Checking))
     );
-    let _ = state.update(answer("155501099", Some("8800001@lid")));
+    let _ = state.update(answer("155501099", Ok(Some(ChatId::from("8800001@lid")))));
     assert_eq!(
         state.typed_number_lookup(),
         Some((
@@ -117,6 +125,29 @@ fn a_typed_number_is_looked_up_once_and_offered_when_it_is_on_whatsapp() {
             &NumberLookup::OnWhatsApp(ChatId::from("8800001@lid"))
         ))
     );
+}
+
+#[test]
+fn a_failed_lookup_is_retried_and_a_matching_contact_needs_none() {
+    let mut state = new_chat("new-chat-lookup-retry");
+    let dir = temp_dir("new-chat-lookup-retry-backend");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+    state.demo_store = None;
+
+    let typed = "+1 555 010 9999";
+    let _ = state.update(Message::NewChatQueryChanged(typed.to_string()));
+    let _ = state.update(Message::NumberLookupDue("15550109999".to_string()));
+    let _ = state.update(answer("15550109999", Err("Not connected".to_string())));
+    assert_eq!(state.typed_number_lookup(), None);
+    let _ = state.update(Message::NewChatQueryChanged(typed.to_string()));
+    let _ = state.update(Message::NumberLookupDue("15550109999".to_string()));
+    assert_eq!(lookups(&commands), ["15550109999", "15550109999"]);
+
+    let _ = state.update(Message::NewChatQueryChanged("+1 555 0100 555".to_string()));
+    let _ = state.update(Message::NumberLookupDue("15550100555".to_string()));
+    assert_eq!(titles(&state), ["Ada Quill"]);
+    assert!(lookups(&commands).is_empty());
 }
 
 #[test]

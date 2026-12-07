@@ -82,6 +82,12 @@ END;
 "#;
 
 #[derive(QueryableByName)]
+struct TimerRow {
+    #[diesel(sql_type = Nullable<Integer>)]
+    secs: Option<i32>,
+}
+
+#[derive(QueryableByName)]
 struct BlobRow {
     #[diesel(sql_type = Binary)]
     val: Vec<u8>,
@@ -519,6 +525,20 @@ impl UiCacheStore {
             .execute(&mut conn)
             .map_err(database("set_chat_timer"))?;
         Ok(())
+    }
+
+    pub fn chat_timer(&self, chat_id: &ChatId) -> Result<Option<u32>, AppError> {
+        let mut conn = self.conn()?;
+        let rows: Vec<TimerRow> =
+            sql_query("SELECT ephemeral_secs AS secs FROM chats WHERE jid = ?1")
+                .bind::<Text, _>(chat_id.as_str())
+                .load(&mut conn)
+                .map_err(database("chat_timer"))?;
+        Ok(rows
+            .into_iter()
+            .find_map(|row| row.secs)
+            .and_then(|secs| u32::try_from(secs).ok())
+            .filter(|secs| *secs > 0))
     }
 
     pub fn remove_channel(&self, jid: &str) -> Result<(), AppError> {

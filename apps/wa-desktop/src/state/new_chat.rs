@@ -1,14 +1,19 @@
-use super::AppState;
 use super::open_chat::unlisted_chat;
+use super::{AppState, Message};
 use crate::backend::api::FeatureCommand;
 use crate::model::{ChatId, ChatSummary};
+use iced::Task;
 use std::borrow::Cow;
+use std::time::Duration;
 
 const MIN_NUMBER_DIGITS: usize = 7;
 const MAX_NUMBER_DIGITS: usize = 15;
+/// Each lookup asks WhatsApp about a number, so only the one the user stops at is checked.
+const NUMBER_LOOKUP_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NumberLookup {
+    Waiting,
     Checking,
     OnWhatsApp(ChatId),
     NotOnWhatsApp,
@@ -75,36 +80,66 @@ impl AppState {
             .then_some((digits.as_str(), lookup))
     }
 
-    pub(super) fn new_chat_query_changed(&mut self, query: String) {
+    pub(super) fn new_chat_query_changed(&mut self, query: String) -> Task<Message> {
         self.new_chat_query = query;
         let Some(digits) = typed_number(&self.new_chat_query) else {
-            return;
+            return Task::none();
         };
         if self
             .number_lookup
             .as_ref()
             .is_some_and(|(looked_up, _)| looked_up == &digits)
+            || !self.new_chat_people().is_empty()
         {
-            return;
+            return Task::none();
         }
         if self.demo_store.is_some() {
             let chat_id = ChatId::new(format!("{digits}@s.whatsapp.net"));
             self.number_lookup = Some((digits, NumberLookup::OnWhatsApp(chat_id)));
+            return Task::none();
+        }
+        self.number_lookup = Some((digits.clone(), NumberLookup::Waiting));
+        Task::perform(
+            async move {
+                tokio::time::sleep(NUMBER_LOOKUP_DELAY).await;
+                digits
+            },
+            Message::NumberLookupDue,
+        )
+    }
+
+    pub(super) fn number_lookup_due(&mut self, digits: String) {
+        let still_typed = typed_number(&self.new_chat_query).as_deref() == Some(digits.as_str());
+        let waiting = self.number_lookup.as_ref() == Some(&(digits.clone(), NumberLookup::Waiting));
+        if !still_typed || !waiting {
             return;
         }
         self.number_lookup = Some((digits.clone(), NumberLookup::Checking));
         self.send_feature(FeatureCommand::LookUpNumber { digits });
     }
 
-    pub(super) fn number_looked_up(&mut self, digits: String, chat_id: Option<ChatId>) {
+    /// A failed check is forgotten so typing the number again retries it.
+    pub(super) fn number_looked_up(
+        &mut self,
+        digits: String,
+        chat_id: Result<Option<ChatId>, String>,
+    ) {
         let Some((pending, _)) = &self.number_lookup else {
             return;
         };
         if pending != &digits {
             return;
         }
-        let lookup = chat_id.map_or(NumberLookup::NotOnWhatsApp, NumberLookup::OnWhatsApp);
-        self.number_lookup = Some((digits, lookup));
+        self.number_lookup = match chat_id {
+            Ok(chat_id) => Some((
+                digits,
+                chat_id.map_or(NumberLookup::NotOnWhatsApp, NumberLookup::OnWhatsApp),
+            )),
+            Err(error) => {
+                self.toast_error = Some(error);
+                None
+            }
+        };
     }
 }
 

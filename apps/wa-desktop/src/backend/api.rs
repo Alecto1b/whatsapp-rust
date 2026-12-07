@@ -299,7 +299,7 @@ pub enum FeatureEvent {
     ContactsLoaded(Vec<ContactEntry>),
     NumberLookedUp {
         digits: String,
-        chat_id: Option<ChatId>,
+        chat_id: Result<Option<ChatId>, String>,
     },
     ListsLoaded(Vec<ChatList>),
     StatusPosted(StatusItem),

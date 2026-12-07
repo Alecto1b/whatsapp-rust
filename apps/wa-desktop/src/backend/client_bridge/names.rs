@@ -58,15 +58,18 @@ impl BridgeContext {
         }
     }
 
-    pub(super) async fn look_up_number(&self, digits: String) -> Result<(), AppError> {
+    pub(super) async fn look_up_number(&self, digits: String) {
         let pn = Jid::pn(&digits);
-        let chat_id = self.whatsapp_chat_of(&pn).await?;
+        let chat_id = self
+            .whatsapp_chat_of(&pn)
+            .await
+            .map_err(|err| err.to_string());
         self.emit_feature(FeatureEvent::NumberLookedUp { digits, chat_id });
-        Ok(())
     }
 
-    /// The chat of a registered number, filed under its hidden identifier when
-    /// WhatsApp reports one, which is recorded so its messages land in one chat.
+    /// The chat of a registered number: the phone-number chat that already
+    /// holds its history, else its hidden identifier when WhatsApp reports one,
+    /// which is recorded so its messages land in one chat.
     async fn whatsapp_chat_of(&self, pn: &Jid) -> Result<Option<ChatId>, AppError> {
         let found = self
             .connected()?
@@ -81,10 +84,15 @@ impl BridgeContext {
             return Ok(Some(ChatId::new(pn.to_non_ad_string())));
         };
         let lid = lid.to_non_ad_string();
-        let pair = (lid.clone(), pn.to_non_ad_string());
-        self.with_store(move |store| store.save_lid_numbers(&[pair]))
+        let pn = pn.to_non_ad_string();
+        let pair = (lid, pn.clone());
+        let chat = self
+            .with_store(move |store| {
+                store.save_lid_numbers(&[pair])?;
+                store.chat_for_number(&pn)
+            })
             .await?;
-        Ok(Some(ChatId::new(lid)))
+        Ok(Some(chat))
     }
 
     /// Names the sender of a live message the way stored history names them.

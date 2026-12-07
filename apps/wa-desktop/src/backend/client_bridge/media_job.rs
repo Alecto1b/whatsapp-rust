@@ -1,5 +1,5 @@
 use super::BridgeContext;
-use super::dispatch::{off_thread, parse_jid, send_failed};
+use super::dispatch::{off_thread, parse_jid, send_failed, send_options};
 use super::media_send::{self, LocalMedia, MediaMeta, OutboundMedia};
 use super::send::uploaded_attachment;
 use crate::backend::store::UiCacheStore;
@@ -35,7 +35,7 @@ pub(super) trait MediaUploader: Send + Sync {
     fn upload_and_send(
         &self,
         to: Jid,
-        message_id: Arc<str>,
+        options: SendOptions,
         upload: (Vec<u8>, MediaType),
         build: BuildMessage,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>>;
@@ -49,19 +49,17 @@ impl MediaUploader for Client {
     fn upload_and_send(
         &self,
         to: Jid,
-        message_id: Arc<str>,
+        options: SendOptions,
         (bytes, media_type): (Vec<u8>, MediaType),
         build: BuildMessage,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>> {
         Box::pin(async move {
-            let message_id = MessageId::try_from(message_id.as_ref()).map_err(send_failed)?;
             let upload = self
                 .upload(bytes, media_type, UploadOptions::default())
                 .await
                 .map_err(|err| AppError::Media(format!("upload failed: {err}")))?;
             let (message, attachment) = build(upload);
-            let request = SendRequest::new(&to, message)
-                .with_options(SendOptions::default().with_message_id(message_id));
+            let request = SendRequest::new(&to, message).with_options(options);
             let sent = self.send(request).await.map_err(send_failed)?;
             Ok(SentMedia {
                 message: sent.message,
@@ -194,11 +192,17 @@ async fn deliver(
     deps.emit(BackendEvent::MessageUpserted(Box::new(pending)));
     deps.emit(BackendEvent::ChatUpserted(Box::new(summary)));
 
+    let options = send_options(&deps.store, &job.chat_id)
+        .await
+        .with_message_id(
+            MessageId::try_from(message_id.as_ref())
+                .map_err(|err| (send_failed(err), Arc::clone(&message_id)))?,
+        );
     let sent = deps
         .uploader
         .upload_and_send(
             jid,
-            Arc::clone(&message_id),
+            options,
             (bytes, media_type),
             outbound_builder(job, kind, mime_type, meta),
         )

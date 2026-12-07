@@ -1438,7 +1438,11 @@ impl BridgeContext {
                         .await;
 
                 let proto = crate::backend::outbound::text_message(&text, reply_to.as_ref(), &jid);
-                match client.send(SendRequest::new(&jid, proto)).await {
+                let options = dispatch::send_options(&self.store, &chat_id).await;
+                match client
+                    .send(SendRequest::new(&jid, proto).with_options(options))
+                    .await
+                {
                     Ok(sent) => {
                         let server_id: Arc<str> = Arc::from(sent.message_id.as_str());
                         let store = self.store.clone();

@@ -15,6 +15,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use wacore_binary::Jid;
 use waproto::whatsapp as wa;
+use whatsapp_rust::SendOptions;
 use whatsapp_rust::download::MediaType;
 
 const CHAT: &str = "15550100001@s.whatsapp.net";
@@ -26,6 +27,7 @@ struct GatedUploader {
     calls: AtomicUsize,
     ids: AtomicUsize,
     gates: Mutex<HashMap<Vec<u8>, oneshot::Receiver<()>>>,
+    expirations: Mutex<HashMap<Vec<u8>, Option<u32>>>,
 }
 
 impl GatedUploader {
@@ -50,11 +52,15 @@ impl MediaUploader for GatedUploader {
     fn upload_and_send(
         &self,
         _to: Jid,
-        _message_id: Arc<str>,
+        options: SendOptions,
         (bytes, _media_type): (Vec<u8>, MediaType),
         _build: BuildMessage,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.expirations
+            .lock()
+            .expect("expirations")
+            .insert(bytes.clone(), options.ephemeral_expiration);
         let gate = self.gates.lock().expect("gates").remove(&bytes);
         let sent_name = format!("{}.pdf", String::from_utf8_lossy(&bytes));
         Box::pin(async move {
@@ -222,6 +228,46 @@ fn a_delivery_receipt_that_beats_the_send_result_is_kept() {
     });
 
     assert_eq!(stored(&account, &id).receipt, ReceiptStatus::Delivered);
+}
+
+#[test]
+fn a_file_sent_into_a_chat_with_a_timer_carries_the_timer() {
+    let mut account = linked_account("media-timer");
+    let uploader = Arc::new(GatedUploader::default());
+    let open_before = uploader.gate(b"before");
+    let open_after = uploader.gate(b"after");
+    let before = file(&account, "before.pdf", b"before");
+    let after = file(&account, "after.pdf", b"after");
+    let (temp_before, temp_after) = (optimistic_id(1), optimistic_id(2));
+
+    run(async {
+        account
+            .ctx
+            .spawn_media_send(job(before, &temp_before), deps(&account, &uploader));
+        open_before.send(()).expect("gate");
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |e| {
+            confirmed(e, &temp_before).is_some_and(|id| sent(e, &id))
+        })
+        .await;
+        account
+            .ctx
+            .store
+            .set_chat_timer(&ChatId::from(CHAT), 604_800)
+            .expect("timer");
+        account
+            .ctx
+            .spawn_media_send(job(after, &temp_after), deps(&account, &uploader));
+        open_after.send(()).expect("gate");
+        events_until(&account, &mut seen, |e| {
+            confirmed(e, &temp_after).is_some_and(|id| sent(e, &id))
+        })
+        .await;
+    });
+
+    let expirations = uploader.expirations.lock().expect("expirations");
+    assert_eq!(expirations.get(b"before".as_slice()), Some(&None));
+    assert_eq!(expirations.get(b"after".as_slice()), Some(&Some(604_800)));
 }
 
 #[test]

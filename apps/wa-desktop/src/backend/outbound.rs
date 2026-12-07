@@ -22,7 +22,11 @@ pub fn text_message(text: &str, reply_to: Option<&QuotedMessage>, chat: &Jid) ->
     };
     let mut ctx = wa::ContextInfo::default();
     ctx.stanza_id = Some(quoted.message_id.to_string());
-    ctx.participant = quoted.sender_jid.as_deref().map(ToOwned::to_owned);
+    ctx.participant = quoted
+        .sender_jid
+        .as_deref()
+        .filter(|sender| sender.parse::<Jid>().is_ok_and(|jid| !jid.user.is_empty()))
+        .map(ToOwned::to_owned);
     ctx.remote_jid = quoted
         .origin_chat
         .as_ref()
@@ -453,6 +457,13 @@ mod tests {
         let ctx = reply_context(&message);
         assert_eq!(ctx.participant.as_deref(), Some(ALICE));
         assert_eq!(ctx.remote_jid.as_deref(), Some(GROUP));
+    }
+
+    #[test]
+    fn a_quote_whose_author_is_not_an_address_names_no_participant() {
+        let group: Jid = GROUP.parse().expect("group");
+        let message = text_message("Mine", Some(&quote("me", Some(GROUP))), &group);
+        assert_eq!(reply_context(&message).participant, None);
     }
 
     fn card(name: &str, phone: &str) -> ContactCard {

@@ -55,7 +55,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     Arc::from(crate::phone::format_digits(digits)),
                 )))
             }
-            NumberLookup::Checking | NumberLookup::NotOnWhatsApp => None,
+            NumberLookup::Waiting | NumberLookup::Checking | NumberLookup::NotOnWhatsApp => None,
         });
     let (heading, people) = match stranger {
         Some(person) => ("Not in your contacts", vec![person]),

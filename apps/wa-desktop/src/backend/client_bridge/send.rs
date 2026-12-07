@@ -1,5 +1,5 @@
 use super::BridgeContext;
-use super::dispatch::{off_thread, parse_jid, protocol_failed, send_failed};
+use super::dispatch::{off_thread, parse_jid, protocol_failed, send_failed, send_options};
 use crate::backend::api::{
     ContactCard, EventRequest, FeatureEvent, PollRequest, StickerItem, VoiceClip,
 };
@@ -138,8 +138,9 @@ impl BridgeContext {
     ) -> Result<(), AppError> {
         let client = self.connected()?;
         let jid = parse_jid(&chat_id)?;
+        let options = send_options(&self.store, &chat_id).await;
         let sent = client
-            .send(SendRequest::new(&jid, body))
+            .send(SendRequest::new(&jid, body).with_options(options))
             .await
             .map_err(send_failed)?;
         self.publish_outbound(
@@ -171,8 +172,12 @@ impl BridgeContext {
                     .await?
                     .or_else(|| rebuild_message(&source.content))
                     .ok_or_else(|| AppError::Send("This message can't be forwarded".to_string()))?;
+                let options = send_options(&self.store, target).await;
                 let sent = client
-                    .forward_message(jid.clone(), &original)
+                    .send(
+                        SendRequest::new(&jid, original.get_base_message().prepare_for_forward())
+                            .with_options(options),
+                    )
                     .await
                     .map_err(send_failed)?;
                 self.publish_outbound(

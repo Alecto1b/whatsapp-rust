@@ -1,5 +1,5 @@
 use super::{ContactInfoRow, TextRow, UiCacheStore, fallback_display_name, phone_display_from_jid};
-use crate::model::{AppError, PeerIdentity, UiMessage};
+use crate::model::{AppError, ChatId, PeerIdentity, UiMessage};
 use crate::phone::is_phone_number;
 use diesel::prelude::*;
 use diesel::sql_query;
@@ -377,6 +377,14 @@ impl UiCacheStore {
             retitle_all_tx(conn)
         })
         .map_err(|e| AppError::Database(format!("save_lid_numbers: {e}")))
+    }
+
+    /// See [`chat_for_contact_tx`].
+    pub fn chat_for_number(&self, pn: &str) -> Result<ChatId, AppError> {
+        let mut conn = self.conn()?;
+        chat_for_contact_tx(&mut conn, pn)
+            .map(ChatId::new)
+            .map_err(|e| AppError::Database(format!("chat_for_number: {e}")))
     }
 }
 

@@ -207,6 +207,7 @@ pub enum Message {
     MarkAllRead,
     OpenSettingsPage(SettingsPage),
     NewChatQueryChanged(String),
+    NumberLookupDue(String),
     StartChat(ChatId, Arc<str>),
     SendReaction { message_id: Arc<str>, emoji: String },
     RevokeMessage(Arc<str>),
@@ -944,7 +945,8 @@ impl AppState {
                 self.settings_page = page;
                 self.on_settings_page_opened(page);
             }
-            Message::NewChatQueryChanged(query) => self.new_chat_query_changed(query),
+            Message::NewChatQueryChanged(query) => return self.new_chat_query_changed(query),
+            Message::NumberLookupDue(digits) => self.number_lookup_due(digits),
             Message::StartChat(chat_id, title) => return self.open_chat_with(chat_id, title),
             Message::SendReaction { message_id, emoji } => {
                 self.handle_send_reaction(message_id, emoji);
@@ -1355,7 +1357,10 @@ impl AppState {
         self.edit_draft = None;
         self.drafts = Drafts::default();
         self.library.media_index = None;
-        if self.right_drawer == RightDrawerMode::Media {
+        if matches!(
+            self.right_drawer,
+            RightDrawerMode::Media | RightDrawerMode::Encryption | RightDrawerMode::Disappearing
+        ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }
         self.release_capture();

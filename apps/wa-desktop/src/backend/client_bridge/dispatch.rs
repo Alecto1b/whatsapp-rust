@@ -5,7 +5,7 @@ use crate::model::{AppError, BackendEvent, ChatId};
 use std::fmt::Display;
 use std::sync::Arc;
 use wacore_binary::Jid;
-use whatsapp_rust::Client;
+use whatsapp_rust::{Client, SendOptions};
 
 impl BridgeContext {
     pub(super) async fn handle_feature(&self, command: FeatureCommand) {
@@ -52,7 +52,10 @@ impl BridgeContext {
                     .await
             }
             FeatureCommand::RemoveContact { jid } => self.remove_contact(jid).await,
-            FeatureCommand::LookUpNumber { digits } => self.look_up_number(digits).await,
+            FeatureCommand::LookUpNumber { digits } => {
+                self.look_up_number(digits).await;
+                Ok(())
+            }
             FeatureCommand::LoadLists => self.emit_lists().await,
             FeatureCommand::CreateList { name } => self.create_list(name).await,
             FeatureCommand::RenameList { list_id, name } => self.rename_list(list_id, name).await,
@@ -131,6 +134,20 @@ pub(super) async fn off_thread<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| AppError::Backend(format!("background task: {e}")))?
+}
+
+/// A message sent into a chat with a timer must carry it, or it never
+/// disappears on the other devices.
+pub(super) async fn send_options(store: &UiCacheStore, chat_id: &ChatId) -> SendOptions {
+    let (store, chat_id) = (store.clone(), chat_id.clone());
+    match off_thread(move || store.chat_timer(&chat_id)).await {
+        Ok(Some(secs)) => SendOptions::default().with_ephemeral_expiration(secs),
+        Ok(None) => SendOptions::default(),
+        Err(err) => {
+            log::warn!("read chat timer: {err}");
+            SendOptions::default()
+        }
+    }
 }
 
 pub(super) fn parse_jid(chat_id: &ChatId) -> Result<Jid, AppError> {
