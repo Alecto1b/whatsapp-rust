@@ -312,6 +312,7 @@ pub struct AppState {
     pub new_chat_query: String,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
+    pending_chat_timer: Option<(ChatId, crate::backend::api::DisappearingTimer)>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
@@ -544,6 +545,7 @@ impl AppState {
             new_chat_query: String::new(),
             number_lookup: None,
             security_code: None,
+            pending_chat_timer: None,
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             people_photos: Default::default(),
@@ -1131,7 +1133,10 @@ impl AppState {
                     .map(|_| Message::Timeline(floating_date::TimelineAction::Tick)),
             );
         }
-        if self.loading_older_messages || self.has_media_upload_in_flight() {
+        if self.loading_older_messages
+            || self.has_media_upload_in_flight()
+            || self.pending_chat_timer.is_some()
+        {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
                     .map(|_| Message::SpinnerTick),

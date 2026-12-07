@@ -20,6 +20,7 @@ use wacore::types::events::LazyHistorySync;
 use waproto::whatsapp as wa;
 
 mod business;
+mod chat_settings;
 mod extras;
 mod identity;
 mod reactions;
@@ -554,6 +555,7 @@ impl UiCacheStore {
         conn.batch_execute(SCHEMA_SQL)
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
@@ -1404,22 +1406,6 @@ impl UiCacheStore {
         Ok(())
     }
 
-    pub fn update_chat_mute(
-        &self,
-        chat_id: &ChatId,
-        muted: bool,
-        mute_until_ts: Option<i64>,
-    ) -> Result<(), crate::model::AppError> {
-        let mut conn = self.conn()?;
-        sql_query("UPDATE chats SET is_muted = ?2, mute_until_ts = ?3 WHERE jid = ?1")
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Integer, _>(i32::from(muted))
-            .bind::<Nullable<BigInt>, _>(if muted { mute_until_ts } else { None })
-            .execute(&mut conn)
-            .map_err(|e| crate::model::AppError::Database(format!("update_chat_mute: {e}")))?;
-        Ok(())
-    }
-
     pub fn update_chat_lock(
         &self,
         chat_id: &ChatId,
@@ -1927,6 +1913,8 @@ impl UiCacheStore {
             .about_or_description
             .or_else(|| contacts.iter().find_map(|c| c.about.clone()));
         let is_blocked = chat.is_blocked != 0 || contacts.iter().any(|c| c.is_blocked != 0);
+        let can_change_settings = chat_settings::can_change_settings_tx(&mut conn, chat_id)
+            .map_err(|e| crate::model::AppError::Database(format!("group access: {e}")))?;
 
         Ok(Some(ChatDetails {
             chat_id: ChatId::new(chat.jid),
@@ -1943,6 +1931,7 @@ impl UiCacheStore {
             participants,
             shared_media_thumbs,
             shared_media_count: shared_media_count.max(0) as u32,
+            can_change_settings,
         }))
     }
 
@@ -3206,7 +3195,13 @@ fn extract_quoted_message(ctx: &wa::ContextInfo) -> Option<QuotedMessage> {
 mod tests {
     use super::*;
 
-    fn sample_msg(chat: &str, id: &str, ts: i64, from_me: bool, text: &str) -> UiMessage {
+    pub(super) fn sample_msg(
+        chat: &str,
+        id: &str,
+        ts: i64,
+        from_me: bool,
+        text: &str,
+    ) -> UiMessage {
         let sender = if from_me {
             "15550000000@s.whatsapp.net"
         } else {

@@ -16,14 +16,45 @@ impl AppState {
     }
 
     pub(super) fn set_chat_timer(&mut self, chat_id: ChatId, timer: DisappearingTimer) {
+        let allowed = self
+            .active_details
+            .as_ref()
+            .is_some_and(|details| details.chat_id == chat_id && details.can_change_settings);
+        if !allowed || self.active_chat_timer() == Some(timer) {
+            return;
+        }
         if self.demo_store.is_some() {
             self.chat_timer_changed(&chat_id, timer);
             return;
         }
+        self.pending_chat_timer = Some((chat_id.clone(), timer));
         self.send_feature(FeatureCommand::SetChatTimer { chat_id, timer });
     }
 
+    /// The timer the user picked for the open chat that WhatsApp has not confirmed yet.
+    pub fn pending_chat_timer(&self) -> Option<DisappearingTimer> {
+        let (chat_id, timer) = self.pending_chat_timer.as_ref()?;
+        (self.active_chat_id.as_ref() == Some(chat_id)).then_some(*timer)
+    }
+
+    pub fn can_change_chat_timer(&self) -> bool {
+        self.active_details
+            .as_ref()
+            .is_some_and(|details| details.can_change_settings)
+    }
+
+    pub(super) fn chat_timer_failed(&mut self, chat_id: &ChatId) {
+        if self
+            .pending_chat_timer
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == chat_id)
+        {
+            self.pending_chat_timer = None;
+        }
+    }
+
     pub(super) fn chat_timer_changed(&mut self, chat_id: &ChatId, timer: DisappearingTimer) {
+        self.chat_timer_failed(chat_id);
         if let Some(details) = self.active_details.as_mut()
             && &details.chat_id == chat_id
         {
@@ -38,8 +69,8 @@ mod tests {
     use crate::backend::api::{DisappearingTimer, FeatureCommand, FeatureEvent};
     use crate::backend::test_support::temp_dir;
     use crate::model::{BackendCommand, BackendEvent, ChatId, RightDrawerMode, ThemeMode};
-    use crate::state::Message;
     use crate::state::demo_seed::CHAT_OWEN;
+    use crate::state::{AppState, Message};
     use crate::views::test_support::demo_state_with;
 
     #[test]
@@ -71,6 +102,7 @@ mod tests {
         });
         assert!(sent);
         assert_eq!(state.active_chat_timer(), Some(DisappearingTimer::Off));
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::Week));
 
         let confirmed = |chat: &str, timer| {
             Message::BackendEvent(Box::new(BackendEvent::Feature(Box::new(
@@ -87,7 +119,72 @@ mod tests {
         assert_eq!(state.active_chat_timer(), Some(DisappearingTimer::Off));
         let _ = state.update(confirmed(CHAT_OWEN, DisappearingTimer::Week));
         assert_eq!(state.active_chat_timer(), Some(DisappearingTimer::Week));
+        assert_eq!(state.pending_chat_timer(), None);
         let _ = state.update(confirmed(CHAT_OWEN, DisappearingTimer::Off));
         assert_eq!(state.active_chat_timer(), Some(DisappearingTimer::Off));
+    }
+
+    fn live_owen_timer(label: &str) -> (AppState, async_channel::Receiver<BackendCommand>) {
+        let mut state = demo_state_with(label, ThemeMode::Dark, false);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        if let Some(details) = state.active_details.as_mut() {
+            details.ephemeral_secs = None;
+        }
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(&format!("{label}-backend")))
+                .expect("backend");
+        state.backend = Some(backend);
+        state.demo_store = None;
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
+        (state, commands)
+    }
+
+    fn timer_requests(commands: &async_channel::Receiver<BackendCommand>) -> usize {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| {
+                matches!(command, BackendCommand::Feature(feature)
+                    if matches!(**feature, FeatureCommand::SetChatTimer { .. }))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_refused_timer_change_goes_back_to_the_timer_the_chat_had() {
+        let (mut state, commands) = live_owen_timer("chat-timer-refused");
+        let _ = state.update(Message::SetChatTimer(
+            ChatId::from(CHAT_OWEN),
+            DisappearingTimer::Day,
+        ));
+        assert_eq!(timer_requests(&commands), 1);
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::Day));
+
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
+            Box::new(FeatureEvent::ChatTimerFailed {
+                chat_id: ChatId::from(CHAT_OWEN),
+            }),
+        ))));
+        assert_eq!(state.pending_chat_timer(), None);
+        assert_eq!(state.active_chat_timer(), Some(DisappearingTimer::Off));
+    }
+
+    #[test]
+    fn a_member_who_is_not_an_admin_cannot_change_a_locked_group_timer() {
+        let (mut state, commands) = live_owen_timer("chat-timer-locked");
+        if let Some(details) = state.active_details.as_mut() {
+            details.can_change_settings = false;
+        }
+        let mut ui = iced_test::simulator(crate::views::disappearing_drawer::view(&state));
+        assert!(
+            ui.find(DisappearingTimer::Off.label()).is_ok(),
+            "the current timer is shown as plain text"
+        );
+        drop(ui);
+        let _ = state.update(Message::SetChatTimer(
+            ChatId::from(CHAT_OWEN),
+            DisappearingTimer::Day,
+        ));
+        assert_eq!(timer_requests(&commands), 0);
+        assert_eq!(state.pending_chat_timer(), None);
     }
 }

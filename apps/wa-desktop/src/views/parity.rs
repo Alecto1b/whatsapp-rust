@@ -628,6 +628,17 @@ fn render_new_chat_snapshots() {
         let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
         let path = dir.join(format!("chat_timer_{}x{}_{theme_name}.png", size.0, size.1));
         render_png(&state, size, &path).expect("render");
+        let mut locked = sized_demo_state("parity_chat_timer_locked", theme, true, size);
+        let _ = locked.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        let _ = locked.update(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
+        if let Some(details) = locked.active_details.as_mut() {
+            details.can_change_settings = false;
+        }
+        let path = dir.join(format!(
+            "chat_timer_locked_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&locked, size, &path).expect("render");
         let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::Encryption));
         let path = dir.join(format!(
             "security_code_{}x{}_{theme_name}.png",

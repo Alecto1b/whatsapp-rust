@@ -559,6 +559,8 @@ pub struct ChatDetails {
     pub participants: Vec<GroupParticipantInfo>,
     pub shared_media_thumbs: Vec<MediaThumbItem>,
     pub shared_media_count: u32,
+    /// False in a group whose settings only admins may change when the user is not one.
+    pub can_change_settings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

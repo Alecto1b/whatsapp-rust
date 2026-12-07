@@ -1,3 +1,4 @@
+use super::spinner::ring;
 use super::{FONT_MEDIUM, header_button};
 use crate::backend::api::DisappearingTimer;
 use crate::model::RightDrawerMode;
@@ -13,11 +14,14 @@ const PICK_ORDER: [DisappearingTimer; 4] = [
     DisappearingTimer::Off,
 ];
 const ILLUSTRATION_SIZE: f32 = 96.0;
+const PENDING_RING: f32 = 18.0;
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
     let current = state.active_chat_timer();
+    let pending = state.pending_chat_timer();
+    let can_change = state.can_change_chat_timer();
 
     let header = container(
         row![
@@ -47,33 +51,51 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .size(typography::SECTION_TITLE)
             .font(FONT_MEDIUM)
             .color(p.text_primary),
-        text(
+        text(format!(
             "For more privacy and storage, all new messages will disappear from this chat \
-             for everyone after the selected duration, except when kept. Anyone in the chat \
-             can change this setting."
-        )
+             for everyone after the selected duration, except when kept. {}",
+            if can_change {
+                "Anyone in the chat can change this setting."
+            } else {
+                "Only admins can change this setting."
+            }
+        ))
         .size(typography::CHAT_PREVIEW)
         .color(p.text_secondary),
     ]
     .spacing(spacing::SM);
 
-    let options = state.active_chat_id.as_ref().map(|chat_id| {
-        column(PICK_ORDER.into_iter().map(|timer| {
-            let chat_id = chat_id.clone();
-            container(
-                radio(timer.label(), timer, current, move |picked| {
+    let options: Option<Element<'_, Message>> = match (&state.active_chat_id, can_change) {
+        (Some(chat_id), true) => Some(
+            column(PICK_ORDER.into_iter().map(|timer| {
+                let chat_id = chat_id.clone();
+                let choice = radio(timer.label(), timer, pending.or(current), move |picked| {
                     Message::SetChatTimer(chat_id.clone(), picked)
                 })
                 .size(20.0)
                 .spacing(spacing::LG)
                 .text_size(typography::MESSAGE_BODY)
                 .width(Length::Fill)
-                .style(styles::radio(mode)),
+                .style(styles::radio(mode));
+                let waiting = (pending == Some(timer))
+                    .then(|| ring(p.accent, PENDING_RING, state.spinner_frame));
+                container(row![choice].push(waiting).align_y(Alignment::Center))
+                    .padding(Padding::from([spacing::MD, 0.0]))
+                    .into()
+            }))
+            .into(),
+        ),
+        (Some(_), false) => Some(
+            container(
+                text(current.unwrap_or(DisappearingTimer::Off).label())
+                    .size(typography::MESSAGE_BODY)
+                    .color(p.text_primary),
             )
             .padding(Padding::from([spacing::MD, 0.0]))
-            .into()
-        }))
-    });
+            .into(),
+        ),
+        (None, _) => None,
+    };
 
     let body = column![
         intro,

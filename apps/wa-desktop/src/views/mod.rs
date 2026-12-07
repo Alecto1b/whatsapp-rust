@@ -8,7 +8,7 @@ mod connection_banner;
 pub mod conversation;
 mod conversation_dialogs;
 mod dialogs;
-mod disappearing_drawer;
+pub(crate) mod disappearing_drawer;
 mod ellipsis;
 mod emoji_panel;
 mod empty_shortcuts;

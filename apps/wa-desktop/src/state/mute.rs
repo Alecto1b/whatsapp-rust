@@ -1,6 +1,6 @@
 use super::AppState;
 use super::chats::LibraryDialog;
-use crate::model::{BackendCommand, ChatId, ChatMute};
+use crate::model::{BackendCommand, ChatId, ChatMute, ChatSummary};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
@@ -50,7 +50,7 @@ pub enum MuteAction {
 impl AppState {
     /// Unmuting is immediate; muting asks for how long first.
     pub(super) fn toggle_mute_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter().find(|c| c.id == chat_id) else {
+        let Some(chat) = self.known_chat_mut(&chat_id) else {
             return;
         };
         if chat.is_muted_at(wacore::time::now_secs()) {
@@ -80,8 +80,17 @@ impl AppState {
         }
     }
 
+    /// A chat opened from New chat is not in the list until its first message, yet it can be
+    /// muted already.
+    fn known_chat_mut(&mut self, chat_id: &ChatId) -> Option<&mut ChatSummary> {
+        self.chats
+            .iter_mut()
+            .chain(self.unlisted_chat.iter_mut())
+            .find(|c| &c.id == chat_id)
+    }
+
     fn apply_mute(&mut self, chat_id: ChatId, mute: ChatMute) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+        let Some(chat) = self.known_chat_mut(&chat_id) else {
             return;
         };
         let (muted, until) = match mute {
@@ -130,7 +139,7 @@ mod tests {
         }
     }
 
-    fn owen(state: &AppState) -> &crate::model::ChatSummary {
+    fn owen(state: &AppState) -> &ChatSummary {
         state
             .chats
             .iter()
@@ -209,5 +218,35 @@ mod tests {
         let _ = state.update(Message::ToggleMuteChat(chat_id));
 
         assert!(matches!(state.library.dialog, Some(LibraryDialog::Mute(_))));
+    }
+
+    #[test]
+    fn a_chat_muted_before_its_first_message_stays_muted_once_listed() {
+        let mut state = demo_state_with("mute_unlisted", ThemeMode::Light, false);
+        let dir = temp_dir("mute_unlisted_backend");
+        let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+        state.backend = Some(backend);
+        state.demo_store = None;
+        state.config.demo_mode = DemoMode::Live;
+        let chat_id = ChatId::from("15550100042@s.whatsapp.net");
+        let _ = state.update(Message::StartChat(chat_id.clone(), "Noor".into()));
+        assert!(!state.chats.iter().any(|chat| chat.id == chat_id));
+
+        let _ = state.update(Message::ToggleMuteChat(chat_id.clone()));
+        press(&mut state, "Always");
+        press(&mut state, "Mute");
+        let muted = std::iter::from_fn(|| commands.try_recv().ok()).any(|command| {
+            matches!(command, BackendCommand::SetMute { chat_id: ref sent, mute: ChatMute::Always }
+                if *sent == chat_id)
+        });
+        assert!(muted);
+
+        crate::views::test_support::send_text(&mut state, "hello");
+        let listed = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .expect("listed after the first message");
+        assert!(listed.is_muted_at(wacore::time::now_secs()));
     }
 }

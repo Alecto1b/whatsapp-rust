@@ -322,6 +322,9 @@ pub enum FeatureEvent {
         chat_id: ChatId,
         timer: DisappearingTimer,
     },
+    ChatTimerFailed {
+        chat_id: ChatId,
+    },
     SecurityCodeLoaded {
         chat_id: ChatId,
         code: Result<Arc<str>, String>,
