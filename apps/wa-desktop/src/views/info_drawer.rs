@@ -47,6 +47,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::ChatInfo => chat_info_view(state),
         RightDrawerMode::Media => media_panel::drawer(state),
         RightDrawerMode::Disappearing => super::disappearing_drawer::view(state),
+        RightDrawerMode::Encryption => super::encryption_drawer::view(state),
     };
 
     container(body)
@@ -711,16 +712,20 @@ fn quick_settings_section<'a>(
     .style(styles::drawer_row_button(mode))
     .on_press(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
 
-    let encryption_row = container(
+    let encryption_row = button(
         row![
             icon(Icon::Lock, 18.0, p.text_secondary),
             column![
                 text("Encryption")
                     .size(typography::MESSAGE_BODY)
                     .color(p.text_primary),
-                text("Messages are end-to-end encrypted.")
-                    .size(typography::CONV_SUBTITLE)
-                    .color(p.text_secondary),
+                text(if chat.is_group {
+                    "Messages are end-to-end encrypted."
+                } else {
+                    "Messages are end-to-end encrypted. Click to verify."
+                })
+                .size(typography::CONV_SUBTITLE)
+                .color(p.text_secondary),
             ]
             .spacing(spacing::XXS)
             .width(Length::Fill),
@@ -730,7 +735,11 @@ fn quick_settings_section<'a>(
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding(Padding::from([10.0, spacing::SM]));
+    .padding(Padding::from([10.0, spacing::SM]))
+    .style(styles::drawer_row_button(mode))
+    .on_press_maybe(
+        (!chat.is_group).then_some(Message::ToggleRightDrawer(RightDrawerMode::Encryption)),
+    );
 
     let favourite_row = button(
         row![

@@ -24,6 +24,7 @@ pub mod preferences;
 mod preload;
 pub(crate) mod read_receipts;
 pub mod recording;
+pub mod security_code;
 pub mod selection;
 mod session_end;
 pub mod shortcuts;
@@ -302,6 +303,7 @@ pub struct AppState {
     pub animation_frame: u8,
     pub new_chat_query: String,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
+    security_code: Option<(ChatId, security_code::SecurityCode)>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
@@ -530,6 +532,7 @@ impl AppState {
             animation_frame: 0,
             new_chat_query: String::new(),
             number_lookup: None,
+            security_code: None,
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             people_photos: Default::default(),
@@ -1870,6 +1873,9 @@ impl AppState {
             return;
         }
         self.right_drawer = mode;
+        if matches!(mode, RightDrawerMode::Encryption) {
+            self.request_security_code();
+        }
         if matches!(mode, RightDrawerMode::ChatInfo)
             && self.active_details.is_none()
             && let Some(chat_id) = self.active_chat_id.clone()

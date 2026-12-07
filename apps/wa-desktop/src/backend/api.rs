@@ -259,6 +259,9 @@ pub enum FeatureCommand {
         chat_id: ChatId,
         timer: DisappearingTimer,
     },
+    LoadSecurityCode {
+        chat_id: ChatId,
+    },
     SetProfilePhoto {
         path: PathBuf,
     },
@@ -292,6 +295,10 @@ pub enum FeatureEvent {
     ChatTimerChanged {
         chat_id: ChatId,
         timer: DisappearingTimer,
+    },
+    SecurityCodeLoaded {
+        chat_id: ChatId,
+        code: Result<Arc<str>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
 }

@@ -92,6 +92,10 @@ impl BridgeContext {
             FeatureCommand::SetChatTimer { chat_id, timer } => {
                 self.set_chat_timer(chat_id, timer).await
             }
+            FeatureCommand::LoadSecurityCode { chat_id } => {
+                self.load_security_code(chat_id).await;
+                Ok(())
+            }
             FeatureCommand::SetProfilePhoto { path } => self.set_profile_photo(path).await,
         }
     }

@@ -12,6 +12,7 @@ mod disappearing_drawer;
 mod ellipsis;
 mod emoji_panel;
 mod empty_shortcuts;
+mod encryption_drawer;
 pub mod geometry;
 pub mod info_drawer;
 mod media_panel;
@@ -624,6 +625,7 @@ mod tests {
                     RightDrawerMode::SearchInChat,
                     RightDrawerMode::Media,
                     RightDrawerMode::Disappearing,
+                    RightDrawerMode::Encryption,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [

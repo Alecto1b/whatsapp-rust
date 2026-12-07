@@ -8,6 +8,7 @@ use crate::backend::media_prep::prepare_profile_photo;
 use crate::model::{AppError, ChatId};
 use std::path::PathBuf;
 use std::sync::Arc;
+use whatsapp_rust::SecurityCodeVersion;
 
 impl BridgeContext {
     pub(super) async fn emit_privacy(&self) -> Result<(), AppError> {
@@ -97,6 +98,30 @@ impl BridgeContext {
         off_thread(move || store.set_chat_timer(&stored, timer.secs())).await?;
         self.emit_feature(FeatureEvent::ChatTimerChanged { chat_id, timer });
         Ok(())
+    }
+
+    pub(super) async fn load_security_code(&self, chat_id: ChatId) {
+        let code = self
+            .security_code(&chat_id)
+            .await
+            .map_err(|error| error.to_string());
+        self.emit_feature(FeatureEvent::SecurityCodeLoaded { chat_id, code });
+    }
+
+    async fn security_code(&self, chat_id: &ChatId) -> Result<Arc<str>, AppError> {
+        let client = self.connected()?;
+        let peer = parse_jid(chat_id)?;
+        let version = if peer.is_lid() {
+            SecurityCodeVersion::V4
+        } else {
+            SecurityCodeVersion::V3
+        };
+        let code = client
+            .signal()
+            .security_code(&peer, version)
+            .await
+            .map_err(protocol_failed)?;
+        Ok(Arc::from(code))
     }
 
     pub(super) async fn set_profile_photo(&self, path: PathBuf) -> Result<(), AppError> {
