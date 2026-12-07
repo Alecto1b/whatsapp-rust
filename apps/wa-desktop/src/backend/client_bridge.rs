@@ -37,6 +37,7 @@ mod media_job;
 #[cfg(test)]
 mod media_job_tests;
 mod media_send;
+mod mute;
 mod names;
 mod older_history;
 mod own_photo;
@@ -1809,27 +1810,7 @@ impl BridgeContext {
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
             }
-            BackendCommand::ToggleMute { chat_id, muted } => {
-                if let Some(ref client) = self.client
-                    && let Ok(jid) = chat_id.as_str().parse::<Jid>()
-                {
-                    let res = if muted {
-                        client.chat_actions().mute_chat(&jid).await
-                    } else {
-                        client.chat_actions().unmute_chat(&jid).await
-                    };
-                    if let Err(err) = res {
-                        self.emit_error(AppError::Protocol(format!("mute chat: {err}")));
-                        return true;
-                    }
-                }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_mute(&cid, muted, None))
-                        .await;
-                self.emit_chat_upserted(&chat_id).await;
-            }
+            BackendCommand::SetMute { chat_id, mute } => self.set_mute(chat_id, mute).await,
             BackendCommand::ToggleArchive { chat_id, archived } => {
                 if let Some(ref client) = self.client
                     && let Ok(jid) = chat_id.as_str().parse::<Jid>()

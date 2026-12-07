@@ -14,6 +14,7 @@ pub mod floating_date;
 pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
+pub mod mute;
 pub mod notifications;
 mod people_photos;
 pub mod playback;
@@ -217,6 +218,7 @@ pub enum Message {
     SubmitSearchInChat,
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
+    Mute(mute::MuteAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
     ToggleMarkUnread(ChatId),
@@ -952,7 +954,8 @@ impl AppState {
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
             Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),
-            Message::ToggleMuteChat(chat_id) => self.handle_toggle_mute_chat(chat_id),
+            Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
+            Message::Mute(action) => self.handle_mute(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
             Message::ToggleMarkUnread(chat_id) => self.handle_toggle_mark_unread(chat_id),
@@ -1919,28 +1922,6 @@ impl AppState {
         }
         if !self.is_demo_mode() {
             self.send_backend(BackendCommand::TogglePin { chat_id, pinned });
-        }
-    }
-
-    fn handle_toggle_mute_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
-            return;
-        };
-        chat.is_muted = !chat.is_muted;
-        let muted = chat.is_muted;
-
-        if let Some(details) = &mut self.active_details
-            && details.chat_id == chat_id
-        {
-            details.is_muted = muted;
-        }
-        if let Some(store) = &mut self.demo_store
-            && let Some(details) = store.details_by_chat.get_mut(&chat_id)
-        {
-            details.is_muted = muted;
-        }
-        if !self.is_demo_mode() {
-            self.send_backend(BackendCommand::ToggleMute { chat_id, muted });
         }
     }
 

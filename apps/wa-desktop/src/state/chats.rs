@@ -32,6 +32,7 @@ pub enum LibraryDialog {
     AssignLists(ChatId),
     NewList,
     PickChat { purpose: PickPurpose, query: String },
+    Mute(super::mute::MuteDialog),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

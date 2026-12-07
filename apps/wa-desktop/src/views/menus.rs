@@ -146,7 +146,11 @@ fn chat_entries(chat: &ChatSummary, saved: Option<bool>) -> impl Iterator<Item =
         ),
         MenuEntry::new(
             Icon::Mute,
-            toggle_label(chat.is_muted, "Unmute notifications", "Mute notifications"),
+            toggle_label(
+                chat.is_muted_at(wacore::time::now_secs()),
+                "Unmute notifications",
+                "Mute notifications",
+            ),
             Message::ToggleMuteChat(id.clone()),
         ),
         MenuEntry::new(

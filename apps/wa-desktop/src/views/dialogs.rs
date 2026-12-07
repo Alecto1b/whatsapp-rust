@@ -2,9 +2,11 @@
 
 use super::avatar::{AvatarSubject, avatar};
 use super::ellipsis::ellipsis;
+use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{ChatId, ChatSummary, ThemeMode};
 use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
+use crate::state::mute::{MuteAction, MuteDialog, MuteDuration};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{
@@ -24,6 +26,7 @@ pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
         LibraryDialog::AssignLists(chat_id) => assign_lists(state, chat_id),
         LibraryDialog::NewList => new_list(mode, &state.library.new_list_name),
         LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
+        LibraryDialog::Mute(dialog) => mute_dialog(mode, dialog),
     })
 }
 
@@ -260,6 +263,38 @@ fn assign_lists<'a>(state: &'a AppState, chat_id: &'a ChatId) -> Element<'a, Mes
             close_row(mode, "Done"),
         ]
         .spacing(spacing::MD),
+    )
+}
+
+fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
+    let p = palette(mode);
+    let choices = MuteDuration::ALL.into_iter().map(|duration| {
+        button(
+            row![
+                check_indicator(mode, duration == dialog.duration, true),
+                text(duration.label())
+                    .size(typography::MESSAGE_BODY)
+                    .color(p.text_primary),
+            ]
+            .spacing(spacing::LG)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::SM, 0.0]))
+        .style(styles::menu_item_button(mode))
+        .on_press(Message::Mute(MuteAction::Choose(duration)))
+        .into()
+    });
+    let buttons = row![
+        space::horizontal(),
+        secondary(mode, "Cancel", Message::Chats(ChatsAction::CloseDialog)),
+        primary(mode, "Mute", Some(Message::Mute(MuteAction::Confirm))),
+    ]
+    .spacing(spacing::SM);
+    modal(
+        mode,
+        "Mute notifications",
+        column![column(choices), buttons].spacing(spacing::MD),
     )
 }
 

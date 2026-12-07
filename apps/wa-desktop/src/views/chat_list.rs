@@ -424,7 +424,8 @@ fn chat_row_item<'a>(
     );
 
     let unread = chat.unread_count > 0;
-    let timestamp_color = if unread && !chat.is_muted {
+    let muted = chat.is_muted_at(now_ts);
+    let timestamp_color = if unread && !muted {
         p.accent
     } else {
         p.text_secondary
@@ -442,7 +443,7 @@ fn chat_row_item<'a>(
 
     let bottom_line = row![
         chat_preview_segment(mode, chat, draft),
-        row(trailing_meta(mode, chat))
+        row(trailing_meta(mode, chat, muted))
             .spacing(spacing::XS)
             .align_y(Alignment::Center),
     ]
@@ -476,33 +477,31 @@ fn chat_row_item<'a>(
     .style(styles::chat_row(mode, selected))
     .on_press(Message::SelectChat(chat.id.clone()));
 
-    hover(card, hover_actions(mode, chat, selected))
+    hover(card, hover_actions(mode, chat, selected, muted))
 }
 
-fn trailing_meta<'a>(mode: ThemeMode, chat: &ChatSummary) -> Vec<Element<'a, Message>> {
+fn trailing_meta<'a>(
+    mode: ThemeMode,
+    chat: &ChatSummary,
+    muted: bool,
+) -> Vec<Element<'a, Message>> {
     let p = palette(mode);
-    let muted = chat
-        .is_muted
-        .then(|| Element::from(icon(Icon::Mute, 14.0, p.text_muted)));
+    let muted_icon = muted.then(|| Element::from(icon(Icon::Mute, 14.0, p.text_muted)));
     let pinned = chat
         .is_pinned
         .then(|| Element::from(icon(Icon::Pin, 14.0, p.text_muted)));
-    let unread = (chat.unread_count > 0).then(|| unread_badge(mode, chat));
-    [muted, pinned, unread].into_iter().flatten().collect()
+    let unread = (chat.unread_count > 0).then(|| unread_badge(mode, chat, muted));
+    [muted_icon, pinned, unread].into_iter().flatten().collect()
 }
 
-fn unread_badge<'a>(mode: ThemeMode, chat: &ChatSummary) -> Element<'a, Message> {
+fn unread_badge<'a>(mode: ThemeMode, chat: &ChatSummary, muted: bool) -> Element<'a, Message> {
     let p = palette(mode);
     let label = if chat.unread_count > 99 {
         "99+".to_string()
     } else {
         chat.unread_count.to_string()
     };
-    let foreground = if chat.is_muted {
-        p.text_primary
-    } else {
-        p.on_accent
-    };
+    let foreground = if muted { p.text_primary } else { p.on_accent };
     let badge = container(
         text(label)
             .size(typography::UNREAD_BADGE)
@@ -512,7 +511,7 @@ fn unread_badge<'a>(mode: ThemeMode, chat: &ChatSummary) -> Element<'a, Message>
     .center_x(Length::Shrink)
     .center_y(Length::Fixed(20.0))
     .padding(Padding::from([0.0, 6.0]));
-    if chat.is_muted {
+    if muted {
         badge.style(styles::unread_badge_muted(mode)).into()
     } else {
         badge.style(styles::unread_badge(mode)).into()
@@ -520,14 +519,19 @@ fn unread_badge<'a>(mode: ThemeMode, chat: &ChatSummary) -> Element<'a, Message>
 }
 
 /// Floats over the end of the preview line, so hovering never moves the row.
-fn hover_actions<'a>(mode: ThemeMode, chat: &ChatSummary, selected: bool) -> Element<'a, Message> {
+fn hover_actions<'a>(
+    mode: ThemeMode,
+    chat: &ChatSummary,
+    selected: bool,
+    muted: bool,
+) -> Element<'a, Message> {
     let p = palette(mode);
     let chevron = button(icon(Icon::ChevronDown, CHEVRON_SIZE, p.text_secondary))
         .padding(0)
         .style(styles::text_link_button(mode))
         .on_press(Message::TogglePopup(Popup::ChatRowMenu(chat.id.clone())));
     let cluster = container(
-        row(trailing_meta(mode, chat))
+        row(trailing_meta(mode, chat, muted))
             .push(chevron)
             .spacing(spacing::XS)
             .align_y(Alignment::Center),

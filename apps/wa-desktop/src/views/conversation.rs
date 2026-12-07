@@ -322,7 +322,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     .spacing(spacing::XS)
     .align_y(Alignment::Center);
 
-    if chat.is_muted {
+    if chat.is_muted_at(wacore::time::now_secs()) {
         title_row = title_row.push(icon(Icon::Mute, 14.0, p.text_muted));
     }
 
