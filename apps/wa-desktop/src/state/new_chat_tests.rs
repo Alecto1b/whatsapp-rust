@@ -151,6 +151,26 @@ fn a_failed_lookup_is_retried_and_a_matching_contact_needs_none() {
 }
 
 #[test]
+fn a_number_shortened_before_its_check_is_checked_once_typed_again() {
+    let mut state = new_chat("new-chat-lookup-shortened");
+    let dir = temp_dir("new-chat-lookup-shortened-backend");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.backend = Some(backend);
+    state.demo_store = None;
+
+    let _ = state.update(Message::NewChatQueryChanged("4420791".to_string()));
+    let _ = state.update(Message::NewChatQueryChanged("442079".to_string()));
+    let _ = state.update(Message::NumberLookupDue("4420791".to_string()));
+    let retyped = state.update(Message::NewChatQueryChanged("4420791".to_string()));
+    assert!(
+        retyped.units() > 0,
+        "typing the number again waits for a new check"
+    );
+    let _ = state.update(Message::NumberLookupDue("4420791".to_string()));
+    assert_eq!(lookups(&commands), ["4420791"]);
+}
+
+#[test]
 fn only_a_full_phone_number_counts_as_a_typed_number() {
     assert_eq!(
         typed_number("+62 812-3456-7890").as_deref(),

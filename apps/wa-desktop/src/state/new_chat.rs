@@ -111,7 +111,11 @@ impl AppState {
     pub(super) fn number_lookup_due(&mut self, digits: String) {
         let still_typed = typed_number(&self.new_chat_query).as_deref() == Some(digits.as_str());
         let waiting = self.number_lookup.as_ref() == Some(&(digits.clone(), NumberLookup::Waiting));
-        if !still_typed || !waiting {
+        if !waiting {
+            return;
+        }
+        if !still_typed {
+            self.number_lookup = None;
             return;
         }
         self.number_lookup = Some((digits.clone(), NumberLookup::Checking));

@@ -52,13 +52,19 @@ impl AppState {
     }
 
     /// Sending the first message lists an opened chat until the backend sends the real row.
-    pub(super) fn list_unlisted_chat(&mut self) {
+    pub(super) fn list_unlisted_chat(&mut self, sent_to: &ChatId) {
+        if self.active_chat_id.as_ref() != Some(sent_to)
+            || self
+                .unlisted_chat
+                .as_ref()
+                .is_none_or(|chat| &chat.id != sent_to)
+        {
+            return;
+        }
         let Some(chat) = self.unlisted_chat.take() else {
             return;
         };
-        if self.active_chat_id.as_ref() != Some(&chat.id)
-            || self.chats.iter().any(|listed| listed.id == chat.id)
-        {
+        if self.chats.iter().any(|listed| listed.id == chat.id) {
             return;
         }
         self.chats.push(chat);

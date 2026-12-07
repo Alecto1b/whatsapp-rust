@@ -1690,7 +1690,7 @@ impl AppState {
                 .push(ui_msg);
         }
 
-        self.list_unlisted_chat();
+        self.list_unlisted_chat(&chat_id);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview = if chat.is_group {
                 format!("You: {text}")

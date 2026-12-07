@@ -550,7 +550,9 @@ impl BridgeContext {
                     if chat_str == "status@broadcast" {
                         if let Some(id) = revoked_message_id(inbound.message.get_base_message()) {
                             self.remove_status(id, &inbound.info.source.sender).await;
-                        } else if let Some(status) = inbound_to_status(inbound) {
+                        } else if let Some(status) =
+                            inbound_to_status(inbound, self.own_jid_string().as_deref())
+                        {
                             let stored = status.clone();
                             match self
                                 .with_store(move |store| store.upsert_status(&stored))
@@ -2067,7 +2069,12 @@ fn participant_for_delete(chat: &Jid, sender_jid: &str, from_me: bool) -> Option
         .flatten()
 }
 
-fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<StatusItem> {
+/// An own status can arrive under the account's hidden identifier, so it is
+/// filed under the address the UI knows the account by.
+fn inbound_to_status(
+    inbound: &wacore::types::events::InboundMessage,
+    own_jid: Option<&str>,
+) -> Option<StatusItem> {
     let base = inbound.message.get_base_message();
     let media_preview = media_status_preview(base);
     let has_media = media_preview.is_some();
@@ -2080,7 +2087,12 @@ fn inbound_to_status(inbound: &wacore::types::events::InboundMessage) -> Option<
         .as_option()
         .and_then(|e| e.background_argb)
         .unwrap_or(0xFF1F_2C34);
-    let author_jid = inbound.info.source.sender.to_non_ad_string();
+    let author_jid = own_jid
+        .filter(|_| inbound.info.source.is_from_me)
+        .map_or_else(
+            || inbound.info.source.sender.to_non_ad_string(),
+            ToOwned::to_owned,
+        );
     let author_name = if !inbound.info.push_name.is_empty() {
         inbound.info.push_name.to_string()
     } else {
@@ -2145,10 +2157,26 @@ mod tests {
             .info(Arc::new(MessageInfo::default()))
             .build();
 
-        let status = inbound_to_status(&inbound).expect("status");
+        let status = inbound_to_status(&inbound, None).expect("status");
 
         assert!(status.has_media);
         assert_eq!(status.text_preview, "Voice status");
+    }
+
+    #[test]
+    fn an_own_status_under_the_hidden_identifier_is_filed_under_the_account() {
+        let mut info = MessageInfo::default();
+        info.source.sender = "100000000000009@lid".parse().expect("lid");
+        info.source.is_from_me = true;
+        let inbound = InboundMessage::builder()
+            .message(Arc::new(wa::Message::text("Mine")))
+            .info(Arc::new(info))
+            .build();
+
+        let status =
+            inbound_to_status(&inbound, Some("15550100099@s.whatsapp.net")).expect("status");
+
+        assert_eq!(status.author_jid.as_ref(), "15550100099@s.whatsapp.net");
     }
 
     #[test]

@@ -58,10 +58,15 @@ fn view(state: &AppState, _window: iced::window::Id) -> iced::Element<'_, state:
     views::root(state)
 }
 
+/// zbus logs every D-Bus call at info, including the tray icon pixels the
+/// shell asks for, which floods the log and costs memory and CPU.
+const DEFAULT_LOG_FILTER: &str = "info,zbus=warn,tracing::span=warn";
+
 fn main() -> iced::Result {
     let cli = Cli::parse();
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER))
+        .init();
 
     let data_dir = cli
         .data_dir
