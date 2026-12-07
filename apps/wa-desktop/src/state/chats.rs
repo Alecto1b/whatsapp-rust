@@ -543,7 +543,9 @@ impl AppState {
                     .filter(|m| {
                         matches!(
                             m.content,
-                            MessageContent::Text(_) | MessageContent::Media { .. }
+                            MessageContent::Text(_)
+                                | MessageContent::Link { .. }
+                                | MessageContent::Media { .. }
                         )
                     })
                     .cloned()

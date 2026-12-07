@@ -377,7 +377,7 @@ pub(super) fn single_line(raw: &str) -> String {
 
 pub(super) fn message_preview_text(content: &MessageContent) -> String {
     match content {
-        MessageContent::Text(body) => body.clone(),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => body.clone(),
         MessageContent::Media {
             attachment,
             caption,

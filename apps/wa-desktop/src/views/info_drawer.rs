@@ -240,7 +240,7 @@ fn collect_search_matches<'a>(state: &'a AppState, query: &str) -> Vec<&'a UiMes
 
 fn searchable_text(content: &MessageContent) -> Option<&str> {
     match content {
-        MessageContent::Text(body) => Some(body.as_str()),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => Some(body.as_str()),
         MessageContent::Media {
             attachment,
             caption,
