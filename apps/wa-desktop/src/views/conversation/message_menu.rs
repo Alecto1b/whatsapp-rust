@@ -1,3 +1,4 @@
+use super::super::emoji_panel;
 use super::super::menus::{self, MenuEntry};
 use super::super::motion::{Effect, reveal};
 use super::super::popover::{Anchor, popover};
@@ -7,24 +8,42 @@ use crate::model::{
     MediaBadge, MediaKind, MessageContent, Popup, QUICK_REACTIONS, QuotedMessage, ThemeMode,
     UiMessage,
 };
-use crate::state::Message;
 use crate::state::compose::ComposeAction;
 use crate::state::edit_draft::{EditAction, is_editable};
 use crate::state::motion::Motion;
 use crate::state::selection::{ForwardAction, SelectionAction};
+use crate::state::{AppState, Message};
 use crate::theme::{EMOJI_FONT, Icon, icon, palette, spacing, styles};
 use iced::widget::{button, column, container, hover, row, stack, text};
 use iced::{Alignment, Element, Length, Padding};
 use std::sync::Arc;
 
 const CHEVRON_SIZE: f32 = 24.0;
-const REACTION_MENU_WIDTH: f32 = 260.0;
+const REACTION_MENU_WIDTH: f32 = 284.0;
+const MORE_REACTIONS_ID: &str = "more-reactions";
+
+/// What hangs off a message bubble: nothing, its context menu, or the full reaction picker.
+pub enum MenuLayer<'a> {
+    Closed,
+    Menu,
+    ReactionPicker(Element<'a, Message>),
+}
+
+pub fn layer_for<'a>(state: &'a AppState, message_id: &'a Arc<str>) -> MenuLayer<'a> {
+    match &state.popup {
+        Popup::MessageMenu(id) if id == message_id => MenuLayer::Menu,
+        Popup::ReactionPicker(id) if id == message_id => {
+            MenuLayer::ReactionPicker(emoji_panel::reaction_picker(state, message_id))
+        }
+        _ => MenuLayer::Closed,
+    }
+}
 
 pub fn with_message_menu<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     bubble: Element<'a, Message>,
-    menu_open: bool,
+    layer_state: MenuLayer<'a>,
     motion: &Motion,
 ) -> Element<'a, Message> {
     let p = palette(mode);
@@ -44,40 +63,52 @@ pub fn with_message_menu<'a>(
         .align_x(Alignment::End)
         .padding(spacing::XXS);
 
-    let underlay: Element<'a, Message> = if menu_open {
-        stack![bubble, layer].into()
-    } else {
+    let underlay: Element<'a, Message> = if matches!(layer_state, MenuLayer::Closed) {
         hover(bubble, layer)
+    } else {
+        stack![bubble, layer].into()
+    };
+    let (panel, width) = match layer_state {
+        MenuLayer::Closed => (None, REACTION_MENU_WIDTH),
+        MenuLayer::Menu => (Some(message_menu(mode, msg, motion)), REACTION_MENU_WIDTH),
+        MenuLayer::ReactionPicker(picker) => (Some(picker), emoji_panel::REACTION_PICKER_WIDTH),
     };
 
-    popover(
-        underlay,
-        menu_open.then(|| message_menu(mode, msg, motion)),
-        Anchor::Cursor,
-        REACTION_MENU_WIDTH,
-    )
-    .reveal(motion.menu())
-    .on_right_click(Message::TogglePopup(Popup::MessageMenu(msg.id.clone())))
-    .into()
+    popover(underlay, panel, Anchor::Cursor, width)
+        .reveal(motion.menu())
+        .on_right_click(Message::TogglePopup(Popup::MessageMenu(msg.id.clone())))
+        .into()
 }
 
 fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Element<'a, Message> {
-    let reactions = row(QUICK_REACTIONS.iter().enumerate().map(|(index, emoji)| {
-        let emoji_button = button(
-            text(*emoji)
-                .size(20.0)
-                .font(EMOJI_FONT)
-                .shaping(text::Shaping::Advanced),
-        )
-        .padding(Padding::from([4.0, 6.0]))
-        .style(styles::icon_button(mode))
-        .on_press(Message::PopupAction(Box::new(Message::SendReaction {
-            message_id: msg.id.clone(),
-            emoji: (*emoji).to_string(),
-        })));
-        reveal(emoji_button, Effect::POP, motion.tray_item(index)).into()
-    }))
-    .spacing(spacing::XXS);
+    let more = container(
+        button(icon(Icon::Plus, 20.0, palette(mode).text_secondary))
+            .padding(Padding::from([5.0, 6.0]))
+            .style(styles::icon_button(mode))
+            .on_press(Message::TogglePopup(Popup::ReactionPicker(msg.id.clone()))),
+    )
+    .id(MORE_REACTIONS_ID);
+    let reactions = row(QUICK_REACTIONS
+        .iter()
+        .enumerate()
+        .map(|(index, emoji)| {
+            let emoji_button = button(
+                text(*emoji)
+                    .size(20.0)
+                    .font(EMOJI_FONT)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding(Padding::from([4.0, 6.0]))
+            .style(styles::icon_button(mode))
+            .on_press(Message::PopupAction(Box::new(Message::SendReaction {
+                message_id: msg.id.clone(),
+                emoji: (*emoji).to_string(),
+            })));
+            reveal(emoji_button, Effect::POP, motion.tray_item(index)).into()
+        })
+        .chain([reveal(more, Effect::POP, motion.tray_item(QUICK_REACTIONS.len())).into()]))
+    .spacing(spacing::XXS)
+    .align_y(Alignment::Center);
 
     column![
         container(reactions)
@@ -224,14 +255,14 @@ pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
 
 #[cfg(test)]
 mod tests {
-    use super::entries;
-    use crate::model::{ChatId, ThemeMode};
+    use super::*;
+    use crate::model::ChatId;
     use crate::state::demo_seed::CHAT_RUST_CORE;
     use crate::views::test_support::demo_state_with;
 
     fn offers_private_reply(chat: &str, from_me: bool) -> bool {
         let state = demo_state_with("private-reply-menu", ThemeMode::Dark, true);
-        let message = crate::model::UiMessage {
+        let message = UiMessage {
             chat_id: ChatId::from(chat),
             from_me,
             ..state.messages[0].clone()
@@ -246,5 +277,59 @@ mod tests {
         assert!(offers_private_reply(CHAT_RUST_CORE, false));
         assert!(!offers_private_reply(CHAT_RUST_CORE, true));
         assert!(!offers_private_reply("15550100001@s.whatsapp.net", false));
+    }
+
+    fn click_more(state: &mut AppState) {
+        let messages: Vec<_> = {
+            let mut ui = iced_test::simulator(crate::views::root(state));
+            assert!(ui.click(iced::widget::Id::new(MORE_REACTIONS_ID)).is_ok());
+            ui.into_messages().collect()
+        };
+        deliver(state, messages);
+    }
+
+    fn click_text(state: &mut AppState, label: &str) {
+        let messages: Vec<_> = {
+            let mut ui = iced_test::simulator(crate::views::root(state));
+            assert!(ui.click(label).is_ok(), "{label}");
+            ui.into_messages().collect()
+        };
+        deliver(state, messages);
+    }
+
+    fn deliver(state: &mut AppState, messages: Vec<Message>) {
+        for message in messages {
+            let _ = state.update(message);
+        }
+    }
+
+    #[test]
+    fn the_plus_after_the_quick_reactions_reacts_with_any_emoji() {
+        let mut state = demo_state_with("reaction_picker", ThemeMode::Light, true);
+        let message_id = state
+            .messages
+            .iter()
+            .rev()
+            .find(|m| {
+                !matches!(
+                    m.content,
+                    MessageContent::Revoked | MessageContent::System(_)
+                )
+            })
+            .expect("message")
+            .id
+            .clone();
+        let _ = state.update(Message::TogglePopup(Popup::MessageMenu(Arc::clone(
+            &message_id,
+        ))));
+
+        click_more(&mut state);
+        assert_eq!(state.popup, Popup::ReactionPicker(Arc::clone(&message_id)));
+        let _ = state.update(Message::EmojiQueryChanged("rocket".into()));
+        click_text(&mut state, "🚀");
+
+        assert_eq!(state.popup, Popup::None);
+        let reacted = state.messages.iter().find(|m| m.id == message_id);
+        assert!(reacted.is_some_and(|m| m.reactions.iter().any(|r| r.emoji == "🚀" && r.from_me)));
     }
 }

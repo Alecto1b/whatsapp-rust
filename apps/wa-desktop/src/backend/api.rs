@@ -64,6 +64,16 @@ pub struct ChatList {
     pub chats: Vec<ChatId>,
 }
 
+/// One person's reaction to a message, as listed when the reaction pill is opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reactor {
+    pub sender_jid: Arc<str>,
+    pub name: String,
+    pub emoji: String,
+    pub from_me: bool,
+    pub timestamp: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusDraft {
     Text {
@@ -219,6 +229,13 @@ pub enum FeatureCommand {
     CreateList {
         name: String,
     },
+    RenameList {
+        list_id: Arc<str>,
+        name: String,
+    },
+    DeleteList {
+        list_id: Arc<str>,
+    },
     SetListMembership {
         list_id: Arc<str>,
         chat_id: ChatId,
@@ -226,6 +243,10 @@ pub enum FeatureCommand {
     },
     LoadChatsById {
         chat_ids: Vec<ChatId>,
+    },
+    LoadReactors {
+        chat_id: ChatId,
+        message_id: Arc<str>,
     },
     SetFavorite {
         chat_id: ChatId,
@@ -289,6 +310,11 @@ pub enum FeatureEvent {
     },
     ChannelPageLoaded(ChannelPage),
     MediaIndexLoaded(ChatMediaIndex),
+    ReactorsLoaded {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        reactors: Vec<Reactor>,
+    },
     PrivacyLoaded(Vec<(PrivacyCategory, PrivacyValue)>),
     BlockedLoaded(Vec<BlockedContact>),
     DefaultTimerChanged(DisappearingTimer),

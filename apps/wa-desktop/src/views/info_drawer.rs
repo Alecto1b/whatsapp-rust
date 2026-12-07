@@ -646,7 +646,7 @@ fn quick_settings_section<'a>(
     details: Option<&'a ChatDetails>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let is_muted = details.map_or(chat.is_muted, |d| d.is_muted);
+    let is_muted = chat.is_muted_at(wacore::time::now_secs());
     let starred_count = details.map_or(0, |d| d.starred_count);
     let disappearing_status = format_ephemeral_timer(details.and_then(|d| d.ephemeral_secs));
 

@@ -267,9 +267,7 @@ impl Motion {
 
     fn tray_is_animating(&self) -> bool {
         matches!(self.menu.key, Some(Popup::MessageMenu(_)))
-            && self
-                .tray_run(QUICK_REACTIONS.len() - 1)
-                .is_animating(self.now)
+            && self.tray_run(QUICK_REACTIONS.len()).is_animating(self.now)
     }
 
     pub fn drawer_slide(&self) -> f32 {
@@ -589,15 +587,16 @@ mod tests {
         });
         frame(&mut motion, start);
         frame(&mut motion, at(start, 100));
-        let (first, last) = (motion.tray_item(0), motion.tray_item(5));
+        let tray_end = QUICK_REACTIONS.len();
+        let (first, last) = (motion.tray_item(0), motion.tray_item(tray_end));
         assert!(first > last, "{first} {last}");
         assert_eq!(last, 0.0);
 
         frame(&mut motion, at(start, 600));
         assert!(motion.wants_frames());
-        frame(&mut motion, at(start, 551 + 33 * 5 + 1));
+        frame(&mut motion, at(start, 551 + 33 * tray_end as u64 + 1));
         assert!(!motion.wants_frames());
-        assert_eq!(motion.tray_item(5), 1.0);
+        assert_eq!(motion.tray_item(tray_end), 1.0);
     }
 
     #[test]

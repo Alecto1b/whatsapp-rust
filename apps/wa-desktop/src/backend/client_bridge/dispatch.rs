@@ -55,6 +55,8 @@ impl BridgeContext {
             FeatureCommand::LookUpNumber { digits } => self.look_up_number(digits).await,
             FeatureCommand::LoadLists => self.emit_lists().await,
             FeatureCommand::CreateList { name } => self.create_list(name).await,
+            FeatureCommand::RenameList { list_id, name } => self.rename_list(list_id, name).await,
+            FeatureCommand::DeleteList { list_id } => self.delete_list(list_id).await,
             FeatureCommand::SetListMembership {
                 list_id,
                 chat_id,
@@ -66,6 +68,10 @@ impl BridgeContext {
                 }
                 Ok(())
             }
+            FeatureCommand::LoadReactors {
+                chat_id,
+                message_id,
+            } => self.emit_reactors(chat_id, message_id).await,
             FeatureCommand::SetFavorite { chat_id, favorite } => {
                 self.set_favorite(chat_id, favorite).await
             }

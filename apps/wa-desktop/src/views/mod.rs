@@ -672,6 +672,7 @@ mod tests {
                 Confirmation::DeleteChat(chat_id.clone()),
                 Confirmation::BlockChat(chat_id.clone()),
                 Confirmation::LeaveGroup(chat_id.clone()),
+                Confirmation::DeleteList(Arc::from("1")),
                 Confirmation::Logout,
             ] {
                 state.confirm = Some(confirmation);

@@ -1,6 +1,7 @@
 mod attach_preview;
 mod message_menu;
 mod poll;
+mod reactors;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
@@ -28,6 +29,7 @@ use crate::model::{
 use crate::state::floating_date::TimelineRow;
 use crate::state::motion::Motion;
 use crate::state::playback::NotePlayback;
+use crate::state::reactions::ReactionsAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{
     self, Icon, icon, icon_sized, layout, palette, radius, spacing, styles, typography,
@@ -131,6 +133,7 @@ struct RowExtras<'a> {
     quote_art: QuoteArt<'a>,
     spinner_frame: u8,
     sender_photo: Option<&'a Path>,
+    reactors: Option<Element<'a, Message>>,
     motion: &'a Motion,
 }
 
@@ -322,7 +325,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     .spacing(spacing::XS)
     .align_y(Alignment::Center);
 
-    if chat.is_muted {
+    if chat.is_muted_at(wacore::time::now_secs()) {
         title_row = title_row.push(icon(Icon::Mute, 14.0, p.text_muted));
     }
 
@@ -619,7 +622,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         let menu = state
             .selection
             .is_none()
-            .then(|| state.popup == Popup::MessageMenu(msg.id.clone()));
+            .then(|| message_menu::layer_for(state, &msg.id));
         let row_widget = message_row(
             mode,
             chat.is_group,
@@ -634,6 +637,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                 sender_photo: (chat.is_group && is_first_in_group && !msg.from_me)
                     .then(|| state.photo_of(&msg.sender_jid))
                     .flatten(),
+                reactors: reactors::layer(state, &msg.id),
                 motion: &state.motion,
             },
         );
@@ -729,18 +733,31 @@ fn message_row<'a>(
     msg: &'a UiMessage,
     is_first_in_group: bool,
     max_bubble_width: f32,
-    menu: Option<bool>,
+    menu: Option<message_menu::MenuLayer<'a>>,
     extras: RowExtras<'a>,
 ) -> Element<'a, Message> {
-    let sender_photo = extras.sender_photo;
-    let motion = extras.motion;
+    let RowExtras {
+        playback,
+        quote_art,
+        spinner_frame,
+        sender_photo,
+        reactors: reactors_panel,
+        motion,
+    } = extras;
     let bubble = message_bubble(
         mode,
         is_group,
         msg,
         is_first_in_group,
         max_bubble_width,
-        extras,
+        RowExtras {
+            playback,
+            quote_art,
+            spinner_frame,
+            sender_photo,
+            reactors: None,
+            motion,
+        },
     );
     let bubble = match menu {
         Some(open) if !matches!(msg.content, MessageContent::Revoked) => {
@@ -751,7 +768,13 @@ fn message_row<'a>(
 
     let mut stack_col = column![bubble].spacing(spacing::XXS);
     if !msg.reactions.is_empty() {
-        let pills = reaction_pills_row(mode, msg);
+        let pills = popover(
+            reaction_pills_row(mode, msg),
+            reactors_panel,
+            Anchor::Cursor,
+            reactors::PANEL_WIDTH,
+        )
+        .reveal(motion.menu());
         let aligned_pills = container(pills)
             .padding(Padding::from([0.0, spacing::SM]))
             .align_x(if msg.from_me {
@@ -827,6 +850,7 @@ fn message_bubble<'a>(
         quote_art,
         spinner_frame,
         sender_photo: _,
+        reactors: _,
         motion: _,
     } = extras;
     let p = palette(mode);
@@ -1437,10 +1461,7 @@ fn reaction_pills_row<'a>(mode: ThemeMode, msg: &'a UiMessage) -> Element<'a, Me
             .height(Length::Fixed(REACTION_PILL_HEIGHT))
             .padding(Padding::from([0.0, spacing::XS + spacing::XXS]))
             .style(styles::reaction_pill(mode, reaction.from_me))
-            .on_press(Message::SendReaction {
-                message_id: msg.id.clone(),
-                emoji: reaction.emoji.clone(),
-            });
+            .on_press(Message::Reactions(ReactionsAction::Open(msg.id.clone())));
         pills = pills.push(pill);
     }
     pills.into()

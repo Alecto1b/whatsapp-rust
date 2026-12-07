@@ -27,6 +27,8 @@ const SEARCH_HEIGHT: f32 = 44.0;
 const SEGMENT_WIDTH: f32 = 70.0;
 const SEGMENT_HEIGHT: f32 = 32.0;
 const MAX_SEARCH_RESULTS: usize = 160;
+pub const REACTION_PICKER_WIDTH: f32 = 380.0;
+const REACTION_PICKER_HEIGHT: f32 = 420.0;
 
 struct Category {
     icon: Icon,
@@ -187,6 +189,7 @@ fn emoji_grid<'a>(
     mode: ThemeMode,
     emojis: &[&'static str],
     columns: usize,
+    on_pick: &dyn Fn(&'static str) -> Message,
 ) -> Element<'a, Message> {
     if emojis.is_empty() {
         return empty_note(mode, "No emoji found");
@@ -207,7 +210,7 @@ fn emoji_grid<'a>(
             .height(Length::Fixed(CELL))
             .padding(0)
             .style(styles::icon_button(mode))
-            .on_press(Message::InsertEmoji((*emoji).to_string()))
+            .on_press(on_pick(emoji))
             .into()
         }))
         .into()
@@ -333,29 +336,11 @@ fn results_area<'a>(mode: ThemeMode, results: Element<'a, Message>) -> Element<'
 pub fn view(state: &AppState, window: Size) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let size = panel_size(window);
-    let query = state.emoji_query.as_str();
-    let category = state.emoji_group;
 
     let content = match state.expression_tab {
-        ExpressionTab::Emoji => {
-            let searching = !query.trim().is_empty();
-            let title = if searching {
-                "Search results"
-            } else {
-                CATEGORIES.get(category).map_or("", |found| found.title)
-            };
-            let grid = emoji_grid(
-                mode,
-                &visible_emojis(category, query),
-                columns_for(size.width),
-            );
-            column![
-                container(category_tabs(mode, (!searching).then_some(category)))
-                    .padding(Padding::ZERO.top(4.0)),
-                search_field(mode, query),
-                results_area(mode, column![heading(mode, title), grid].into()),
-            ]
-        }
+        ExpressionTab::Emoji => emoji_browser(state, columns_for(size.width), &|emoji| {
+            Message::InsertEmoji(emoji.to_string())
+        }),
         ExpressionTab::Sticker => {
             let grid = sticker_grid(
                 mode,
@@ -377,6 +362,44 @@ pub fn view(state: &AppState, window: Size) -> Element<'_, Message> {
     .height(Length::Fixed(size.height))
     .style(styles::menu_panel(mode))
     .into()
+}
+
+/// The full picker behind the "+" after a message's quick reactions; a pick reacts with it.
+pub fn reaction_picker<'a>(state: &'a AppState, message_id: &'a Arc<str>) -> Element<'a, Message> {
+    let react = |emoji: &'static str| {
+        Message::PopupAction(Box::new(Message::SendReaction {
+            message_id: Arc::clone(message_id),
+            emoji: emoji.to_string(),
+        }))
+    };
+    container(emoji_browser(state, columns_for(REACTION_PICKER_WIDTH), &react).height(Length::Fill))
+        .width(Length::Fixed(REACTION_PICKER_WIDTH))
+        .height(Length::Fixed(REACTION_PICKER_HEIGHT))
+        .style(styles::menu_panel(state.theme_mode))
+        .into()
+}
+
+fn emoji_browser<'a>(
+    state: &'a AppState,
+    columns: usize,
+    on_pick: &dyn Fn(&'static str) -> Message,
+) -> iced::widget::Column<'a, Message> {
+    let mode = state.theme_mode;
+    let query = state.emoji_query.as_str();
+    let category = state.emoji_group;
+    let searching = !query.trim().is_empty();
+    let title = if searching {
+        "Search results"
+    } else {
+        CATEGORIES.get(category).map_or("", |found| found.title)
+    };
+    let grid = emoji_grid(mode, &visible_emojis(category, query), columns, on_pick);
+    column![
+        container(category_tabs(mode, (!searching).then_some(category)))
+            .padding(Padding::ZERO.top(4.0)),
+        search_field(mode, query),
+        results_area(mode, column![heading(mode, title), grid].into()),
+    ]
 }
 
 #[cfg(test)]

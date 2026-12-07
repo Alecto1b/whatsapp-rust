@@ -69,8 +69,11 @@ pub enum Popup {
     AttachMenu,
     EmojiPanel,
     MessageMenu(Arc<str>),
+    ReactionPicker(Arc<str>),
+    Reactions(Arc<str>),
     ChatRowMenu(ChatId),
     ListFilter,
+    ListChipMenu(Arc<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +82,7 @@ pub enum Confirmation {
     DeleteChat(ChatId),
     BlockChat(ChatId),
     LeaveGroup(ChatId),
+    DeleteList(Arc<str>),
     Logout,
 }
 
@@ -424,6 +428,31 @@ pub struct ChatSummary {
     pub identity: PeerIdentity,
 }
 
+const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
+
+impl ChatSummary {
+    /// Mute end times arrive in seconds from history sync and in milliseconds from app-state
+    /// sync. A negative value means the chat is muted with no end.
+    pub fn is_muted_at(&self, now_secs: i64) -> bool {
+        self.is_muted
+            && self.mute_until_ts.is_none_or(|until| {
+                let until_secs = if until >= FIRST_MILLISECOND_TIMESTAMP {
+                    until / 1000
+                } else {
+                    until
+                };
+                until < 0 || until_secs > now_secs
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatMute {
+    Off,
+    Always,
+    Until { epoch_ms: i64 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotedMessage {
     pub message_id: Arc<str>,
@@ -711,9 +740,9 @@ pub enum BackendCommand {
         chat_id: ChatId,
         pinned: bool,
     },
-    ToggleMute {
+    SetMute {
         chat_id: ChatId,
-        muted: bool,
+        mute: ChatMute,
     },
     ToggleArchive {
         chat_id: ChatId,

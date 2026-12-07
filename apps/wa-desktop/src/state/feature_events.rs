@@ -10,6 +10,11 @@ impl AppState {
                 content,
             } => self.patch_content(&chat_id, &message_id, &content),
             FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
+            FeatureEvent::ReactorsLoaded {
+                chat_id,
+                message_id,
+                reactors,
+            } => self.reactors_loaded(&chat_id, &message_id, reactors),
             FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);

@@ -2,15 +2,18 @@
 
 use super::avatar::{AvatarSubject, avatar};
 use super::ellipsis::ellipsis;
+use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM};
-use crate::model::{ChatId, ChatSummary, ThemeMode};
+use crate::model::{ChatId, ChatSummary, Confirmation, ThemeMode};
 use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
+use crate::state::mute::{MuteAction, MuteDialog, MuteDuration};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{
     button, column, container, opaque, row, scrollable, space, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length, Padding};
+use std::sync::Arc;
 
 const DIALOG_WIDTH: f32 = 400.0;
 const LIST_HEIGHT: f32 = 280.0;
@@ -23,7 +26,9 @@ pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
     state.library.dialog.as_ref().map(|dialog| match dialog {
         LibraryDialog::AssignLists(chat_id) => assign_lists(state, chat_id),
         LibraryDialog::NewList => new_list(mode, &state.library.new_list_name),
+        LibraryDialog::EditList(list_id) => edit_list(mode, list_id, &state.library.new_list_name),
         LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
+        LibraryDialog::Mute(dialog) => mute_dialog(mode, dialog),
     })
 }
 
@@ -212,6 +217,41 @@ fn new_list<'a>(mode: ThemeMode, name: &'a str) -> Element<'a, Message> {
     )
 }
 
+fn edit_list<'a>(mode: ThemeMode, list_id: &'a Arc<str>, name: &'a str) -> Element<'a, Message> {
+    let save = Message::Chats(ChatsAction::SaveList);
+    let buttons = row![
+        pill("Delete list")
+            .style(styles::danger_row_button(mode))
+            .on_press(Message::RequestConfirm(Confirmation::DeleteList(
+                Arc::clone(list_id)
+            ))),
+        space::horizontal(),
+        secondary(mode, "Cancel", Message::Chats(ChatsAction::CloseDialog)),
+        primary(
+            mode,
+            "Save",
+            (!name.trim().is_empty()).then(|| save.clone())
+        ),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center);
+    modal(
+        mode,
+        "Edit list",
+        column![
+            field(
+                mode,
+                "List name",
+                name,
+                |value| Message::Chats(ChatsAction::ListNameChanged(value)),
+                save,
+            ),
+            buttons,
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
 fn assign_lists<'a>(state: &'a AppState, chat_id: &'a ChatId) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
@@ -260,6 +300,38 @@ fn assign_lists<'a>(state: &'a AppState, chat_id: &'a ChatId) -> Element<'a, Mes
             close_row(mode, "Done"),
         ]
         .spacing(spacing::MD),
+    )
+}
+
+fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
+    let p = palette(mode);
+    let choices = MuteDuration::ALL.into_iter().map(|duration| {
+        button(
+            row![
+                check_indicator(mode, duration == dialog.duration, true),
+                text(duration.label())
+                    .size(typography::MESSAGE_BODY)
+                    .color(p.text_primary),
+            ]
+            .spacing(spacing::LG)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::SM, 0.0]))
+        .style(styles::menu_item_button(mode))
+        .on_press(Message::Mute(MuteAction::Choose(duration)))
+        .into()
+    });
+    let buttons = row![
+        space::horizontal(),
+        secondary(mode, "Cancel", Message::Chats(ChatsAction::CloseDialog)),
+        primary(mode, "Mute", Some(Message::Mute(MuteAction::Confirm))),
+    ]
+    .spacing(spacing::SM);
+    modal(
+        mode,
+        "Mute notifications",
+        column![column(choices), buttons].spacing(spacing::MD),
     )
 }
 
@@ -378,6 +450,58 @@ mod tests {
 
         assert!(view(&state).is_none());
         assert_eq!(state.library.lists[0].chats, [chat_id]);
+    }
+
+    fn selected_demo_list(label: &str) -> AppState {
+        let (mut state, _) = test_state(label);
+        let _ = state.update(Message::Chats(ChatsAction::ListNameChanged("Crew".into())));
+        let _ = state.update(Message::Chats(ChatsAction::CreateList));
+        let list_id = state.library.lists[0].id.clone();
+        let _ = state.update(Message::Chats(ChatsAction::SelectList(Some(
+            list_id.clone(),
+        ))));
+        let _ = state.update(Message::TogglePopup(crate::model::Popup::ListChipMenu(
+            list_id,
+        )));
+        state
+    }
+
+    #[test]
+    fn editing_a_list_renames_its_chip() {
+        let mut state = selected_demo_list("edit_list");
+
+        press(&mut state, "Edit list");
+        let _ = state.update(Message::Chats(ChatsAction::ListNameChanged(
+            " Family ".into(),
+        )));
+        press(&mut state, "Save");
+
+        assert!(view(&state).is_none());
+        assert_eq!(
+            state.selected_list().map(|l| l.name.as_str()),
+            Some("Family")
+        );
+        let mut ui = iced_test::simulator(root(&state));
+        assert!(ui.find("Family").is_ok());
+    }
+
+    #[test]
+    fn deleting_a_list_asks_first_then_clears_the_filter() {
+        let mut state = selected_demo_list("delete_list");
+
+        press(&mut state, "Delete list");
+        assert_eq!(state.library.lists.len(), 1);
+        press(&mut state, "Cancel");
+        assert_eq!(state.library.lists.len(), 1);
+
+        let _ = state.update(Message::Chats(ChatsAction::OpenEditList(
+            state.library.lists[0].id.clone(),
+        )));
+        press(&mut state, "Delete list");
+        press(&mut state, "Delete");
+
+        assert!(state.library.lists.is_empty());
+        assert!(state.selected_list().is_none() && view(&state).is_none());
     }
 
     #[test]

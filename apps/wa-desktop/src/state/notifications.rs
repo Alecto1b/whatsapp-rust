@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 const GENERIC_BODY: &str = "New message";
 const LOCKED_TITLE: &str = "WhatsApp";
-const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationRequest {
@@ -38,7 +37,7 @@ pub fn notification_for(
     {
         return None;
     }
-    if is_muted(chat, wacore::time::now_secs()) {
+    if chat.is_muted_at(wacore::time::now_secs()) {
         return None;
     }
     let enabled = if chat.is_group {
@@ -141,20 +140,6 @@ impl super::AppState {
             self.show_window(),
         ])
     }
-}
-
-/// Mute end times arrive in seconds from history sync and in milliseconds from app-state sync.
-/// A negative value means the chat is muted with no end.
-fn is_muted(chat: &ChatSummary, now_secs: i64) -> bool {
-    chat.is_muted
-        && chat.mute_until_ts.is_none_or(|until| {
-            let until_secs = if until >= FIRST_MILLISECOND_TIMESTAMP {
-                until / 1000
-            } else {
-                until
-            };
-            until < 0 || until_secs > now_secs
-        })
 }
 
 #[cfg(test)]
