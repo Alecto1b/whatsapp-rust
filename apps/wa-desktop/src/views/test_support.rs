@@ -50,6 +50,21 @@ pub fn interact(state: &mut AppState, view: View, drive: impl FnOnce(&mut Simula
     }
 }
 
+pub fn click_label(state: &mut AppState, label: &str) {
+    interact(state, super::root, |ui| {
+        assert!(ui.click(label).is_ok(), "{label}");
+    });
+}
+
+pub fn shows_label(state: &AppState, label: &str) -> bool {
+    let mut ui = Simulator::with_size(
+        iced::Settings::default(),
+        (1200.0, 800.0),
+        super::root(state),
+    );
+    ui.find(label).is_ok()
+}
+
 pub fn press(named: Named, modifiers: Modifiers) -> [Event; 1] {
     [Event::Keyboard(keyboard::Event::KeyPressed {
         key: Key::Named(named),

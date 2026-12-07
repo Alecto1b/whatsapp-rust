@@ -441,4 +441,21 @@ impl BridgeContext {
         self.emit_feature(FeatureEvent::MediaIndexLoaded(index));
         Ok(())
     }
+
+    pub(super) async fn emit_reactors(
+        &self,
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    ) -> Result<(), AppError> {
+        let (chat, message) = (chat_id.clone(), Arc::clone(&message_id));
+        let reactors = self
+            .with_store(move |store| store.reactors(&chat, &message))
+            .await?;
+        self.emit_feature(FeatureEvent::ReactorsLoaded {
+            chat_id,
+            message_id,
+            reactors,
+        });
+        Ok(())
+    }
 }

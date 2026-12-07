@@ -20,6 +20,7 @@ mod people_photos;
 pub mod playback;
 pub mod preferences;
 mod preload;
+pub mod reactions;
 pub(crate) mod read_receipts;
 pub mod recording;
 pub mod selection;
@@ -219,6 +220,7 @@ pub enum Message {
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
+    Reactions(reactions::ReactionsAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
     ToggleMarkUnread(ChatId),
@@ -322,6 +324,7 @@ pub struct AppState {
     pub voice: VoiceState,
     pub camera: CameraState,
     pub library: Library,
+    pub reaction_details: Option<reactions::ReactionDetails>,
     pub account: AccountState,
     pub calls: CallsModel,
     pub playback: Option<PlaybackState>,
@@ -462,6 +465,7 @@ impl AppState {
             voice: VoiceState::default(),
             camera: CameraState::default(),
             library: Library::default(),
+            reaction_details: None,
             calls: CallsModel::new(match config.demo_mode {
                 DemoMode::Live => CallsMode::Live,
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
@@ -956,6 +960,7 @@ impl AppState {
             Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),
             Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
             Message::Mute(action) => self.handle_mute(action),
+            Message::Reactions(action) => self.handle_reactions(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
             Message::ToggleMarkUnread(chat_id) => self.handle_toggle_mark_unread(chat_id),

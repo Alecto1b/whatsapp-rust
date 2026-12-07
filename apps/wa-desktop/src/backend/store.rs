@@ -22,6 +22,7 @@ use waproto::whatsapp as wa;
 mod business;
 mod extras;
 mod identity;
+mod reactions;
 
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,

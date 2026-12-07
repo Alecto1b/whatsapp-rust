@@ -227,7 +227,8 @@ impl AppState {
             | Popup::AttachMenu
             | Popup::EmojiPanel
             | Popup::MessageMenu(_)
-            | Popup::ReactionPicker(_) => {}
+            | Popup::ReactionPicker(_)
+            | Popup::Reactions(_) => {}
         }
     }
 
