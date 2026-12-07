@@ -71,6 +71,7 @@ pub enum Popup {
     MessageMenu(Arc<str>),
     ChatRowMenu(ChatId),
     ListFilter,
+    ListChipMenu(Arc<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +80,7 @@ pub enum Confirmation {
     DeleteChat(ChatId),
     BlockChat(ChatId),
     LeaveGroup(ChatId),
+    DeleteList(Arc<str>),
     Logout,
 }
 

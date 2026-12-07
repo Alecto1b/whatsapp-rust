@@ -31,6 +31,7 @@ impl PickPurpose {
 pub enum LibraryDialog {
     AssignLists(ChatId),
     NewList,
+    EditList(Arc<str>),
     PickChat { purpose: PickPurpose, query: String },
     Mute(super::mute::MuteDialog),
 }
@@ -89,6 +90,9 @@ pub enum ChatsAction {
     LoadLists,
     ListNameChanged(String),
     CreateList,
+    OpenEditList(Arc<str>),
+    SaveList,
+    DeleteList(Arc<str>),
     SetListMembership {
         list_id: Arc<str>,
         chat_id: ChatId,
@@ -219,6 +223,7 @@ impl AppState {
             Popup::ListFilter => self.load_lists(),
             Popup::None
             | Popup::ListMenu
+            | Popup::ListChipMenu(_)
             | Popup::AttachMenu
             | Popup::EmojiPanel
             | Popup::MessageMenu(_) => {}
@@ -284,6 +289,9 @@ impl AppState {
             ChatsAction::LoadLists => self.load_lists(),
             ChatsAction::ListNameChanged(name) => self.library.new_list_name = name,
             ChatsAction::CreateList => self.create_list(),
+            ChatsAction::OpenEditList(list_id) => self.open_edit_list(list_id),
+            ChatsAction::SaveList => self.save_list(),
+            ChatsAction::DeleteList(list_id) => self.delete_list(list_id),
             ChatsAction::SetListMembership {
                 list_id,
                 chat_id,
@@ -452,6 +460,49 @@ impl AppState {
         });
     }
 
+    fn open_edit_list(&mut self, list_id: Arc<str>) {
+        self.popup = Popup::None;
+        let Some(list) = self.library.lists.iter().find(|list| list.id == list_id) else {
+            return;
+        };
+        self.library.new_list_name = list.name.clone();
+        self.library.dialog = Some(LibraryDialog::EditList(list_id));
+    }
+
+    fn save_list(&mut self) {
+        let name = self.library.new_list_name.trim().to_string();
+        let Some(LibraryDialog::EditList(list_id)) = &self.library.dialog else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        let list_id = Arc::clone(list_id);
+        self.library.dialog = None;
+        self.library.new_list_name.clear();
+        if !self.is_demo_mode() {
+            self.send_feature(FeatureCommand::RenameList { list_id, name });
+            return;
+        }
+        if let Some(list) = self.library.lists.iter_mut().find(|l| l.id == list_id) {
+            list.name = name;
+        }
+    }
+
+    fn delete_list(&mut self, list_id: Arc<str>) {
+        if matches!(&self.library.dialog, Some(LibraryDialog::EditList(id)) if *id == list_id) {
+            self.library.dialog = None;
+        }
+        if !self.is_demo_mode() {
+            self.send_feature(FeatureCommand::DeleteList { list_id });
+            return;
+        }
+        self.library.lists.retain(|list| list.id != list_id);
+        if self.library.selected_list.as_ref() == Some(&list_id) {
+            self.library.selected_list = None;
+        }
+    }
+
     fn set_list_membership(&mut self, list_id: Arc<str>, chat_id: ChatId, member: bool) {
         if !self.is_demo_mode() {
             self.send_feature(FeatureCommand::SetListMembership {
@@ -498,5 +549,52 @@ impl AppState {
             })
             .unwrap_or_default();
         self.library.media_index = Some(build_media_index(chat_id, &messages));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::BackendHandle;
+    use crate::model::{BackendCommand, Confirmation, DemoMode};
+
+    #[test]
+    fn a_live_list_is_renamed_and_deleted_through_the_backend() {
+        let (mut state, dir) = crate::views::test_state("live_list_edit");
+        let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
+        state.backend = Some(backend);
+        state.demo_store = None;
+        state.config.demo_mode = DemoMode::Live;
+        let list_id: Arc<str> = Arc::from("7");
+        state.library.lists = vec![ChatList {
+            id: list_id.clone(),
+            name: "Crew".into(),
+            color: Some(3),
+            chats: Vec::new(),
+        }];
+        let sent = || match commands.try_recv() {
+            Ok(BackendCommand::Feature(command)) => *command,
+            other => panic!("expected a feature command, got {other:?}"),
+        };
+
+        let _ = state.update(Message::Chats(ChatsAction::OpenEditList(list_id.clone())));
+        let _ = state.update(Message::Chats(ChatsAction::ListNameChanged(
+            " Team ".into(),
+        )));
+        let _ = state.update(Message::Chats(ChatsAction::SaveList));
+        assert!(matches!(
+            sent(),
+            FeatureCommand::RenameList { list_id: id, name } if id == list_id && name == "Team"
+        ));
+        assert!(state.library.dialog.is_none());
+
+        let _ = state.update(Message::RequestConfirm(Confirmation::DeleteList(
+            list_id.clone(),
+        )));
+        let _ = state.update(Message::Confirm);
+        assert!(matches!(
+            sent(),
+            FeatureCommand::DeleteList { list_id: id } if id == list_id
+        ));
     }
 }

@@ -969,6 +969,7 @@ impl AppState {
                         Confirmation::DeleteChat(chat_id) => Message::DeleteChat(chat_id),
                         Confirmation::BlockChat(chat_id) => Message::ToggleBlockChat(chat_id),
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
+                        Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
                         Confirmation::Logout => Message::Logout,
                     });
                 }

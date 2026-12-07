@@ -143,6 +143,38 @@ impl BridgeContext {
         self.emit_lists().await
     }
 
+    /// Label edits are upserts by id, so a rename resends the list's current colour.
+    pub(super) async fn rename_list(
+        &self,
+        list_id: Arc<str>,
+        name: String,
+    ) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let view = client.labels().view().await.map_err(protocol_failed)?;
+        let color = view
+            .labels
+            .iter()
+            .find(|label| *label.id == *list_id)
+            .and_then(|label| label.color)
+            .unwrap_or(0);
+        client
+            .labels()
+            .create_label(&list_id, &name, color)
+            .await
+            .map_err(protocol_failed)?;
+        self.emit_lists().await
+    }
+
+    pub(super) async fn delete_list(&self, list_id: Arc<str>) -> Result<(), AppError> {
+        let client = self.connected()?;
+        client
+            .labels()
+            .delete_label(&list_id)
+            .await
+            .map_err(protocol_failed)?;
+        self.emit_lists().await
+    }
+
     pub(super) async fn set_list_membership(
         &self,
         list_id: Arc<str>,

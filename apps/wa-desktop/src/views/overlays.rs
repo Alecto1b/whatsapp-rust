@@ -178,6 +178,19 @@ fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
             body: "You will stop receiving messages from this group.",
             action: "Exit group",
         },
+        Confirmation::DeleteList(id) => ConfirmCopy {
+            title: format!(
+                "Delete \"{}\"?",
+                state
+                    .library
+                    .lists
+                    .iter()
+                    .find(|list| list.id == *id)
+                    .map_or("this list", |list| list.name.as_str())
+            ),
+            body: "The chats in this list won't be deleted.",
+            action: "Delete",
+        },
         Confirmation::Logout => ConfirmCopy {
             title: "Log out?".to_string(),
             body: "You will need to link this device again to use it.",

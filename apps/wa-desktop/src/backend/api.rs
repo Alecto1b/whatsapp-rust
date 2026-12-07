@@ -207,6 +207,13 @@ pub enum FeatureCommand {
     CreateList {
         name: String,
     },
+    RenameList {
+        list_id: Arc<str>,
+        name: String,
+    },
+    DeleteList {
+        list_id: Arc<str>,
+    },
     SetListMembership {
         list_id: Arc<str>,
         chat_id: ChatId,

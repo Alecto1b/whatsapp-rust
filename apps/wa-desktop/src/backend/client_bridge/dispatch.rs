@@ -54,6 +54,8 @@ impl BridgeContext {
             FeatureCommand::RemoveContact { jid } => self.remove_contact(jid).await,
             FeatureCommand::LoadLists => self.emit_lists().await,
             FeatureCommand::CreateList { name } => self.create_list(name).await,
+            FeatureCommand::RenameList { list_id, name } => self.rename_list(list_id, name).await,
+            FeatureCommand::DeleteList { list_id } => self.delete_list(list_id).await,
             FeatureCommand::SetListMembership {
                 list_id,
                 chat_id,

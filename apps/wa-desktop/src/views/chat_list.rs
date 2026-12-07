@@ -7,8 +7,8 @@ use super::rich_text as formatting;
 use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, header_button};
 use crate::backend::api::ChatList;
 use crate::model::{
-    ChatFilter, ChatSummary, MediaBadge, NavTab, Popup, PresenceState, ReceiptStatus, ThemeMode,
-    Withheld,
+    ChatFilter, ChatSummary, Confirmation, MediaBadge, NavTab, Popup, PresenceState, ReceiptStatus,
+    ThemeMode, Withheld,
 };
 use crate::state::chats::ChatsAction;
 use crate::state::{AppState, CHAT_SEARCH_ID, Message};
@@ -327,12 +327,36 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     });
 
     let list_chip = selected.map(|list| {
-        chip(
-            mode,
-            chip_label(list.name.clone()),
-            true,
-            Message::Chats(ChatsAction::SelectList(None)),
+        let menu_open = matches!(&state.popup, Popup::ListChipMenu(id) if *id == list.id);
+        let entries = || {
+            vec![
+                menus::MenuEntry::new(
+                    Icon::Edit,
+                    "Edit list",
+                    Message::Chats(ChatsAction::OpenEditList(list.id.clone())),
+                ),
+                menus::MenuEntry::new(
+                    Icon::Trash,
+                    "Delete list",
+                    Message::RequestConfirm(Confirmation::DeleteList(list.id.clone())),
+                )
+                .danger(),
+            ]
+        };
+        popover(
+            chip(
+                mode,
+                chip_label(list.name.clone()),
+                true,
+                Message::Chats(ChatsAction::SelectList(None)),
+            ),
+            menu_open.then(|| menus::menu_panel(mode, entries())),
+            Anchor::Cursor,
+            menus::MENU_WIDTH,
         )
+        .reveal(state.motion.menu())
+        .on_right_click(Message::TogglePopup(Popup::ListChipMenu(list.id.clone())))
+        .into()
     });
 
     let open = state.popup == Popup::ListFilter;
