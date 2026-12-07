@@ -16,7 +16,7 @@ use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
-use crate::theme::UI_FONT;
+use crate::theme::{UI_FONT, UI_FONT_FILES};
 use iced_test::Simulator;
 use image::imageops::{self, FilterType};
 use std::path::{Path, PathBuf};
@@ -78,6 +78,14 @@ fn color_bars(width: u32, height: u32) -> VideoFrame {
     }
 }
 
+fn render_settings() -> iced::Settings {
+    iced::Settings {
+        default_font: UI_FONT,
+        fonts: UI_FONT_FILES.into_iter().map(Into::into).collect(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn render_png(
     state: &AppState,
     pixel_size: (u32, u32),
@@ -88,10 +96,7 @@ pub(super) fn render_png(
     const IMAGE_DECODE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
     let (width, height) = pixel_size;
     let mut simulator = Simulator::with_size(
-        iced::Settings {
-            default_font: UI_FONT,
-            ..Default::default()
-        },
+        render_settings(),
         (width as f32, height as f32),
         root(state),
     );
@@ -572,10 +577,7 @@ fn render_parity_snapshots_timeline_cues() {
         }
         let sensed: Vec<Message> = {
             let mut ui = Simulator::with_size(
-                iced::Settings {
-                    default_font: UI_FONT,
-                    ..Default::default()
-                },
+                render_settings(),
                 (size.0 as f32, size.1 as f32),
                 root(&state),
             );

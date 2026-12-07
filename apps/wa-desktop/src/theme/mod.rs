@@ -12,10 +12,15 @@ use iced::{Color, Font, Theme};
 
 pub const AVATAR_COLOR_COUNT: usize = 11;
 
-// cosmic-text 0.15 maps the generic sans-serif family to "Open Sans" and uses the
-// requested family only on an exact weight match, so name a family and stick to
-// Regular, Medium and Bold: Noto Sans often ships without SemiBold.
-pub const UI_FONT: Font = Font::with_name("Noto Sans");
+// WhatsApp Web draws its UI in Roboto. cosmic-text 0.15 uses the requested family
+// only on an exact weight match, so the UI sticks to the bundled faces.
+pub const UI_FONT: Font = Font::with_name("Roboto");
+pub const UI_FONT_FILES: [&[u8]; 4] = [
+    include_bytes!("../../assets/fonts/Roboto-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Roboto-Medium.ttf"),
+    include_bytes!("../../assets/fonts/Roboto-Bold.ttf"),
+    include_bytes!("../../assets/fonts/Roboto-Italic.ttf"),
+];
 // Without it, fallback picks monochrome symbol fonts for many faces.
 pub const EMOJI_FONT: Font = Font::with_name("Noto Color Emoji");
 
@@ -484,6 +489,38 @@ mod tests {
             assert_eq!(iced_palette.text, expected.text_primary);
             assert_eq!(iced_palette.primary, expected.accent);
             assert_eq!(iced_palette.danger, expected.danger);
+        }
+    }
+
+    #[test]
+    fn every_ui_weight_resolves_to_a_bundled_face_of_the_ui_family() {
+        use iced::advanced::graphics::text::cosmic_text::fontdb;
+
+        let mut db = fontdb::Database::new();
+        for file in UI_FONT_FILES {
+            db.load_font_data(file.to_vec());
+        }
+        let iced::font::Family::Name(family) = UI_FONT.family else {
+            panic!("the UI font must name a family");
+        };
+        let wanted = [
+            (fontdb::Weight::NORMAL, fontdb::Style::Normal),
+            (fontdb::Weight::MEDIUM, fontdb::Style::Normal),
+            (fontdb::Weight::BOLD, fontdb::Style::Normal),
+            (fontdb::Weight::NORMAL, fontdb::Style::Italic),
+        ];
+        for (weight, style) in wanted {
+            let query = fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                weight,
+                style,
+                ..fontdb::Query::default()
+            };
+            let face = db
+                .query(&query)
+                .and_then(|id| db.face(id))
+                .unwrap_or_else(|| panic!("no {family} face for {weight:?} {style:?}"));
+            assert_eq!((face.weight, face.style), (weight, style));
         }
     }
 }
