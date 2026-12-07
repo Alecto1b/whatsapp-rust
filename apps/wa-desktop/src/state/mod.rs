@@ -19,6 +19,7 @@ pub mod mute;
 pub mod new_chat;
 pub mod notifications;
 pub(crate) mod open_chat;
+mod paste;
 mod people_photos;
 pub mod playback;
 pub mod preferences;
@@ -199,6 +200,7 @@ pub enum Message {
     PickAttachment(AttachKind),
     AttachmentPicked(ChatId, SendAs, Vec<PathBuf>),
     FileDropped(PathBuf),
+    ImagePasted(ChatId, Result<Option<PathBuf>, String>),
     AttachPreview(attach_preview::PreviewAction),
     TimelineScrolled(f32),
     Timeline(floating_date::TimelineAction),
@@ -926,6 +928,7 @@ impl AppState {
                     return self.open_attach_preview(chat_id, SendAs::Detect, vec![path]);
                 }
             }
+            Message::ImagePasted(chat_id, pasted) => return self.image_pasted(chat_id, pasted),
             Message::AttachPreview(action) => return self.handle_attach_preview(action),
             Message::TimelineScrolled(from_bottom) => {
                 self.note_timeline_scroll(from_bottom, Instant::now());

@@ -147,7 +147,7 @@ impl AppState {
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
     }
 
-    fn shows_conversation_pane(&self) -> bool {
+    pub(super) fn shows_conversation_pane(&self) -> bool {
         matches!(
             self.nav_tab,
             NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media

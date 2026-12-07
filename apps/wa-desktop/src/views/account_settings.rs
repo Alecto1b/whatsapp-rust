@@ -37,7 +37,7 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 30] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
@@ -91,6 +91,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 30] = [
         Press::Named(Named::ArrowRight),
         Shortcut::MediaNext,
     ),
+    (Modifiers::CTRL, Press::Letter('v'), Shortcut::Paste),
     (
         Modifiers::CTRL,
         Press::Letter('+'),
@@ -145,6 +146,7 @@ fn describe(shortcut: Shortcut) -> &'static str {
         Shortcut::Escape => "Close or go back",
         Shortcut::MediaPrevious => "Previous photo in the viewer",
         Shortcut::MediaNext => "Next photo in the viewer",
+        Shortcut::Paste => "Paste a copied image to send",
         Shortcut::Window(WindowShortcut::ZoomIn) => "Zoom in",
         Shortcut::Window(WindowShortcut::ZoomOut) => "Zoom out",
         Shortcut::Window(WindowShortcut::ZoomReset) => "Reset zoom",
