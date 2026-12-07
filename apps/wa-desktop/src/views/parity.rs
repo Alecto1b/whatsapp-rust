@@ -515,7 +515,13 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             "preview_discard",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(PreviewAction::Close),
+            Some(Message::AttachPreview(PreviewAction::Close)),
+        ),
+        (
+            "preview_caption_emoji",
+            SendAs::Detect,
+            vec![files.join("landscape.png")],
+            Some(Message::TogglePopup(crate::model::Popup::CaptionEmoji)),
         ),
     ];
     for (name, send_as, paths, then) in cases {
@@ -527,8 +533,8 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
                 items: read_items(paths.clone(), send_as),
             }));
             let _ = state.update(Message::AttachPreview(PreviewAction::Select(0)));
-            if let Some(action) = then.clone() {
-                let _ = state.update(Message::AttachPreview(action));
+            if let Some(message) = then.clone() {
+                let _ = state.update(message);
             }
             let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
             render_png(&state, size, &path).expect("render");

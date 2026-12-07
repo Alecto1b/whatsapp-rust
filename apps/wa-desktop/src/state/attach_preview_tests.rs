@@ -292,3 +292,30 @@ fn a_file_dropped_on_an_open_chat_starts_loading_its_preview() {
 fn prompt(live: &Live) -> Option<PreviewPrompt> {
     live.state.active_attach_preview().and_then(|p| p.prompt)
 }
+
+#[test]
+fn emoji_picked_from_the_caption_button_go_into_that_files_caption() {
+    let mut live = live_chat("preview_caption_emoji");
+    let first = live.photo("first.png", (40, 30));
+    let second = live.photo("second.png", (40, 30));
+    live.load(SendAs::Detect, vec![first.clone(), second.clone()]);
+    let _ = live
+        .state
+        .update(Message::TogglePopup(crate::model::Popup::CaptionEmoji));
+
+    live.act(PreviewAction::CaptionChanged("Sunset ".to_string()));
+    live.act(PreviewAction::AppendToCaption("🌅"));
+    live.act(PreviewAction::Close);
+    live.act(PreviewAction::AppendToCaption("🙂"));
+    live.act(PreviewAction::KeepEditing);
+    live.act(PreviewAction::Send);
+
+    assert_eq!(live.state.popup, crate::model::Popup::None);
+    assert_eq!(
+        live.sends(),
+        vec![
+            (first, Some("Sunset 🌅".to_string()), MediaQuality::Standard),
+            (second, None, MediaQuality::Standard),
+        ]
+    );
+}
