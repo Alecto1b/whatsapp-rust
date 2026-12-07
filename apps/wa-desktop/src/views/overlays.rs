@@ -1,4 +1,4 @@
-//! Layers drawn above the shell: status viewer, photo viewer, confirmations and toasts.
+//! Layers drawn above the shell: status viewer, confirmations and toasts.
 
 use super::avatar::{AvatarSubject, avatar};
 use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp};
@@ -7,9 +7,8 @@ use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::{self, Border};
-use iced::widget::{Button, button, column, container, image, opaque, row, space, text};
-use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
-use std::path::Path;
+use iced::widget::{Button, button, column, container, opaque, row, space, text};
+use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 const VIEWER_BACKDROP: Color = Color::from_rgb(0.04, 0.04, 0.05);
 const STATUS_COLUMN_WIDTH: f32 = 460.0;
@@ -128,34 +127,6 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
             .align_x(Alignment::Center)
             .width(Length::Fill)
             .height(Length::Fill),
-    )
-}
-
-pub fn lightbox<'a>(mode: ThemeMode, path: &'a Path) -> Element<'a, Message> {
-    let label = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("Media preview");
-
-    let header = row![
-        text(label)
-            .size(typography::SECTION_TITLE)
-            .color(Color::WHITE)
-            .width(Length::Fill),
-        viewer_button(mode, Icon::Close, Some(Message::CloseLightbox)),
-    ]
-    .spacing(spacing::SM)
-    .align_y(Alignment::Center);
-
-    full_screen(
-        column![
-            header,
-            image(image::Handle::from_path(path))
-                .content_fit(ContentFit::Contain)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        ]
-        .spacing(spacing::MD),
     )
 }
 

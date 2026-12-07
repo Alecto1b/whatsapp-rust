@@ -37,7 +37,7 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 28] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 30] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
@@ -80,6 +80,16 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 28] = [
         Modifiers::empty(),
         Press::Named(Named::Escape),
         Shortcut::Escape,
+    ),
+    (
+        Modifiers::empty(),
+        Press::Named(Named::ArrowLeft),
+        Shortcut::MediaPrevious,
+    ),
+    (
+        Modifiers::empty(),
+        Press::Named(Named::ArrowRight),
+        Shortcut::MediaNext,
     ),
     (
         Modifiers::CTRL,
@@ -133,6 +143,8 @@ fn describe(shortcut: Shortcut) -> &'static str {
         Shortcut::ForwardSelection => "Forward selected messages",
         Shortcut::StarSelection => "Star selected messages",
         Shortcut::Escape => "Close or go back",
+        Shortcut::MediaPrevious => "Previous photo in the viewer",
+        Shortcut::MediaNext => "Next photo in the viewer",
         Shortcut::Window(WindowShortcut::ZoomIn) => "Zoom in",
         Shortcut::Window(WindowShortcut::ZoomOut) => "Zoom out",
         Shortcut::Window(WindowShortcut::ZoomReset) => "Reset zoom",
@@ -153,6 +165,8 @@ fn chord_label(modifiers: Modifiers, press: Press) -> String {
     let key = match press {
         Press::Letter(letter) => letter.to_ascii_uppercase().to_string(),
         Press::Named(Named::ArrowUp) => "Up".to_string(),
+        Press::Named(Named::ArrowLeft) => "Left".to_string(),
+        Press::Named(Named::ArrowRight) => "Right".to_string(),
         Press::Named(Named::Escape) => "Esc".to_string(),
         Press::Named(named) => format!("{named:?}"),
     };

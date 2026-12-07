@@ -10,6 +10,7 @@ use crate::model::{
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
+use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
@@ -441,6 +442,19 @@ fn render_media_frame_snapshots() {
             };
         }
         let path = dir.join(format!("media_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+        let captioned_id = Arc::clone(&state.messages[start].id);
+        let _ = state.update(Message::MediaViewer(ViewerAction::Open {
+            message_id: captioned_id,
+            source: ViewerSource::Chat,
+        }));
+        let path = dir.join(format!("viewer_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+        let _ = state.update(Message::MediaViewer(ViewerAction::ToggleZoom));
+        let path = dir.join(format!(
+            "viewer_zoomed_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
         render_png(&state, size, &path).expect("render");
     }
 }

@@ -43,6 +43,7 @@ use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, P
 use std::path::Path;
 
 pub(super) use attach_preview::prompt as attach_preview_prompt;
+pub(super) use message_menu::build_quoted_message;
 
 const GROUP_AVATAR_SIZE: f32 = 28.0;
 pub(crate) const JUMP_TO_BOTTOM_THRESHOLD: f32 = 300.0;

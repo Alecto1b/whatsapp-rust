@@ -10,6 +10,7 @@ use crate::model::{
     RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::chats::{ChatsAction, MediaTab};
+use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, image, row, scrollable, space, stack, text};
@@ -264,9 +265,10 @@ fn media_tile<'a>(
     }
     .filter(|path| path.is_file());
     let action = match (file, attachment.kind) {
-        (FileState::Local(path), MediaKind::Image) => {
-            Some(Message::OpenLightbox(path.to_path_buf()))
-        }
+        (FileState::Local(_), MediaKind::Image) => Some(Message::MediaViewer(ViewerAction::Open {
+            message_id: message.id.clone(),
+            source: ViewerSource::Library,
+        })),
         _ => file_action(file, message, can_download),
     };
 

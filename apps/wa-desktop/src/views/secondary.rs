@@ -14,7 +14,7 @@ use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Padding};
 use std::path::Path;
 
-fn sender_photo<'a>(state: &'a AppState, message: &UiMessage) -> Option<&'a Path> {
+pub(super) fn sender_photo<'a>(state: &'a AppState, message: &UiMessage) -> Option<&'a Path> {
     if message.from_me {
         return state.account.profile_photo.as_deref();
     }

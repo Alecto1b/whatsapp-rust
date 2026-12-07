@@ -159,7 +159,7 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
     .collect()
 }
 
-fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
+pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
     let (preview, media_badge) = match &msg.content {
         MessageContent::Text(body) => (truncate_preview(body, 96), None),
         MessageContent::Media {

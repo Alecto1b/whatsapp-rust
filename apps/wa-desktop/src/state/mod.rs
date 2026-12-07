@@ -12,6 +12,7 @@ pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
 pub(crate) mod media_send;
+pub mod media_viewer;
 pub mod motion;
 pub mod notifications;
 mod people_photos;
@@ -210,7 +211,7 @@ pub enum Message {
     PlaybackFinished { session: u64 },
     PlaybackFailed { session: u64, error: PlaybackError },
     OpenLightbox(PathBuf),
-    CloseLightbox,
+    MediaViewer(media_viewer::ViewerAction),
     ToggleRightDrawer(RightDrawerMode),
     SearchInChatChanged(String),
     SubmitSearchInChat,
@@ -307,7 +308,7 @@ pub struct AppState {
     pub starred_messages: Vec<StarredMessageItem>,
     pub profile_name_draft: String,
     pub profile_about_draft: String,
-    pub lightbox_image: Option<PathBuf>,
+    pub media_viewer: Option<media_viewer::MediaViewer>,
     pub memory_stats: MemoryStats,
     pub toast_error: Option<String>,
     pub selection: Option<Selection>,
@@ -533,7 +534,7 @@ impl AppState {
             starred_messages: Vec::new(),
             profile_name_draft: String::new(),
             profile_about_draft: String::new(),
-            lightbox_image: None,
+            media_viewer: None,
             memory_stats: baseline_memory_stats(0, 0),
             toast_error,
             demo_store: None,
@@ -944,12 +945,8 @@ impl AppState {
             Message::PlaybackFailed { session, error } => {
                 self.handle_playback_failed(session, error);
             }
-            Message::OpenLightbox(path) => {
-                self.lightbox_image = Some(path);
-            }
-            Message::CloseLightbox => {
-                self.lightbox_image = None;
-            }
+            Message::OpenLightbox(path) => self.open_lightbox(path),
+            Message::MediaViewer(action) => return self.handle_media_viewer(action),
             Message::Video(action) => self.handle_video(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
@@ -1272,7 +1269,7 @@ impl AppState {
             || self.status_compose.is_some()
             || self.library.dialog.is_some()
             || self.camera != CameraState::Idle
-            || self.lightbox_image.is_some()
+            || self.media_viewer.is_some()
             || self.video.is_some()
             || self.active_status_id.is_some()
     }
@@ -1305,8 +1302,7 @@ impl AppState {
             self.cancel_voice();
         } else if self.selection.is_some() {
             self.selection = None;
-        } else if self.lightbox_image.is_some() {
-            self.lightbox_image = None;
+        } else if self.dismiss_media_viewer() {
         } else if self.video.is_some() {
             self.close_video();
         } else if self.active_status_id.is_some() {
@@ -1429,7 +1425,7 @@ impl AppState {
             self.search_in_chat_query.clear();
             self.search_in_chat_results.clear();
             self.active_details = None;
-            self.lightbox_image = None;
+            self.media_viewer = None;
         }
 
         let unread = self
@@ -1496,7 +1492,7 @@ impl AppState {
         self.active_details = None;
         self.search_in_chat_query.clear();
         self.search_in_chat_results.clear();
-        self.lightbox_image = None;
+        self.media_viewer = None;
         self.refresh_local_memory_stats();
     }
 

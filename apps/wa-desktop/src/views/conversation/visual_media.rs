@@ -5,6 +5,7 @@ use super::{
 };
 use crate::model::{MediaAttachment, MediaDownloadState, MediaKind, ThemeMode, UiMessage};
 use crate::state::Message;
+use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::video::VideoAction;
 use crate::theme::layout::{MEDIA_FRAME_WIDTH, MEDIA_PORTRAIT_WIDTH};
 use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
@@ -202,11 +203,14 @@ fn photo_frame<'a>(
     let original = on_disk(attachment.local_path.as_deref());
     let file = on_disk(attachment.thumb_path.as_deref()).or(original);
     let picture = backdrop(mode, msg, attachment, file, size);
-    if let Some(path) = original.or(file) {
+    if original.or(file).is_some() {
         return button(picture)
             .padding(0)
             .style(styles::menu_item_button(mode))
-            .on_press(Message::OpenLightbox(path.to_path_buf()))
+            .on_press(Message::MediaViewer(ViewerAction::Open {
+                message_id: msg.id.clone(),
+                source: ViewerSource::Chat,
+            }))
             .into();
     }
     stack![

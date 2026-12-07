@@ -14,6 +14,7 @@ mod empty_shortcuts;
 pub mod geometry;
 pub mod info_drawer;
 mod media_panel;
+mod media_viewer;
 mod menus;
 mod motion;
 pub mod nav_rail;
@@ -71,9 +72,9 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
     let modals = [
         status.map(|status| overlays::status_viewer(state, status)),
         state
-            .lightbox_image
-            .as_deref()
-            .map(|path| overlays::lightbox(mode, path)),
+            .media_viewer
+            .as_ref()
+            .map(|viewer| media_viewer::view(state, viewer)),
         state
             .video
             .as_ref()
@@ -643,7 +644,14 @@ mod tests {
 
             let chat_id = ChatId::new("15550109999@s.whatsapp.net");
             state.active_status_id = Some(Arc::from("st-1"));
-            state.lightbox_image = Some(PathBuf::from("/tmp/sample.png"));
+            state.media_viewer = Some(crate::state::media_viewer::MediaViewer {
+                items: vec![crate::state::media_viewer::ViewerItem {
+                    message: None,
+                    path: PathBuf::from("/tmp/sample.png"),
+                }],
+                index: 0,
+                zoomed: false,
+            });
             state.nav_tab = NavTab::Chats;
             for popup in [
                 Popup::ListMenu,
@@ -681,7 +689,7 @@ mod tests {
             }
             state.settings_page = SettingsPage::Root;
             state.active_status_id = None;
-            state.lightbox_image = None;
+            state.media_viewer = None;
             state.popup = Popup::None;
             state.confirm = None;
         }

@@ -3,6 +3,7 @@
 
 use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
+use super::media_viewer::ViewerAction;
 use super::recording::CaptureAction;
 use super::selection::{ForwardAction, SelectionAction};
 use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message, SEARCH_IN_CHAT_ID};
@@ -36,13 +37,18 @@ pub enum Shortcut {
     ForwardSelection,
     StarSelection,
     Escape,
+    MediaPrevious,
+    MediaNext,
     Window(WindowShortcut),
 }
 
 impl Shortcut {
     /// Plain keys only count when no widget used them first.
     pub const fn is_plain(self) -> bool {
-        matches!(self, Self::Escape | Self::EditLastIfComposerEmpty)
+        matches!(
+            self,
+            Self::Escape | Self::EditLastIfComposerEmpty | Self::MediaPrevious | Self::MediaNext
+        )
     }
 }
 
@@ -54,6 +60,8 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
     if let Key::Named(named) = key {
         return match (named, control, alt, shift) {
             (Named::Escape, false, false, false) => Some(Shortcut::Escape),
+            (Named::ArrowLeft, false, false, false) => Some(Shortcut::MediaPrevious),
+            (Named::ArrowRight, false, false, false) => Some(Shortcut::MediaNext),
             (Named::Tab, true, true, false) => Some(Shortcut::NextChat),
             (Named::Tab, true, true, true) => Some(Shortcut::PreviousChat),
             (Named::ArrowUp, false, false, false) => Some(Shortcut::EditLastIfComposerEmpty),
@@ -145,11 +153,18 @@ impl AppState {
             self.dismiss_topmost();
             return Task::none();
         }
+        if let Some(step) = match shortcut {
+            Shortcut::MediaPrevious => Some(-1),
+            Shortcut::MediaNext => Some(1),
+            _ => None,
+        } {
+            return self.handle_media_viewer(ViewerAction::Step(step));
+        }
         if !crate::views::shows_shell(&self.auth, !self.chats.is_empty()) {
             return Task::none();
         }
         match shortcut {
-            Shortcut::Escape => Task::none(),
+            Shortcut::Escape | Shortcut::MediaPrevious | Shortcut::MediaNext => Task::none(),
             Shortcut::NewChat => self.update(Message::SelectNavTab(NavTab::NewChat)),
             Shortcut::SearchChats => {
                 if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) {
@@ -213,6 +228,8 @@ impl AppState {
             }
             Shortcut::StartVoice => self.update(Message::Capture(CaptureAction::StartVoice)),
             Shortcut::Escape
+            | Shortcut::MediaPrevious
+            | Shortcut::MediaNext
             | Shortcut::NewChat
             | Shortcut::SearchChats
             | Shortcut::NextChat
