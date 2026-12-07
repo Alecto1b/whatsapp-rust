@@ -20,6 +20,7 @@ pub mod new_chat;
 pub mod notifications;
 pub(crate) mod open_chat;
 mod people_photos;
+pub mod pins;
 pub mod playback;
 pub mod preferences;
 mod preload;
@@ -230,6 +231,7 @@ pub enum Message {
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
     Reactions(reactions::ReactionsAction),
+    Pins(pins::PinAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
     ToggleMarkUnread(ChatId),
@@ -340,6 +342,7 @@ pub struct AppState {
     pub camera: CameraState,
     pub library: Library,
     pub reaction_details: Option<reactions::ReactionDetails>,
+    pub pins: pins::Pins,
     pub account: AccountState,
     pub calls: CallsModel,
     pub playback: Option<PlaybackState>,
@@ -481,6 +484,7 @@ impl AppState {
             camera: CameraState::default(),
             library: Library::default(),
             reaction_details: None,
+            pins: pins::Pins::default(),
             calls: CallsModel::new(match config.demo_mode {
                 DemoMode::Live => CallsMode::Live,
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
@@ -600,6 +604,7 @@ impl AppState {
         self.communities = dataset.communities;
         self.starred_messages = dataset.starred_messages;
         self.active_details = dataset.initial_details;
+        self.pins = pins::Pins::seeded(pins::demo_pins(&dataset.store));
         self.demo_store = Some(dataset.store);
 
         let initial_chat = dataset.initial_active_chat;
@@ -987,6 +992,7 @@ impl AppState {
             Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
             Message::Mute(action) => self.handle_mute(action),
             Message::Reactions(action) => self.handle_reactions(action),
+            Message::Pins(action) => self.handle_pins(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
             Message::ToggleMarkUnread(chat_id) => self.handle_toggle_mark_unread(chat_id),
@@ -1470,6 +1476,7 @@ impl AppState {
             self.search_in_chat_results.clear();
             self.active_details = None;
             self.media_viewer = None;
+            self.load_chat_pins(&chat_id);
         }
 
         let unread = self

@@ -139,7 +139,7 @@ struct PersonRow {
     push_name: Option<String>,
 }
 
-fn database(context: &'static str) -> impl Fn(diesel::result::Error) -> AppError {
+pub(super) fn database(context: &'static str) -> impl Fn(diesel::result::Error) -> AppError {
     move |error| AppError::Database(format!("{context}: {error}"))
 }
 

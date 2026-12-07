@@ -1,0 +1,288 @@
+use super::UiCacheStore;
+use super::extras::database;
+use crate::backend::pins::{
+    ChatPins, KeepUpdate, MAX_PINS, PinState, PinTarget, PinUpdate, PinnedMessage,
+};
+use crate::model::{AppError, ChatId};
+use diesel::prelude::*;
+use diesel::sql_query;
+use diesel::sql_types::{BigInt, Integer, Nullable, Text};
+use std::sync::Arc;
+
+/// Unpins and undone keeps stay as rows so an older change that arrives late cannot
+/// bring them back.
+pub(super) const PINS_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS message_pins (
+    chat_jid TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    sender_jid TEXT NOT NULL,
+    from_me INTEGER NOT NULL,
+    pinned INTEGER NOT NULL,
+    at_ms INTEGER NOT NULL,
+    expires_at INTEGER,
+    PRIMARY KEY (chat_jid, message_id)
+);
+CREATE TABLE IF NOT EXISTS kept_messages (
+    chat_jid TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    kept INTEGER NOT NULL,
+    at_ms INTEGER NOT NULL,
+    PRIMARY KEY (chat_jid, message_id)
+);
+";
+
+#[derive(QueryableByName)]
+struct PinRow {
+    #[diesel(sql_type = Text)]
+    message_id: String,
+    #[diesel(sql_type = Text)]
+    sender_jid: String,
+    #[diesel(sql_type = Integer)]
+    from_me: i32,
+    #[diesel(sql_type = BigInt)]
+    at_ms: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    expires_at: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct KeptRow {
+    #[diesel(sql_type = Text)]
+    message_id: String,
+}
+
+pub(super) fn apply_pin_tx(conn: &mut SqliteConnection, update: &PinUpdate) -> QueryResult<()> {
+    let (pinned, expires_at) = match update.state {
+        PinState::Pinned { expires_at } => (1, expires_at),
+        PinState::Unpinned => (0, None),
+    };
+    sql_query(
+        "INSERT INTO message_pins
+            (chat_jid, message_id, sender_jid, from_me, pinned, at_ms, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(chat_jid, message_id) DO UPDATE SET
+            sender_jid = CASE WHEN excluded.sender_jid = '' THEN sender_jid
+                              ELSE excluded.sender_jid END,
+            from_me = excluded.from_me,
+            pinned = excluded.pinned,
+            at_ms = excluded.at_ms,
+            expires_at = excluded.expires_at
+         WHERE excluded.at_ms >= message_pins.at_ms",
+    )
+    .bind::<Text, _>(update.chat_id.as_str())
+    .bind::<Text, _>(update.target.message_id.as_ref())
+    .bind::<Text, _>(update.target.sender_jid.as_ref())
+    .bind::<Integer, _>(i32::from(update.target.from_me))
+    .bind::<Integer, _>(pinned)
+    .bind::<BigInt, _>(update.at_ms)
+    .bind::<Nullable<BigInt>, _>(expires_at)
+    .execute(conn)?;
+    // WhatsApp Web keeps only the newest pins of a chat and unpins the rest.
+    sql_query(
+        "UPDATE message_pins SET pinned = 0, expires_at = NULL
+         WHERE chat_jid = ?1 AND pinned = 1 AND message_id NOT IN (
+            SELECT message_id FROM message_pins WHERE chat_jid = ?1 AND pinned = 1
+            ORDER BY at_ms DESC LIMIT ?2)",
+    )
+    .bind::<Text, _>(update.chat_id.as_str())
+    .bind::<BigInt, _>(i64::try_from(MAX_PINS).unwrap_or(i64::MAX))
+    .execute(conn)?;
+    Ok(())
+}
+
+pub(super) fn apply_keep_tx(conn: &mut SqliteConnection, update: &KeepUpdate) -> QueryResult<()> {
+    sql_query(
+        "INSERT INTO kept_messages (chat_jid, message_id, kept, at_ms)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(chat_jid, message_id) DO UPDATE SET
+            kept = excluded.kept,
+            at_ms = excluded.at_ms
+         WHERE excluded.at_ms >= kept_messages.at_ms",
+    )
+    .bind::<Text, _>(update.chat_id.as_str())
+    .bind::<Text, _>(update.message_id.as_ref())
+    .bind::<Integer, _>(i32::from(update.kept))
+    .bind::<BigInt, _>(update.at_ms)
+    .execute(conn)?;
+    Ok(())
+}
+
+impl UiCacheStore {
+    pub fn apply_pin(&self, update: &PinUpdate) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction(|conn| apply_pin_tx(conn, update))
+            .map_err(database("apply_pin"))
+    }
+
+    pub fn apply_keep(&self, update: &KeepUpdate) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        apply_keep_tx(&mut conn, update).map_err(database("apply_keep"))
+    }
+
+    /// The chat's pins that have not expired by `now_secs`, dropping the ones that have.
+    pub fn chat_pins(&self, chat_id: &ChatId, now_secs: i64) -> Result<ChatPins, AppError> {
+        let (rows, kept) = {
+            let mut conn = self.conn()?;
+            sql_query(
+                "DELETE FROM message_pins
+                 WHERE chat_jid = ?1 AND pinned = 1 AND expires_at IS NOT NULL
+                   AND expires_at <= ?2",
+            )
+            .bind::<Text, _>(chat_id.as_str())
+            .bind::<BigInt, _>(now_secs)
+            .execute(&mut conn)
+            .map_err(database("expire pins"))?;
+            let rows: Vec<PinRow> = sql_query(
+                "SELECT message_id, sender_jid, from_me, at_ms, expires_at FROM message_pins
+                 WHERE chat_jid = ?1 AND pinned = 1",
+            )
+            .bind::<Text, _>(chat_id.as_str())
+            .load(&mut conn)
+            .map_err(database("chat_pins"))?;
+            let kept: Vec<KeptRow> =
+                sql_query("SELECT message_id FROM kept_messages WHERE chat_jid = ?1 AND kept = 1")
+                    .bind::<Text, _>(chat_id.as_str())
+                    .load(&mut conn)
+                    .map_err(database("kept_messages"))?;
+            (rows, kept)
+        };
+        let pins = rows
+            .into_iter()
+            .map(|row| {
+                let message = self.get_message(chat_id, &row.message_id)?.map(Box::new);
+                Ok(PinnedMessage {
+                    target: PinTarget {
+                        message_id: Arc::from(row.message_id),
+                        sender_jid: Arc::from(row.sender_jid),
+                        from_me: row.from_me != 0,
+                    },
+                    pinned_at_ms: row.at_ms,
+                    expires_at: row.expires_at,
+                    message,
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Ok(ChatPins::sorted(
+            chat_id.clone(),
+            pins,
+            kept.into_iter()
+                .map(|row| Arc::from(row.message_id))
+                .collect(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHAT: &str = "15550100002@s.whatsapp.net";
+
+    fn pin(id: &str, state: PinState, at_ms: i64) -> PinUpdate {
+        PinUpdate {
+            chat_id: ChatId::from(CHAT),
+            target: PinTarget {
+                message_id: Arc::from(id),
+                sender_jid: Arc::from(CHAT),
+                from_me: false,
+            },
+            state,
+            at_ms,
+        }
+    }
+
+    fn pinned_ids(store: &UiCacheStore, now: i64) -> Vec<String> {
+        let mut ids: Vec<String> = store
+            .chat_pins(&ChatId::from(CHAT), now)
+            .expect("pins")
+            .pins
+            .into_iter()
+            .map(|pin| pin.target.message_id.to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn pins_survive_a_reopen_until_they_expire() {
+        let dir = crate::backend::test_support::temp_dir("pins-reopen");
+        let db = dir.join("cache.db");
+        {
+            let store = UiCacheStore::open(&db).expect("store");
+            store
+                .apply_pin(&pin(
+                    "A",
+                    PinState::Pinned {
+                        expires_at: Some(2_000),
+                    },
+                    1_000,
+                ))
+                .expect("pin");
+            store
+                .apply_pin(&pin("B", PinState::Pinned { expires_at: None }, 1_100))
+                .expect("pin");
+        }
+        let store = UiCacheStore::open(&db).expect("reopen");
+        assert_eq!(pinned_ids(&store, 1_999), ["A", "B"]);
+        assert_eq!(pinned_ids(&store, 2_000), ["B"]);
+        assert_eq!(pinned_ids(&store, 1_000), ["B"], "an expired pin is gone");
+    }
+
+    #[test]
+    fn the_later_change_wins_whatever_order_they_arrive_in() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        store
+            .apply_pin(&pin("A", PinState::Unpinned, 2_000))
+            .expect("unpin");
+        store
+            .apply_pin(&pin("A", PinState::Pinned { expires_at: None }, 1_000))
+            .expect("late pin");
+        assert!(pinned_ids(&store, 0).is_empty());
+
+        store
+            .apply_pin(&pin("A", PinState::Pinned { expires_at: None }, 3_000))
+            .expect("pin again");
+        assert_eq!(pinned_ids(&store, 0), ["A"]);
+    }
+
+    #[test]
+    fn a_new_pin_beyond_the_limit_unpins_the_oldest() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        for (id, at) in [("A", 1), ("B", 2), ("C", 3), ("D", 4)] {
+            store
+                .apply_pin(&pin(id, PinState::Pinned { expires_at: None }, at))
+                .expect("pin");
+        }
+        assert_eq!(pinned_ids(&store, 0), ["B", "C", "D"]);
+    }
+
+    #[test]
+    fn kept_messages_are_listed_until_the_keep_is_undone() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let keep = |kept, at_ms| KeepUpdate {
+            chat_id: ChatId::from(CHAT),
+            message_id: Arc::from("K"),
+            kept,
+            at_ms,
+        };
+        store.apply_keep(&keep(true, 10)).expect("keep");
+        let pins = store.chat_pins(&ChatId::from(CHAT), 0).expect("pins");
+        assert!(pins.is_kept("K"));
+
+        store.apply_keep(&keep(false, 5)).expect("stale undo");
+        assert!(
+            store
+                .chat_pins(&ChatId::from(CHAT), 0)
+                .expect("pins")
+                .is_kept("K")
+        );
+
+        store.apply_keep(&keep(false, 20)).expect("undo");
+        assert!(
+            !store
+                .chat_pins(&ChatId::from(CHAT), 0)
+                .expect("pins")
+                .is_kept("K")
+        );
+    }
+}

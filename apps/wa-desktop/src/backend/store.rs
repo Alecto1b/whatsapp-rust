@@ -22,6 +22,7 @@ use waproto::whatsapp as wa;
 mod business;
 mod extras;
 mod identity;
+mod pins;
 mod reactions;
 
 pub use extras::{
@@ -199,6 +200,8 @@ pub enum ExtractedProtoAction {
         from_me: bool,
         timestamp: i64,
     },
+    Pin(crate::backend::pins::PinUpdate),
+    Keep(crate::backend::pins::KeepUpdate),
     Ignore,
 }
 
@@ -554,6 +557,7 @@ impl UiCacheStore {
         conn.batch_execute(SCHEMA_SQL)
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(pins::PINS_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
@@ -788,6 +792,14 @@ impl UiCacheStore {
                         if let Some(payload) = web_msg.message.as_option() {
                             extras::save_payload_tx(conn, chat_jid, &ui_msg.id, payload)?;
                         }
+                        let (pin_updates, keep) =
+                            crate::backend::pins::history_updates(&ui_msg, web_msg);
+                        for update in &pin_updates {
+                            pins::apply_pin_tx(conn, update)?;
+                        }
+                        if let Some(keep) = &keep {
+                            pins::apply_keep_tx(conn, keep)?;
+                        }
                         for reaction in &web_msg.reactions {
                             if let Some(emoji) = reaction.text.as_deref() {
                                 let reactor = reaction
@@ -859,6 +871,8 @@ impl UiCacheStore {
                             timestamp,
                         )?;
                     }
+                    ExtractedProtoAction::Pin(update) => pins::apply_pin_tx(conn, &update)?,
+                    ExtractedProtoAction::Keep(update) => pins::apply_keep_tx(conn, &update)?,
                     ExtractedProtoAction::Ignore => {}
                 }
             }
@@ -2695,6 +2709,10 @@ pub fn extract_proto_message(
     meta: ProtoMessageMeta,
     message: &wa::Message,
 ) -> ExtractedProtoAction {
+    let base = message.get_base_message();
+    if let Some(action) = crate::backend::pins::inbound_action(&meta, base) {
+        return action;
+    }
     let ProtoMessageMeta {
         chat_id,
         message_id,
@@ -2705,7 +2723,6 @@ pub fn extract_proto_message(
         receipt,
         is_starred,
     } = meta;
-    let base = message.get_base_message();
 
     if let Some(proto_msg) = base.protocol_message.as_option() {
         let proto_type = proto_msg.r#type;

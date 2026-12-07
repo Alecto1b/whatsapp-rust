@@ -7,6 +7,7 @@ pub mod media_cache;
 pub mod media_prep;
 pub mod notifier;
 pub mod outbound;
+pub mod pins;
 pub mod playback;
 pub mod store;
 pub mod video;

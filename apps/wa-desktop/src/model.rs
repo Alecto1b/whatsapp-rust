@@ -74,6 +74,7 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    PinnedBannerMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

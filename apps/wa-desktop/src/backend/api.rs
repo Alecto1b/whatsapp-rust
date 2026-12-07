@@ -1,3 +1,4 @@
+use crate::backend::pins::{ChatPins, PinChange, PinTarget};
 use crate::model::{
     ChannelSummary, ChatId, MediaAttachment, MessageContent, StatusItem, UiMessage,
 };
@@ -286,6 +287,18 @@ pub enum FeatureCommand {
     SetProfilePhoto {
         path: PathBuf,
     },
+    LoadPins {
+        chat_id: ChatId,
+    },
+    SetPin {
+        chat_id: ChatId,
+        change: PinChange,
+    },
+    SetKeep {
+        chat_id: ChatId,
+        target: PinTarget,
+        keep: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -327,4 +340,5 @@ pub enum FeatureEvent {
         code: Result<Arc<str>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
+    PinsChanged(ChatPins),
 }

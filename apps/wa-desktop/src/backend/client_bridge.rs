@@ -40,6 +40,7 @@ mod mute;
 mod names;
 mod older_history;
 mod own_photo;
+mod pins;
 mod read_receipts;
 mod send;
 mod session_end;
@@ -720,6 +721,16 @@ impl BridgeContext {
                                     message_id: target_id,
                                     reactions,
                                 });
+                            }
+                        }
+                        ExtractedProtoAction::Pin(update) => {
+                            if let Err(err) = self.apply_inbound_pin(update).await {
+                                self.emit_error(err);
+                            }
+                        }
+                        ExtractedProtoAction::Keep(update) => {
+                            if let Err(err) = self.apply_inbound_keep(update).await {
+                                self.emit_error(err);
                             }
                         }
                         ExtractedProtoAction::Ignore => {}
