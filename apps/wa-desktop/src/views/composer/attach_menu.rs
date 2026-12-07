@@ -15,7 +15,7 @@ const POLL_TINT: Color = color!(0xffbc38);
 const EVENT_TINT: Color = color!(0xf0397a);
 const STICKER_TINT: Color = color!(0x06cf9c);
 
-pub fn view<'a>(mode: ThemeMode) -> Element<'a, Message> {
+pub fn view<'a>(mode: ThemeMode, reveal: f32) -> Element<'a, Message> {
     let entry = |icon, label, tint, action| MenuEntry::new(icon, label, action).tint(tint);
     menus::menu_panel(
         mode,
@@ -69,5 +69,6 @@ pub fn view<'a>(mode: ThemeMode) -> Element<'a, Message> {
                 Message::Compose(ComposeAction::PickSticker),
             ),
         ],
+        reveal,
     )
 }

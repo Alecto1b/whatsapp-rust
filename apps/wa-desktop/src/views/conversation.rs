@@ -373,7 +373,11 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
                 ),
                 (state.popup == Popup::ChatMenu).then(|| {
                     let saved = state.contact_saved(&chat.id);
-                    menus::menu_panel(mode, menus::header_entries(chat, saved))
+                    menus::menu_panel(
+                        mode,
+                        menus::header_entries(chat, saved),
+                        state.motion.menu(),
+                    )
                 }),
                 Anchor::BelowRight,
                 menus::MENU_WIDTH,

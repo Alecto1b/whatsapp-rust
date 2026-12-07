@@ -556,6 +556,51 @@ pub fn menu_panel(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// Iced 0.14 has no group opacity, so a fading popup fades every style it draws with.
+pub fn faded(
+    style: impl Fn(&Theme) -> container::Style,
+    opacity: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let base = style(theme);
+        container::Style {
+            background: base.background.map(|bg| bg.scale_alpha(opacity)),
+            text_color: base.text_color.map(|color| color.scale_alpha(opacity)),
+            border: Border {
+                color: base.border.color.scale_alpha(opacity),
+                ..base.border
+            },
+            shadow: Shadow {
+                color: base.shadow.color.scale_alpha(opacity),
+                ..base.shadow
+            },
+            ..base
+        }
+    }
+}
+
+pub fn faded_button(
+    style: impl Fn(&Theme, button::Status) -> button::Style,
+    opacity: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let base = style(theme, status);
+        button::Style {
+            background: base.background.map(|bg| bg.scale_alpha(opacity)),
+            text_color: base.text_color.scale_alpha(opacity),
+            border: Border {
+                color: base.border.color.scale_alpha(opacity),
+                ..base.border
+            },
+            shadow: Shadow {
+                color: base.shadow.color.scale_alpha(opacity),
+                ..base.shadow
+            },
+            ..base
+        }
+    }
+}
+
 /// Opaque, so it hides the row content it floats over.
 pub fn chat_row_hover_cluster(
     mode: ThemeMode,
