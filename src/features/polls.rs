@@ -8,7 +8,7 @@ use wacore_binary::{Jid, JidExt};
 use waproto::whatsapp as wa;
 
 use crate::client::Client;
-use crate::send::{SendError, SendResult};
+use crate::send::{SendError, SendOptions, SendResult};
 
 pub use wacore::poll::PollVoteCiphertext;
 
@@ -80,8 +80,22 @@ impl<'a> Polls<'a> {
         options: &[String],
         selectable_count: u32,
     ) -> Result<CreatedPoll, PollError> {
+        self.create_with_options(to, name, options, selectable_count, SendOptions::default())
+            .await
+    }
+
+    /// [`Self::create`] with send options, for example the chat's disappearing timer through
+    /// [`SendOptions::with_ephemeral_expiration`] so the poll expires like the chat's messages.
+    pub async fn create_with_options(
+        &self,
+        to: impl Into<Jid>,
+        name: &str,
+        options: &[String],
+        selectable_count: u32,
+        send_options: SendOptions,
+    ) -> Result<CreatedPoll, PollError> {
         let to = &to.into();
-        self.create_inner(to, name, options, selectable_count, None)
+        self.create_inner(to, name, options, selectable_count, None, send_options)
             .await
     }
 
@@ -99,8 +113,15 @@ impl<'a> Polls<'a> {
         correct_index: usize,
     ) -> Result<CreatedPoll, PollError> {
         let to = &to.into();
-        self.create_inner(to, name, options, 1, Some(correct_index))
-            .await
+        self.create_inner(
+            to,
+            name,
+            options,
+            1,
+            Some(correct_index),
+            SendOptions::default(),
+        )
+        .await
     }
 
     async fn create_inner(
@@ -110,6 +131,7 @@ impl<'a> Polls<'a> {
         options: &[String],
         selectable_count: u32,
         correct_index: Option<usize>,
+        send_options: SendOptions,
     ) -> Result<CreatedPoll, PollError> {
         let mut message = build_poll_message(name, options, selectable_count, correct_index)?;
 
@@ -123,7 +145,10 @@ impl<'a> Polls<'a> {
             proto
         });
 
-        let (result, creator) = self.client.send_creation_message(to, message).await?;
+        let (result, creator) = self
+            .client
+            .send_creation_message(to, message, send_options)
+            .await?;
         Ok(CreatedPoll::new(result, creator, message_secret))
     }
 
