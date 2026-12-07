@@ -288,6 +288,15 @@ pub enum FeatureCommand {
     },
 }
 
+/// Which of WhatsApp's two security code conventions a code follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeSet {
+    /// Built from phone numbers.
+    Older,
+    /// Built from hidden ids.
+    Newer,
+}
+
 #[derive(Debug, Clone)]
 pub enum FeatureEvent {
     MessageContentChanged {
@@ -324,7 +333,8 @@ pub enum FeatureEvent {
     },
     SecurityCodeLoaded {
         chat_id: ChatId,
-        code: Result<Arc<str>, String>,
+        /// The codes WhatsApp Web would offer, the one it shows first leading.
+        codes: Result<Vec<(CodeSet, Arc<str>)>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
 }

@@ -2,10 +2,11 @@ use super::BridgeContext;
 use super::dispatch::{off_thread, parse_jid, protocol_failed};
 use super::own_photo::save_photo;
 use crate::backend::api::{
-    BlockedContact, DisappearingTimer, FeatureEvent, PrivacyCategory, PrivacyValue,
+    BlockedContact, CodeSet, DisappearingTimer, FeatureEvent, PrivacyCategory, PrivacyValue,
 };
 use crate::backend::media_prep::prepare_profile_photo;
 use crate::model::{AppError, ChatId};
+use futures::StreamExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use whatsapp_rust::SecurityCodeVersion;
@@ -101,27 +102,44 @@ impl BridgeContext {
     }
 
     pub(super) async fn load_security_code(&self, chat_id: ChatId) {
-        let code = self
-            .security_code(&chat_id)
+        let codes = self
+            .security_codes(&chat_id)
             .await
             .map_err(|error| error.to_string());
-        self.emit_feature(FeatureEvent::SecurityCodeLoaded { chat_id, code });
+        self.emit_feature(FeatureEvent::SecurityCodeLoaded { chat_id, codes });
     }
 
-    async fn security_code(&self, chat_id: &ChatId) -> Result<Arc<str>, AppError> {
+    async fn security_codes(&self, chat_id: &ChatId) -> Result<Vec<(CodeSet, Arc<str>)>, AppError> {
         let client = self.connected()?;
         let peer = parse_jid(chat_id)?;
-        let version = if peer.is_lid() {
-            SecurityCodeVersion::V4
-        } else {
-            SecurityCodeVersion::V3
-        };
-        let code = client
-            .signal()
-            .security_code(&peer, version)
-            .await
-            .map_err(protocol_failed)?;
-        Ok(Arc::from(code))
+        let signal = client.signal();
+        let offered = signal.offered_security_code_versions().await;
+        let attempts: Vec<_> = futures::stream::iter(offered)
+            .then(|version| {
+                let signal = &signal;
+                let peer = &peer;
+                async move {
+                    let set = match version {
+                        SecurityCodeVersion::V3 => CodeSet::Older,
+                        SecurityCodeVersion::V4 => CodeSet::Newer,
+                    };
+                    signal
+                        .security_code(peer, version)
+                        .await
+                        .map(|code| (set, Arc::from(code)))
+                }
+            })
+            .collect()
+            .await;
+        let (codes, errors): (Vec<_>, Vec<_>) = attempts.into_iter().partition(Result::is_ok);
+        let codes: Vec<_> = codes.into_iter().filter_map(Result::ok).collect();
+        if !codes.is_empty() {
+            return Ok(codes);
+        }
+        Err(errors.into_iter().find_map(Result::err).map_or_else(
+            || AppError::Protocol("this account has no security code to compare".to_string()),
+            protocol_failed,
+        ))
     }
 
     pub(super) async fn set_profile_photo(&self, path: PathBuf) -> Result<(), AppError> {
