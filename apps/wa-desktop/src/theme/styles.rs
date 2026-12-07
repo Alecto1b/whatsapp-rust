@@ -224,6 +224,15 @@ pub fn unread_divider_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Sty
     }
 }
 
+/// A message row flashing after a jump to it; `alpha` follows the web's accent keyframe.
+pub fn quote_flash(mode: ThemeMode, alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: (alpha > 0.0)
+            .then(|| Background::Color(palette(mode).accent.scale_alpha(alpha))),
+        ..Default::default()
+    }
+}
+
 pub fn date_separator_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);
