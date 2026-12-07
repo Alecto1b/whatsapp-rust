@@ -1,4 +1,5 @@
 use super::BridgeContext;
+use crate::backend::api::FeatureEvent;
 use crate::model::{AppError, ChatId, UiMessage};
 use futures::StreamExt;
 use std::sync::Arc;
@@ -47,9 +48,26 @@ impl BridgeContext {
             })
     }
 
-    /// Refuses numbers WhatsApp does not know, and records the hidden
-    /// identifier of the ones it does so their messages land in one chat.
+    /// Refuses numbers WhatsApp does not know.
     pub(super) async fn require_on_whatsapp(&self, pn: &Jid) -> Result<(), AppError> {
+        match self.whatsapp_chat_of(pn).await? {
+            Some(_) => Ok(()),
+            None => Err(AppError::Backend(
+                "this number is not on WhatsApp".to_string(),
+            )),
+        }
+    }
+
+    pub(super) async fn look_up_number(&self, digits: String) -> Result<(), AppError> {
+        let pn = Jid::pn(&digits);
+        let chat_id = self.whatsapp_chat_of(&pn).await?;
+        self.emit_feature(FeatureEvent::NumberLookedUp { digits, chat_id });
+        Ok(())
+    }
+
+    /// The chat of a registered number, filed under its hidden identifier when
+    /// WhatsApp reports one, which is recorded so its messages land in one chat.
+    async fn whatsapp_chat_of(&self, pn: &Jid) -> Result<Option<ChatId>, AppError> {
         let found = self
             .connected()?
             .contacts()
@@ -57,16 +75,16 @@ impl BridgeContext {
             .await
             .map_err(|err| AppError::Protocol(format!("number lookup: {err}")))?;
         let Some(account) = found.into_iter().find(|account| account.is_registered) else {
-            return Err(AppError::Backend(
-                "this number is not on WhatsApp".to_string(),
-            ));
+            return Ok(None);
         };
         let Some(lid) = account.lid else {
-            return Ok(());
+            return Ok(Some(ChatId::new(pn.to_non_ad_string())));
         };
-        let pair = (lid.to_non_ad_string(), pn.to_non_ad_string());
+        let lid = lid.to_non_ad_string();
+        let pair = (lid.clone(), pn.to_non_ad_string());
         self.with_store(move |store| store.save_lid_numbers(&[pair]))
-            .await
+            .await?;
+        Ok(Some(ChatId::new(lid)))
     }
 
     /// Names the sender of a live message the way stored history names them.

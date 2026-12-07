@@ -203,6 +203,9 @@ pub enum FeatureCommand {
     RemoveContact {
         jid: ChatId,
     },
+    LookUpNumber {
+        digits: String,
+    },
     LoadLists,
     CreateList {
         name: String,
@@ -257,6 +260,10 @@ pub enum FeatureEvent {
     },
     StickersLoaded(Vec<StickerItem>),
     ContactsLoaded(Vec<ContactEntry>),
+    NumberLookedUp {
+        digits: String,
+        chat_id: Option<ChatId>,
+    },
     ListsLoaded(Vec<ChatList>),
     StatusPosted(StatusItem),
     ChannelPreviewed(ChannelPreview),

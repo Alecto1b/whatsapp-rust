@@ -14,8 +14,9 @@ pub mod floating_date;
 pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
+pub mod new_chat;
 pub mod notifications;
-mod open_chat;
+pub(crate) mod open_chat;
 mod people_photos;
 pub mod playback;
 pub mod preferences;
@@ -202,6 +203,7 @@ pub enum Message {
     MarkAllRead,
     OpenSettingsPage(SettingsPage),
     NewChatQueryChanged(String),
+    StartChat(ChatId, Arc<str>),
     SendReaction { message_id: Arc<str>, emoji: String },
     RevokeMessage(Arc<str>),
     DeleteMessageForMe(Arc<str>),
@@ -297,6 +299,7 @@ pub struct AppState {
     floating_date: floating_date::FloatingDate,
     pub animation_frame: u8,
     pub new_chat_query: String,
+    number_lookup: Option<(String, new_chat::NumberLookup)>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
@@ -524,6 +527,7 @@ impl AppState {
             floating_date: floating_date::FloatingDate::default(),
             animation_frame: 0,
             new_chat_query: String::new(),
+            number_lookup: None,
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             people_photos: Default::default(),
@@ -929,7 +933,8 @@ impl AppState {
                 self.settings_page = page;
                 self.on_settings_page_opened(page);
             }
-            Message::NewChatQueryChanged(query) => self.new_chat_query = query,
+            Message::NewChatQueryChanged(query) => self.new_chat_query_changed(query),
+            Message::StartChat(chat_id, title) => return self.open_chat_with(chat_id, title),
             Message::SendReaction { message_id, emoji } => {
                 self.handle_send_reaction(message_id, emoji);
             }

@@ -11,6 +11,9 @@ impl AppState {
             } => self.patch_content(&chat_id, &message_id, &content),
             FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
             FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
+            FeatureEvent::NumberLookedUp { digits, chat_id } => {
+                self.number_looked_up(digits, chat_id);
+            }
             FeatureEvent::ListsLoaded(lists) => {
                 let before = self.selected_list().map(|list| list.chats.clone());
                 self.library.lists = lists;

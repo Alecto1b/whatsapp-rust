@@ -14,6 +14,7 @@ impl super::AppState {
         self.warm.clear();
         self.chats.clear();
         self.unlisted_chat = None;
+        self.number_lookup = None;
         self.archived_count = 0;
         self.total_unread = 0;
         self.nav_tab = NavTab::Chats;

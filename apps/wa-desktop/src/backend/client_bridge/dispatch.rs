@@ -52,6 +52,7 @@ impl BridgeContext {
                     .await
             }
             FeatureCommand::RemoveContact { jid } => self.remove_contact(jid).await,
+            FeatureCommand::LookUpNumber { digits } => self.look_up_number(digits).await,
             FeatureCommand::LoadLists => self.emit_lists().await,
             FeatureCommand::CreateList { name } => self.create_list(name).await,
             FeatureCommand::SetListMembership {

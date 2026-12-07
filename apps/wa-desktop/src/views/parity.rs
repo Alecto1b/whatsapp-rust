@@ -587,3 +587,33 @@ fn render_parity_snapshots_timeline_cues() {
         render_png(&state, size, &path).expect("render");
     }
 }
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_new_chat_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_new_chat", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::NewChat));
+        state.library.contacts = vec![crate::backend::api::ContactEntry {
+            jid: ChatId::from("15550100555@s.whatsapp.net"),
+            name: Arc::from("Ada Quill"),
+            phone: "+15550100555".to_string(),
+            is_saved: true,
+        }];
+        let path = dir.join(format!("new_chat_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+        let _ = state.update(Message::NewChatQueryChanged("+1 555 0100 999".to_string()));
+        let path = dir.join(format!(
+            "new_chat_number_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}
