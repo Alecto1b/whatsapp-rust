@@ -59,8 +59,9 @@ fn view(state: &AppState, _window: iced::window::Id) -> iced::Element<'_, state:
 }
 
 /// zbus logs every D-Bus call at info, including the tray icon pixels the
-/// shell asks for, which floods the log and costs memory and CPU.
-const DEFAULT_LOG_FILTER: &str = "info,zbus=warn,tracing::span=warn";
+/// shell asks for, and iced_winit prints the window icon pixel by pixel, which
+/// floods the log and leaves megabytes of formatting buffers behind.
+const DEFAULT_LOG_FILTER: &str = "info,zbus=warn,tracing::span=warn,iced_winit=warn";
 
 fn main() -> iced::Result {
     let cli = Cli::parse();

@@ -1,4 +1,4 @@
-use super::icon::{APP_ICON_PNG, UNREAD_ICON_PNG, tray_pixmap};
+use super::icon::{APP_ICON_PNG, UNREAD_ICON_PNG, tray_pixmaps};
 use ksni::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
 
@@ -164,8 +164,8 @@ pub async fn spawn(
         model,
         revision: 0,
         events,
-        icon: tray_pixmap(APP_ICON_PNG).into_iter().collect(),
-        unread_icon: tray_pixmap(UNREAD_ICON_PNG).into_iter().collect(),
+        icon: tray_pixmaps(APP_ICON_PNG),
+        unread_icon: tray_pixmaps(UNREAD_ICON_PNG),
     };
     tray.spawn()
         .await

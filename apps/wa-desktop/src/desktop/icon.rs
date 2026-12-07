@@ -27,14 +27,26 @@ pub fn argb32(rgba: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-pub fn tray_pixmap(png: &[u8]) -> Option<ksni::Icon> {
-    let rgba = decode(png)?;
-    let (width, height) = rgba.dimensions();
-    Some(ksni::Icon {
-        width: i32::try_from(width).ok()?,
-        height: i32::try_from(height).ok()?,
-        data: argb32(rgba.as_raw()),
-    })
+/// Panel icons are drawn at 16 to 24 px, twice that on scaled screens. Sending
+/// the 256 px artwork made every property read on the bus copy 256 KiB.
+const TRAY_SIZES: [u32; 3] = [24, 48, 96];
+
+pub fn tray_pixmaps(png: &[u8]) -> Vec<ksni::Icon> {
+    let Some(rgba) = decode(png) else {
+        return Vec::new();
+    };
+    TRAY_SIZES
+        .iter()
+        .filter_map(|&side| {
+            let scaled =
+                image::imageops::resize(&rgba, side, side, image::imageops::FilterType::Lanczos3);
+            Some(ksni::Icon {
+                width: i32::try_from(side).ok()?,
+                height: i32::try_from(side).ok()?,
+                data: argb32(scaled.as_raw()),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -50,11 +62,18 @@ mod tests {
     }
 
     #[test]
-    fn embedded_icons_decode_to_square_pixmaps() {
+    fn embedded_icons_become_small_square_tray_pixmaps() {
         for png in [APP_ICON_PNG, UNREAD_ICON_PNG] {
-            let icon = tray_pixmap(png).expect("icon decodes");
-            assert_eq!(icon.width, icon.height);
-            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+            let icons = tray_pixmaps(png);
+            assert_eq!(
+                icons.iter().map(|icon| icon.width).collect::<Vec<_>>(),
+                TRAY_SIZES.map(|side| side as i32)
+            );
+            for icon in icons {
+                assert_eq!(icon.width, icon.height);
+                assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+                assert!(icon.data.chunks(4).any(|argb| argb[0] > 0), "not blank");
+            }
         }
         assert!(window_icon().is_some());
     }
