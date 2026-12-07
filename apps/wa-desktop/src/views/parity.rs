@@ -636,3 +636,52 @@ fn render_new_chat_snapshots() {
         render_png(&state, size, &path).expect("render");
     }
 }
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_voice_recorder_snapshots() {
+    use crate::backend::capture::fake::FakeLauncher;
+    use crate::backend::capture::{ProcessLauncher, VoiceRecording, encode_draft};
+    use crate::state::recording::CaptureAction;
+
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let speech: Vec<u8> = (0..96_000_i32)
+        .map(|i| ((i / 800 % 7 + 1) * 3_000 * if i % 2 == 0 { 1 } else { -1 }) as i16)
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let launcher: Arc<dyn ProcessLauncher> = Arc::new(FakeLauncher {
+        pcm: speech,
+        ..FakeLauncher::default()
+    });
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_voice_recorder", theme, true, size);
+        state.set_process_launcher(Arc::clone(&launcher));
+        let _ = state.update(Message::Capture(CaptureAction::StartVoice));
+        let path = dir.join(format!(
+            "voice_recording_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+
+        let _ = state.update(Message::Capture(CaptureAction::PauseVoice));
+        let raw = VoiceRecording::start(launcher.as_ref(), &temp_dir("parity_draft"), "draft")
+            .and_then(VoiceRecording::stop)
+            .expect("capture");
+        let draft = encode_draft(&launcher, &raw).expect("draft");
+        let _ = state.update(Message::Capture(CaptureAction::VoicePaused(
+            ChatId::from(CHAT_MAYA),
+            Ok((raw, draft)),
+        )));
+        let path = dir.join(format!(
+            "voice_paused_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}

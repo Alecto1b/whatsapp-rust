@@ -107,6 +107,24 @@ fn play_button<'a>(
     .into()
 }
 
+/// The waveform of a paused recording, filled as far as its preview has played.
+pub(in crate::views) fn draft_waveform<'a>(
+    mode: ThemeMode,
+    raw: &[u8],
+    playback: Option<&PlaybackState>,
+) -> Element<'a, Message> {
+    let played = playback.map_or(0, |playback| {
+        played_bars(playback.position_ms, playback.duration_ms, BAR_COUNT)
+    });
+    waveform(
+        mode,
+        raw,
+        crate::state::recording::VOICE_DRAFT_ID,
+        played,
+        palette(mode).text_secondary,
+    )
+}
+
 fn waveform<'a>(
     mode: ThemeMode,
     raw: &[u8],

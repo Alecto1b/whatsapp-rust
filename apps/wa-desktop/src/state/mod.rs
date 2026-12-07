@@ -1339,7 +1339,7 @@ impl AppState {
         } else if self.camera != CameraState::Idle {
             self.release_capture();
         } else if self.dismiss_attach_preview() {
-        } else if self.is_recording_voice() {
+        } else if self.has_voice_draft() {
             self.cancel_voice();
         } else if self.selection.is_some() {
             self.selection = None;

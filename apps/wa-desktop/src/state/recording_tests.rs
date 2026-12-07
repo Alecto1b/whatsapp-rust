@@ -1,0 +1,162 @@
+use super::{CaptureAction, VOICE_DRAFT_ID, VoiceState};
+use crate::backend::api::VoiceClip;
+use crate::backend::capture::fake::FakeLauncher;
+use crate::backend::capture::{ProcessLauncher, RawVoice, VoiceRecording, encode_draft};
+use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
+use crate::backend::test_support::temp_dir;
+use crate::model::{ChatId, MediaKind, MessageContent};
+use crate::state::demo_seed::CHAT_MAYA;
+use crate::state::{AppState, Message};
+use crate::views::test_support::demo_state;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+const SECOND_OF_AUDIO: usize = 32_000;
+
+struct Recorder {
+    state: AppState,
+    launcher: Arc<dyn ProcessLauncher>,
+    log: Arc<Mutex<Vec<String>>>,
+    decoder: FakeDecoder,
+}
+
+fn recorder(label: &str) -> Recorder {
+    let mut state = demo_state(label);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let launcher: Arc<dyn ProcessLauncher> = Arc::new(FakeLauncher {
+        missing: Vec::new(),
+        pcm: vec![1; SECOND_OF_AUDIO],
+        log: Arc::clone(&log),
+    });
+    state.set_process_launcher(Arc::clone(&launcher));
+    let decoder = FakeDecoder::default();
+    state.set_playback_engine(engine(&decoder));
+    Recorder {
+        state,
+        launcher,
+        log,
+        decoder,
+    }
+}
+
+impl Recorder {
+    fn capture(&mut self, action: CaptureAction) {
+        let _ = self.state.update(Message::Capture(action));
+    }
+
+    /// Pauses and hands back the draft the background stop would have made.
+    fn pause(&mut self, dir: &Path) -> (RawVoice, VoiceClip) {
+        self.capture(CaptureAction::PauseVoice);
+        assert!(matches!(self.state.voice, VoiceState::Pausing { .. }));
+        let raw = VoiceRecording::start(self.launcher.as_ref(), dir, "draft")
+            .and_then(VoiceRecording::stop)
+            .expect("capture");
+        let draft = encode_draft(&self.launcher, &raw).expect("draft");
+        self.capture(CaptureAction::VoicePaused(
+            ChatId::from(CHAT_MAYA),
+            Ok((raw.clone(), draft.clone())),
+        ));
+        (raw, draft)
+    }
+
+    fn recorders_started(&self) -> usize {
+        self.log
+            .lock()
+            .expect("log")
+            .iter()
+            .filter(|entry| *entry == "pw-record")
+            .count()
+    }
+}
+
+#[test]
+fn a_paused_recording_is_sent_as_the_draft_that_was_previewed() {
+    let dir = temp_dir("voice_paused_send");
+    let mut live = recorder("voice_paused_send");
+    live.capture(CaptureAction::StartVoice);
+    let (_, draft) = live.pause(&dir);
+    assert!(matches!(live.state.voice, VoiceState::Paused { .. }));
+
+    live.capture(CaptureAction::SendVoice);
+
+    assert!(matches!(live.state.voice, VoiceState::Idle));
+    let MessageContent::Media { attachment, .. } =
+        &live.state.messages.last().expect("message").content
+    else {
+        panic!("expected a voice note");
+    };
+    assert_eq!(attachment.kind, MediaKind::VoiceNote);
+    assert_eq!(attachment.local_path.as_deref(), Some(draft.path.as_path()));
+    assert_eq!(attachment.duration_secs, Some(1));
+    assert!(!dir.join("draft.pcm").exists());
+    assert!(draft.path.exists());
+}
+
+#[test]
+fn resuming_records_on_after_what_was_captured_and_keeps_counting_the_time() {
+    let dir = temp_dir("voice_resume");
+    let mut live = recorder("voice_resume");
+    live.capture(CaptureAction::StartVoice);
+    let _ = live.pause(&dir);
+    let paused_for = live.state.voice_elapsed_secs();
+
+    live.capture(CaptureAction::ResumeVoice);
+
+    assert!(live.state.is_recording_voice());
+    assert!(live.state.voice_elapsed_secs() >= paused_for);
+    assert_eq!(live.recorders_started(), 3);
+    assert!(dir.join("draft.pcm.part").exists());
+}
+
+#[test]
+fn deleting_a_paused_recording_removes_its_audio_and_a_late_draft_is_removed_too() {
+    let dir = temp_dir("voice_paused_delete");
+    let mut live = recorder("voice_paused_delete");
+    live.capture(CaptureAction::StartVoice);
+    let (_, draft) = live.pause(&dir);
+
+    live.capture(CaptureAction::CancelVoice);
+
+    assert!(matches!(live.state.voice, VoiceState::Idle));
+    assert!(!dir.join("draft.pcm").exists());
+    assert!(!draft.path.exists());
+
+    let late_dir = temp_dir("voice_late_draft");
+    live.capture(CaptureAction::StartVoice);
+    live.capture(CaptureAction::PauseVoice);
+    live.capture(CaptureAction::CancelVoice);
+    let raw = VoiceRecording::start(live.launcher.as_ref(), &late_dir, "late")
+        .and_then(VoiceRecording::stop)
+        .expect("capture");
+    let late = encode_draft(&live.launcher, &raw).expect("draft");
+    live.capture(CaptureAction::VoicePaused(
+        ChatId::from(CHAT_MAYA),
+        Ok((raw, late.clone())),
+    ));
+    assert!(matches!(live.state.voice, VoiceState::Idle));
+    assert!(!late.path.exists());
+    assert!(!late_dir.join("late.pcm").exists());
+}
+
+#[test]
+fn the_paused_draft_plays_back_and_stops_when_recording_resumes() {
+    let dir = temp_dir("voice_draft_play");
+    let mut live = recorder("voice_draft_play");
+    live.capture(CaptureAction::StartVoice);
+    let (_, draft) = live.pause(&dir);
+
+    live.capture(CaptureAction::ToggleDraftPlayback);
+
+    assert!(wait_until(|| live.decoder.opened().len() == 1));
+    assert_eq!(live.decoder.opened()[0].0, draft.path);
+    assert!(
+        live.state
+            .playback_of(VOICE_DRAFT_ID)
+            .is_some_and(|playback| playback.playing)
+    );
+
+    live.capture(CaptureAction::ResumeVoice);
+
+    assert!(live.state.playback_of(VOICE_DRAFT_ID).is_none());
+    assert!(wait_until(|| live.decoder.live_paths().is_empty()));
+}
