@@ -16,9 +16,6 @@ impl PersonChats {
 impl AppState {
     /// The chat a person already has, whether WhatsApp named them by number or hidden id.
     pub(super) fn chat_of_person(&self, person: ChatId) -> ChatId {
-        if self.chats.iter().any(|chat| chat.id == person) {
-            return person;
-        }
         self.person_chats
             .0
             .get(person.as_str())
