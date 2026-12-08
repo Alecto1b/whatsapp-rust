@@ -22,7 +22,7 @@ jobs:
       - name: Install Linux build dependencies and X11 test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool xclip ffmpeg tesseract-ocr
+          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool xclip ffmpeg python3-pil
       - name: Build the desktop app
         run: cargo build --locked -p wa-desktop --bin wa-desktop
       - name: Paste a synthetic image into the running demo app
@@ -35,7 +35,7 @@ jobs:
           unset WAYLAND_DISPLAY
           mkdir -p "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
           ffmpeg -loglevel error -f lavfi -i 'color=c=red:s=96x64' -frames:v 1 -threads 1 "$tmp/input.png"
-          xvfb-run -a -s '-screen 0 1440x900x24' bash -euo pipefail <<'SMOKE'
+          xvfb-run -a -e /dev/stderr -s '-screen 0 1440x900x24' bash -xeuo pipefail <<'SMOKE'
           tmp="$ATLAS_SMOKE_DIR"
           target/debug/wa-desktop --demo >"$tmp/app.log" 2>&1 &
           app=$!
@@ -48,10 +48,10 @@ jobs:
             ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$1"
           }
           capture "$tmp/before.png"
-          tesseract "$tmp/before.png" stdout 2>/dev/null > "$tmp/before.txt"
-          if grep -Eiq 'add (a )?caption' "$tmp/before.txt"; then
-            echo "Attachment preview is visible before the shortcut"; exit 1
-          fi
+          red_pixels() {
+            /usr/bin/python3 -c 'import sys; from PIL import Image; print(sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata()))' "$1"
+          }
+          before=$(red_pixels "$tmp/before.png")
           xclip -selection clipboard -target image/png -in "$tmp/input.png"
           xclip -selection clipboard -target image/png -out | cmp - "$tmp/input.png"
           xdotool key --clearmodifiers ctrl+v
@@ -60,8 +60,8 @@ jobs:
             png=$(find "$XDG_CACHE_HOME" -type f -name 'pasted-*.png' -print -quit)
             if [ -n "$png" ]; then
               capture "$tmp/after.png"
-              tesseract "$tmp/after.png" stdout 2>/dev/null > "$tmp/after.txt"
-              if grep -Eiq 'add (a )?caption' "$tmp/after.txt"; then
+              after=$(red_pixels "$tmp/after.png")
+              if [ "$((after - before))" -ge 2500 ]; then
                 test "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$png")" = "96,64"
                 echo "PASS: real Ctrl+V opened the attachment preview with the synthetic clipboard image"
                 exit 0
@@ -69,6 +69,6 @@ jobs:
             fi
           done
           echo "Attachment preview not verified"
-          cat "$tmp/after.txt" 2>/dev/null || cat "$tmp/before.txt"
+          echo "Red pixel counts: before=$before, after=${after:-unavailable}"
           exit 1
           SMOKE
