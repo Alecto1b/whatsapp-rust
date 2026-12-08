@@ -67,6 +67,19 @@ fn a_private_reply_to_a_hidden_id_opens_the_chat_kept_under_the_number() {
 }
 
 #[test]
+fn a_private_reply_uses_the_number_chat_even_when_both_addresses_are_loaded() {
+    let mut state = with_chat_under("person-both", NUMBER, HIDDEN);
+    state
+        .chats
+        .push(unlisted_chat(ChatId::from(HIDDEN), Arc::from("Robin Hale")));
+
+    let _ = state.update(Message::ReplyPrivately(quote_from(HIDDEN)));
+
+    assert_eq!(state.active_chat_id, Some(ChatId::from(NUMBER)));
+    assert!(state.unlisted_chat.is_none());
+}
+
+#[test]
 fn a_chat_not_loaded_into_the_list_still_opens_under_the_address_it_is_kept_under() {
     let mut state = demo_state_with("person-unloaded", ThemeMode::Dark, false);
     let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
