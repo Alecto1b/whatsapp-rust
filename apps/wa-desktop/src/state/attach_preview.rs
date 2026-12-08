@@ -288,6 +288,7 @@ impl AppState {
         preview.prompt = None;
         if preview.items.is_empty() {
             self.attach_previews.remove(&chat_id);
+            self.close_caption_emoji();
             return;
         }
         if preview.selected >= index && preview.selected > 0 {
