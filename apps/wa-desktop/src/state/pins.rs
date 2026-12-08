@@ -229,12 +229,7 @@ impl AppState {
     }
 
     fn confirm_pin(&mut self) {
-        let Some(PinDialog::Length {
-            target,
-            length,
-            ..
-        }) = self.pins.dialog.take()
-        else {
+        let Some(PinDialog::Length { target, length, .. }) = self.pins.dialog.take() else {
             return;
         };
         let Some(chat_id) = self.active_chat_id.clone() else {
