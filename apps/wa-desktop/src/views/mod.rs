@@ -28,6 +28,7 @@ mod parity;
 #[cfg(test)]
 mod parity_motion;
 mod popover;
+mod press;
 mod rich_text;
 pub mod secondary;
 pub mod settings;

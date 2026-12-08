@@ -1,5 +1,6 @@
 use super::FONT_BOLD;
 use super::avatar::{AvatarSubject, avatar};
+use super::press::press;
 use crate::model::{NavTab, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
@@ -9,6 +10,10 @@ use iced::{Alignment, Element, Length, Padding};
 
 pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     let mode = state.theme_mode;
+    let rail = Rail {
+        mode,
+        press: !state.motion.reduced(),
+    };
     let rail_width = if compact {
         layout::NAV_RAIL_COMPACT_WIDTH
     } else {
@@ -18,7 +23,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     let has_unseen_status = state.statuses.iter().any(|s| !s.seen);
 
     let chats_btn = badged_rail_button(
-        mode,
+        rail,
         Icon::Chats,
         "Chats",
         matches!(
@@ -30,7 +35,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     );
 
     let calls_btn = rail_button(
-        mode,
+        rail,
         Icon::Phone,
         "Calls",
         state.nav_tab == NavTab::Calls,
@@ -38,7 +43,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     );
 
     let status_btn = badged_rail_button(
-        mode,
+        rail,
         Icon::Status,
         "Status",
         state.nav_tab == NavTab::Status,
@@ -47,7 +52,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     );
 
     let channels_btn = rail_button(
-        mode,
+        rail,
         Icon::Channels,
         "Channels",
         state.nav_tab == NavTab::Channels,
@@ -55,7 +60,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     );
 
     let communities_btn = rail_button(
-        mode,
+        rail,
         Icon::Communities,
         "Communities",
         state.nav_tab == NavTab::Communities,
@@ -65,7 +70,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     let in_settings = matches!(state.nav_tab, NavTab::Settings | NavTab::Starred);
 
     let settings_btn = rail_button(
-        mode,
+        rail,
         Icon::Settings,
         "Settings",
         in_settings,
@@ -74,15 +79,18 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
 
     let profile_btn = with_tooltip(
         mode,
-        button(avatar(
-            mode,
-            AvatarSubject::Person,
-            state.account.profile_photo.as_deref(),
-            layout::AVATAR_SM,
-        ))
-        .padding(spacing::XS)
-        .style(styles::rail_icon_button(mode, in_settings))
-        .on_press(Message::SelectNavTab(NavTab::Settings)),
+        press(
+            button(avatar(
+                mode,
+                AvatarSubject::Person,
+                state.account.profile_photo.as_deref(),
+                layout::AVATAR_SM,
+            ))
+            .padding(spacing::XS)
+            .style(styles::rail_icon_button(mode, in_settings))
+            .on_press(Message::SelectNavTab(NavTab::Settings)),
+            rail.press,
+        ),
         "Profile",
     );
 
@@ -97,7 +105,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     .align_x(Alignment::Center);
 
     let media_btn = rail_button(
-        mode,
+        rail,
         Icon::Image,
         "Media",
         state.nav_tab == NavTab::Media,
@@ -121,24 +129,32 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
     .into()
 }
 
-fn rail_button<'a>(
+#[derive(Debug, Clone, Copy)]
+struct Rail {
     mode: ThemeMode,
+    /// False under reduced motion.
+    press: bool,
+}
+
+fn rail_button<'a>(
+    rail: Rail,
     kind: Icon,
     label: &'a str,
     active: bool,
     on_press: Message,
 ) -> Element<'a, Message> {
-    badged_rail_button(mode, kind, label, active, on_press, None)
+    badged_rail_button(rail, kind, label, active, on_press, None)
 }
 
 fn badged_rail_button<'a>(
-    mode: ThemeMode,
+    rail: Rail,
     kind: Icon,
     label: &'a str,
     active: bool,
     on_press: Message,
     badge: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    let mode = rail.mode;
     let p = palette(mode);
     let fg = if active {
         p.text_primary
@@ -173,7 +189,7 @@ fn badged_rail_button<'a>(
         btn.into()
     };
 
-    with_tooltip(mode, content, label)
+    with_tooltip(mode, press(content, rail.press), label)
 }
 
 fn unread_pill<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> {
