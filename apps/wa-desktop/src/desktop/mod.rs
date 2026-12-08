@@ -1,5 +1,6 @@
 //! Desktop integration matching the Electron wrapper: tray, single instance, window memory.
 
+pub mod clipboard;
 pub mod icon;
 #[cfg(unix)]
 pub mod instance;

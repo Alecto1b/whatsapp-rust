@@ -12,6 +12,7 @@ default = ["gpu"]
 gpu = ["iced/wgpu"]
 
 [dependencies]
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 async-channel = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
