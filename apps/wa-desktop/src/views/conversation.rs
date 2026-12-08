@@ -186,7 +186,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let mode = state.theme_mode;
     let pane: Element<'_, Message> = match state.active_attach_preview() {
-        Some(preview) => attach_preview::view(mode, preview),
+        Some(preview) => attach_preview::view(state, preview),
         None => {
             let body = column![message_timeline(state, chat), composer::view(state)]
                 .width(Length::Fill)

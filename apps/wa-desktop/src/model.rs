@@ -68,6 +68,7 @@ pub enum Popup {
     ChatMenu,
     AttachMenu,
     EmojiPanel,
+    CaptionEmoji,
     MessageMenu(Arc<str>),
     ReactionPicker(Arc<str>),
     Reactions(Arc<str>),
