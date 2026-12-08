@@ -1,0 +1,74 @@
+name: ATLAS clipboard preview smoke
+
+on:
+  pull_request:
+    branches: [feat-wa-desktop]
+
+permissions:
+  contents: read
+
+jobs:
+  clipboard-smoke:
+    if: github.head_ref == 'atlas/verify-pr-26'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies and X11 test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool xclip ffmpeg tesseract-ocr
+      - name: Build the desktop app
+        run: cargo build --locked -p wa-desktop --bin wa-desktop
+      - name: Paste a synthetic image into the running demo app
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          export ATLAS_SMOKE_DIR="$tmp"
+          export XDG_DATA_HOME="$tmp/data" XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config"
+          unset WAYLAND_DISPLAY
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+          ffmpeg -loglevel error -f lavfi -i 'color=c=red:s=96x64' -frames:v 1 -threads 1 "$tmp/input.png"
+          xvfb-run -a -s '-screen 0 1440x900x24' bash -euo pipefail <<'SMOKE'
+          tmp="$ATLAS_SMOKE_DIR"
+          target/debug/wa-desktop --demo >"$tmp/app.log" 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true; tail -60 "$tmp/app.log" || true' EXIT
+          win=$(timeout 30 xdotool search --sync --onlyvisible --pid "$app" | head -n 1)
+          test -n "$win"
+          xdotool windowfocus --sync "$win"
+          sleep 2
+          capture() {
+            ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$1"
+          }
+          capture "$tmp/before.png"
+          tesseract "$tmp/before.png" stdout 2>/dev/null > "$tmp/before.txt"
+          if grep -Eiq 'add (a )?caption' "$tmp/before.txt"; then
+            echo "Attachment preview is visible before the shortcut"; exit 1
+          fi
+          xclip -selection clipboard -target image/png -in "$tmp/input.png"
+          xclip -selection clipboard -target image/png -out | cmp - "$tmp/input.png"
+          xdotool key --clearmodifiers ctrl+v
+          for n in $(seq 1 15); do
+            sleep 1
+            png=$(find "$XDG_CACHE_HOME" -type f -name 'pasted-*.png' -print -quit)
+            if [ -n "$png" ]; then
+              capture "$tmp/after.png"
+              tesseract "$tmp/after.png" stdout 2>/dev/null > "$tmp/after.txt"
+              if grep -Eiq 'add (a )?caption' "$tmp/after.txt"; then
+                test "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$png")" = "96,64"
+                echo "PASS: real Ctrl+V opened the attachment preview with the synthetic clipboard image"
+                exit 0
+              fi
+            fi
+          done
+          echo "Attachment preview not verified"
+          cat "$tmp/after.txt" 2>/dev/null || cat "$tmp/before.txt"
+          exit 1
+          SMOKE
