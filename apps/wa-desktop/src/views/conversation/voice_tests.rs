@@ -18,8 +18,8 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
     let mut state = demo_state(label);
     state.set_playback_engine(engine(&FakeDecoder::default()));
     let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
-    // The demo thread uses the clock. Keep its voice note last so a date separator
-    // cannot put the speed control outside the test viewport around midnight.
+    // The demo thread is dated from the clock, so shortly after midnight a day separator
+    // pushes the note out of view. Keeping it last keeps it on screen at any hour.
     if let Some(index) = state
         .messages
         .iter()
