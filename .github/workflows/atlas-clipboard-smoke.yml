@@ -44,14 +44,8 @@ jobs:
           test -n "$win"
           xdotool windowfocus --sync "$win"
           sleep 2
-          capture() {
-            ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$1"
-          }
-          capture "$tmp/before.png"
-          red_pixels() {
-            /usr/bin/python3 -c 'import sys; from PIL import Image; print(sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata()))' "$1"
-          }
-          before=$(red_pixels "$tmp/before.png")
+          ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$tmp/before.png"
+          before=$(/usr/bin/python3 -c 'import sys; from PIL import Image; print(sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata()))' "$tmp/before.png")
           xclip -selection clipboard -target image/png -in "$tmp/input.png"
           xclip -selection clipboard -target image/png -out | cmp - "$tmp/input.png"
           xdotool key --clearmodifiers ctrl+v
@@ -59,8 +53,8 @@ jobs:
             sleep 1
             png=$(find "$XDG_CACHE_HOME" -type f -name 'pasted-*.png' -print -quit)
             if [ -n "$png" ]; then
-              capture "$tmp/after.png"
-              after=$(red_pixels "$tmp/after.png")
+              ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$tmp/after.png"
+              after=$(/usr/bin/python3 -c 'import sys; from PIL import Image; print(sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata()))' "$tmp/after.png")
               if [ "$((after - before))" -ge 2500 ]; then
                 test "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$png")" = "96,64"
                 echo "PASS: real Ctrl+V opened the attachment preview with the synthetic clipboard image"
