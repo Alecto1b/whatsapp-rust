@@ -7,8 +7,7 @@ use crate::backend::video::VideoFrame;
 use crate::model::{
     AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
     MediaKind, MessageContent, NavTab, Popup, QuotedMessage, ReceiptStatus, RightDrawerMode,
-    SendAs,
-    ThemeMode, UiMessage,
+    SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
