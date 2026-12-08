@@ -20,21 +20,24 @@ impl AppState {
             .active_details
             .as_ref()
             .is_some_and(|details| details.chat_id == chat_id && details.can_change_settings);
-        if !allowed || self.active_chat_timer() == Some(timer) {
+        if !allowed
+            || self.active_chat_timer() == Some(timer)
+            || self.pending_chat_timers.contains_key(&chat_id)
+        {
             return;
         }
         if self.demo_store.is_some() {
             self.chat_timer_changed(&chat_id, timer);
             return;
         }
-        self.pending_chat_timer = Some((chat_id.clone(), timer));
+        self.pending_chat_timers.insert(chat_id.clone(), timer);
         self.send_feature(FeatureCommand::SetChatTimer { chat_id, timer });
     }
 
     /// The timer the user picked for the open chat that WhatsApp has not confirmed yet.
     pub fn pending_chat_timer(&self) -> Option<DisappearingTimer> {
-        let (chat_id, timer) = self.pending_chat_timer.as_ref()?;
-        (self.active_chat_id.as_ref() == Some(chat_id)).then_some(*timer)
+        let chat_id = self.active_chat_id.as_ref()?;
+        self.pending_chat_timers.get(chat_id).copied()
     }
 
     pub fn can_change_chat_timer(&self) -> bool {
@@ -44,13 +47,7 @@ impl AppState {
     }
 
     pub(super) fn chat_timer_failed(&mut self, chat_id: &ChatId) {
-        if self
-            .pending_chat_timer
-            .as_ref()
-            .is_some_and(|(pending, _)| pending == chat_id)
-        {
-            self.pending_chat_timer = None;
-        }
+        self.pending_chat_timers.remove(chat_id);
     }
 
     pub(super) fn chat_timer_changed(&mut self, chat_id: &ChatId, timer: DisappearingTimer) {
@@ -147,6 +144,33 @@ mod tests {
                     if matches!(**feature, FeatureCommand::SetChatTimer { .. }))
             })
             .count()
+    }
+
+    #[test]
+    fn pending_timers_are_serialized_per_chat() {
+        let (mut state, commands) = live_owen_timer("chat-timer-concurrent");
+        let owen = ChatId::from(CHAT_OWEN);
+        let other = ChatId::from("15550100777@s.whatsapp.net");
+
+        state.set_chat_timer(owen.clone(), DisappearingTimer::Day);
+        state.set_chat_timer(owen.clone(), DisappearingTimer::Week);
+        assert_eq!(timer_requests(&commands), 1);
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::Day));
+
+        state.active_chat_id = Some(other.clone());
+        state.active_details.as_mut().expect("details").chat_id = other.clone();
+        state.set_chat_timer(other.clone(), DisappearingTimer::Week);
+        assert_eq!(timer_requests(&commands), 1);
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::Week));
+
+        state.chat_timer_changed(&owen, DisappearingTimer::Day);
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::Week));
+        state.chat_timer_failed(&other);
+        assert_eq!(state.pending_chat_timer(), None);
+
+        state.set_chat_timer(other, DisappearingTimer::NinetyDays);
+        assert_eq!(timer_requests(&commands), 1);
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::NinetyDays));
     }
 
     #[test]
