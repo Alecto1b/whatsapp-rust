@@ -1,3 +1,4 @@
+mod album;
 mod attach_preview;
 mod message_menu;
 mod poll;
@@ -135,6 +136,7 @@ struct RowExtras<'a> {
     sender_photo: Option<&'a Path>,
     reactors: Option<Element<'a, Message>>,
     motion: &'a Motion,
+    album: Option<&'a [UiMessage]>,
 }
 
 /// A picture is only known while the quoted message is loaded and its media is on disk.
@@ -556,8 +558,23 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
     let mut prev_day = None;
     let mut prev_sender: Option<(&str, bool)> = None;
     let mut above_divider = None;
+    let album_slots = match &state.selection {
+        Some(_) => Vec::new(),
+        None => album::slots(
+            &state.messages,
+            state
+                .unread_divider
+                .as_ref()
+                .map(|divider| divider.first_unread.as_ref()),
+        ),
+    };
 
-    for msg in &state.messages {
+    for (index, msg) in state.messages.iter().enumerate() {
+        let album_items = match album_slots.get(index) {
+            Some(album::AlbumSlot::Inside) => continue,
+            Some(album::AlbumSlot::Starts(len)) => state.messages.get(index..index + len),
+            Some(album::AlbumSlot::Single) | None => None,
+        };
         let msg_time = timefmt::wall_clock(msg.timestamp);
         let msg_day = msg_time.date();
         if prev_day != Some(msg_day) {
@@ -618,10 +635,9 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         } else {
             spacing::XXS
         };
+        let msg = album_items.and_then(<[UiMessage]>::last).unwrap_or(msg);
 
-        let menu = state
-            .selection
-            .is_none()
+        let menu = (state.selection.is_none() && album_items.is_none())
             .then(|| message_menu::layer_for(state, &msg.id));
         let row_widget = message_row(
             mode,
@@ -639,6 +655,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .flatten(),
                 reactors: reactors::layer(state, &msg.id),
                 motion: &state.motion,
+                album: album_items,
             },
         );
         let row_widget = match &state.selection {
@@ -743,6 +760,7 @@ fn message_row<'a>(
         sender_photo,
         reactors: reactors_panel,
         motion,
+        album,
     } = extras;
     let bubble = message_bubble(
         mode,
@@ -757,6 +775,7 @@ fn message_row<'a>(
             sender_photo,
             reactors: None,
             motion,
+            album,
         },
     );
     let bubble = match menu {
@@ -852,6 +871,7 @@ fn message_bubble<'a>(
         sender_photo: _,
         reactors: _,
         motion: _,
+        album,
     } = extras;
     let p = palette(mode);
     let mut sections: Vec<Element<'a, Message>> = Vec::new();
@@ -952,7 +972,10 @@ fn message_bubble<'a>(
             .into(),
         );
     } else if is_visual {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(match album {
+            Some(items) => album::body(mode, items, spinner_frame),
+            None => message_content_view(mode, msg, playback, spinner_frame),
+        });
     } else {
         sections.push(message_content_view(mode, msg, playback, spinner_frame));
         sections.push(

@@ -468,6 +468,73 @@ fn render_media_frame_snapshots() {
         ));
         render_png(&state, size, &path).expect("render");
     }
+    album_snapshots(&dir, &files, size);
+}
+
+fn album_snapshots(dir: &Path, files: &Path, size: (u32, u32)) {
+    let colors = [
+        ([0x3a, 0x7b, 0xd5], [0x00, 0xd2, 0xff]),
+        ([0xf7, 0x97, 0x1e], [0xff, 0xd2, 0x00]),
+        ([0x8e, 0x2d, 0xe2], [0x4a, 0x00, 0xe0]),
+        ([0x11, 0x99, 0x8e], [0x38, 0xef, 0x7d]),
+        ([0xee, 0x09, 0x79], [0xff, 0x6a, 0x00]),
+        ([0x20, 0x2c, 0x3a], [0x5d, 0x7a, 0x9b]),
+    ];
+    let paths: Vec<PathBuf> = colors
+        .iter()
+        .enumerate()
+        .map(|(n, (top, bottom))| {
+            let path = files.join(format!("album_{n}.png"));
+            gradient(&path, (800, 600), *top, *bottom);
+            path
+        })
+        .collect();
+    let album_photo = |path: &Path| MessageContent::Media {
+        attachment: Box::new(MediaAttachment {
+            kind: MediaKind::Image,
+            width: Some(800),
+            height: Some(600),
+            local_path: Some(path.to_path_buf()),
+            ..document_attachment("album.png", "image/png", 48_128)
+        }),
+        caption: None,
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_album", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        state.unread_divider = None;
+        let start = state.messages.len().saturating_sub(paths.len() + 4);
+        let first_at = state.messages[start].timestamp;
+        let peer = state.messages[start..]
+            .iter()
+            .find(|msg| !msg.from_me)
+            .map(|msg| Arc::clone(&msg.sender_jid));
+        let me: Arc<str> = state
+            .messages
+            .iter()
+            .find(|msg| msg.from_me)
+            .map_or_else(|| Arc::from("me"), |msg| Arc::clone(&msg.sender_jid));
+        let (incoming, outgoing) = state.messages[start..].split_at_mut(paths.len());
+        for (n, (msg, path)) in incoming.iter_mut().zip(&paths).enumerate() {
+            msg.from_me = false;
+            if let Some(peer) = &peer {
+                msg.sender_jid = Arc::clone(peer);
+            }
+            msg.quoted = None;
+            msg.timestamp = first_at + n as i64;
+            msg.content = album_photo(path);
+        }
+        for (n, (msg, path)) in outgoing.iter_mut().zip(&paths).enumerate() {
+            msg.from_me = true;
+            msg.sender_jid = Arc::clone(&me);
+            msg.quoted = None;
+            msg.receipt = ReceiptStatus::Read;
+            msg.timestamp = first_at + 60 + n as i64;
+            msg.content = album_photo(path);
+        }
+        let path = dir.join(format!("album_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+    }
 }
 
 fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {

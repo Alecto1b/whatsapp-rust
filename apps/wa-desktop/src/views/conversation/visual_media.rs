@@ -31,7 +31,7 @@ const CAPTION_PADDING: Padding = Padding {
     left: 6.0,
 };
 const SHADE_HEIGHT: f32 = 28.0;
-const SHADE: Color = Color::from_rgba(11.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, 0.5);
+pub(super) const SHADE: Color = Color::from_rgba(11.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, 0.5);
 const META_OVER_MEDIA: Padding = Padding {
     top: 0.0,
     right: 8.0,
@@ -120,7 +120,11 @@ pub(super) fn bubble_body<'a>(
     .into()
 }
 
-fn shaded_meta<'a>(mode: ThemeMode, msg: &'a UiMessage, size: FrameSize) -> Element<'a, Message> {
+pub(super) fn shaded_meta<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    size: FrameSize,
+) -> Element<'a, Message> {
     let shade = container(space())
         .width(Length::Fill)
         .height(Length::Fixed(SHADE_HEIGHT))
@@ -194,7 +198,7 @@ fn centered<'a>(content: Element<'a, Message>, size: FrameSize) -> Element<'a, M
         .into()
 }
 
-fn photo_frame<'a>(
+pub(super) fn photo_frame<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
@@ -223,7 +227,7 @@ fn photo_frame<'a>(
     .into()
 }
 
-fn video_frame<'a>(
+pub(super) fn video_frame<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
