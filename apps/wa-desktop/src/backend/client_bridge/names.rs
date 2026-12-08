@@ -17,6 +17,19 @@ async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String
 }
 
 impl BridgeContext {
+    /// Tells the UI which chat each person already has, under whichever address it is filed.
+    pub(super) async fn emit_person_chats(&self) {
+        match self.with_store(|store| store.person_chats()).await {
+            Ok(pairs) => self.emit_feature(FeatureEvent::PersonChatsLoaded(
+                pairs
+                    .into_iter()
+                    .map(|(alias, chat)| (Arc::from(alias), chat))
+                    .collect(),
+            )),
+            Err(err) => log::warn!("could not pair people with their chats: {err}"),
+        }
+    }
+
     /// Re-sends every chat a phone contact is filed under after it was renamed.
     pub(super) async fn emit_contact_chats(&self, pn: &str) -> Result<(), AppError> {
         let pn = pn.to_string();

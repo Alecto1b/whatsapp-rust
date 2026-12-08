@@ -267,6 +267,8 @@ impl BridgeContext {
         .await
         {
             Ok(Ok(page)) => {
+                // A pending phone link can open as soon as the first chat page arrives.
+                self.emit_person_chats().await;
                 self.queue_avatars(&page.chats);
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
@@ -1124,6 +1126,9 @@ impl BridgeContext {
                 .await
                 {
                     Ok(Ok(page)) => {
+                        if offset == 0 {
+                            self.emit_person_chats().await;
+                        }
                         self.queue_avatars(&page.chats);
                         self.emit(BackendEvent::ChatsLoaded {
                             chats: page.chats,

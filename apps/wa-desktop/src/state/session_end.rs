@@ -14,6 +14,7 @@ impl super::AppState {
         self.warm.clear();
         self.chats.clear();
         self.unlisted_chat = None;
+        self.person_chats = Default::default();
         self.number_lookup = None;
         self.security_code = None;
         self.reaction_details = None;
