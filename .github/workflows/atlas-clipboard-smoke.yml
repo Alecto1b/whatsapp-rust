@@ -22,7 +22,7 @@ jobs:
       - name: Install Linux build dependencies and X11 test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool xclip ffmpeg tesseract-ocr
+          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool xclip ffmpeg tesseract-ocr
       - name: Build the desktop app
         run: cargo build --locked -p wa-desktop --bin wa-desktop
       - name: Paste a synthetic image into the running demo app
@@ -40,7 +40,7 @@ jobs:
           target/debug/wa-desktop --demo >"$tmp/app.log" 2>&1 &
           app=$!
           trap 'kill "$app" 2>/dev/null || true; tail -60 "$tmp/app.log" || true' EXIT
-          win=$(timeout 30 xdotool search --sync --onlyvisible --pid "$app" | head -n 1)
+          win=$(timeout 30 xdotool search --sync --onlyvisible --limit 1 --pid "$app")
           test -n "$win"
           xdotool windowfocus --sync "$win"
           sleep 2
