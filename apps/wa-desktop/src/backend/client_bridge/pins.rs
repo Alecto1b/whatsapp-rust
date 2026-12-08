@@ -61,6 +61,26 @@ impl BridgeContext {
     async fn send_pin(&self, chat_id: &ChatId, change: &PinChange) -> Result<(), AppError> {
         let client = self.connected()?;
         let chat = parse_jid(chat_id)?;
+        if chat.is_group() {
+            // Use current group settings, not a stale drawer or cached default.
+            let meta = client
+                .groups()
+                .fetch_metadata(&chat)
+                .await
+                .map_err(send_failed)?;
+            let admins = meta
+                .participants
+                .iter()
+                .filter(|participant| participant.is_admin())
+                .flat_map(|participant| {
+                    std::iter::once(&participant.jid).chain(participant.phone_number.as_ref())
+                });
+            if !can_edit_group_pins(meta.is_locked, &self.own_jids(), admins) {
+                return Err(AppError::Send(
+                    "Only group admins can change pins in this chat.".to_string(),
+                ));
+            }
+        }
         let now_ms = wacore::time::now_millis();
         let (target, state) = match change {
             PinChange::Pin { target, length } => {
@@ -143,6 +163,17 @@ fn sender_jid(target: &PinTarget) -> Result<Option<Jid>, AppError> {
         .map_err(|_| AppError::Backend("Invalid sender address".to_string()))
 }
 
+fn can_edit_group_pins<'a>(
+    locked: bool,
+    own: &[Jid],
+    admins: impl IntoIterator<Item = &'a Jid>,
+) -> bool {
+    !locked
+        || admins
+            .into_iter()
+            .any(|admin| own.iter().any(|me| me.to_non_ad() == admin.to_non_ad()))
+}
+
 fn message_ref<'a>(
     chat: &'a Jid,
     target: &PinTarget,
@@ -155,7 +186,7 @@ fn message_ref<'a>(
 #[cfg(test)]
 mod tests {
     use super::super::session_end::tests::{linked_account, run};
-    use super::{message_ref, sender_jid};
+    use super::{can_edit_group_pins, message_ref, sender_jid};
     use crate::backend::api::{FeatureCommand, FeatureEvent};
     use crate::backend::pins::{ChatPins, PinChange, PinLength, PinState, PinTarget, PinUpdate};
     use crate::model::{AppError, BackendCommand, BackendEvent, ChatId};
@@ -166,6 +197,25 @@ mod tests {
     const GROUP: &str = "120363000000000999@g.us";
     const MY_PN: &str = "15550100009@s.whatsapp.net";
     const MY_LID: &str = "100000000000009@lid";
+
+    #[test]
+    fn locked_group_pin_changes_require_an_admin_identity() {
+        let own: Jid = MY_PN.parse().expect("own phone JID");
+        let other: Jid = MAYA.parse().expect("other phone JID");
+        let same_digits_other_namespace: Jid = "15550100009@lid".parse().expect("other LID");
+        assert!(can_edit_group_pins(false, &[], []));
+        assert!(!can_edit_group_pins(true, &[], [&own]));
+        assert!(!can_edit_group_pins(
+            true,
+            std::slice::from_ref(&own),
+            [&other, &same_digits_other_namespace],
+        ));
+        assert!(can_edit_group_pins(
+            true,
+            std::slice::from_ref(&own),
+            [&own],
+        ));
+    }
 
     fn target(id: &str) -> PinTarget {
         PinTarget {
