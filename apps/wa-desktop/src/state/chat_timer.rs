@@ -170,7 +170,10 @@ mod tests {
 
         state.set_chat_timer(other, DisappearingTimer::NinetyDays);
         assert_eq!(timer_requests(&commands), 1);
-        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::NinetyDays));
+        assert_eq!(
+            state.pending_chat_timer(),
+            Some(DisappearingTimer::NinetyDays)
+        );
     }
 
     #[test]
