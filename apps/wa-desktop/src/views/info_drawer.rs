@@ -1140,6 +1140,7 @@ mod tests {
                 label: "WDS_Tokens.pdf".to_string(),
             }],
             shared_media_count: 14,
+            can_change_settings: true,
         });
         state.messages.push(UiMessage {
             id: Arc::from("m1"),

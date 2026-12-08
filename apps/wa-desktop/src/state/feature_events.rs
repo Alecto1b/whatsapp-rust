@@ -57,6 +57,7 @@ impl AppState {
             FeatureEvent::ChatTimerChanged { chat_id, timer } => {
                 self.chat_timer_changed(&chat_id, timer);
             }
+            FeatureEvent::ChatTimerFailed { chat_id } => self.chat_timer_failed(&chat_id),
             FeatureEvent::DefaultTimerChanged(timer) => {
                 self.account.default_timer = timer;
                 self.save_preferences();
