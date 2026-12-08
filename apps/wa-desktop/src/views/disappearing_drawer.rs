@@ -65,11 +65,25 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(spacing::SM);
 
-    let options: Option<Element<'_, Message>> = match (&state.active_chat_id, can_change) {
-        (Some(chat_id), true) => Some(
+    let options: Option<Element<'_, Message>> = match (&state.active_chat_id, can_change, pending) {
+        (Some(_), _, Some(timer)) => Some(
+            container(
+                row![
+                    text(format!("{} (pending)", timer.label()))
+                        .size(typography::MESSAGE_BODY)
+                        .color(p.text_primary),
+                    ring(p.accent, PENDING_RING, state.spinner_frame)
+                ]
+                .spacing(spacing::LG)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([spacing::MD, 0.0]))
+            .into(),
+        ),
+        (Some(chat_id), true, None) => Some(
             column(PICK_ORDER.into_iter().map(|timer| {
                 let chat_id = chat_id.clone();
-                let choice = radio(timer.label(), timer, pending.or(current), move |picked| {
+                let choice = radio(timer.label(), timer, current, move |picked| {
                     Message::SetChatTimer(chat_id.clone(), picked)
                 })
                 .size(20.0)
@@ -77,15 +91,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 .text_size(typography::MESSAGE_BODY)
                 .width(Length::Fill)
                 .style(styles::radio(mode));
-                let waiting = (pending == Some(timer))
-                    .then(|| ring(p.accent, PENDING_RING, state.spinner_frame));
-                container(row![choice].push(waiting).align_y(Alignment::Center))
+                container(choice)
                     .padding(Padding::from([spacing::MD, 0.0]))
                     .into()
             }))
             .into(),
         ),
-        (Some(_), false) => Some(
+        (Some(_), false, None) => Some(
             container(
                 text(current.unwrap_or(DisappearingTimer::Off).label())
                     .size(typography::MESSAGE_BODY)
@@ -94,7 +106,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .padding(Padding::from([spacing::MD, 0.0]))
             .into(),
         ),
-        (None, _) => None,
+        (None, _, _) => None,
     };
 
     let body = column![
