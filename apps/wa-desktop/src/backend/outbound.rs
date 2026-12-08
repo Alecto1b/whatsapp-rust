@@ -2,8 +2,8 @@ use crate::backend::api::{
     ChatMediaIndex, ContactCard, LinkItem, MAX_POLL_OPTIONS, PollRequest, StickerItem,
 };
 use crate::model::{
-    AppError, ChatId, MediaAttachment, MediaKind, MessageContent, PollOptionView, QuotedMessage,
-    UiMessage,
+    AppError, ChatId, LinkPreview, MediaAttachment, MediaKind, MessageContent, PollOptionView,
+    QuotedMessage, UiMessage,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::MessageBuilderExt;
@@ -221,7 +221,10 @@ pub fn library_sticker_proto(sticker: &StickerItem) -> Result<wa::Message, AppEr
 pub fn can_forward(content: &MessageContent) -> bool {
     matches!(
         content,
-        MessageContent::Text(_) | MessageContent::Media { .. } | MessageContent::Unsupported(_)
+        MessageContent::Text(_)
+            | MessageContent::Link { .. }
+            | MessageContent::Media { .. }
+            | MessageContent::Unsupported(_)
     )
 }
 
@@ -230,6 +233,7 @@ pub fn can_forward(content: &MessageContent) -> bool {
 pub fn rebuild_message(content: &MessageContent) -> Option<wa::Message> {
     let (attachment, caption) = match content {
         MessageContent::Text(text) => return Some(wa::Message::text(text)),
+        MessageContent::Link { text, preview } => return Some(link_message(text, preview)),
         MessageContent::Media {
             attachment,
             caption,
@@ -365,10 +369,25 @@ pub fn extract_links(text: &str) -> Vec<String> {
 
 fn searchable_text(content: &MessageContent) -> Option<&str> {
     match content {
-        MessageContent::Text(text) => Some(text),
+        MessageContent::Text(text) | MessageContent::Link { text, .. } => Some(text),
         MessageContent::Media { caption, .. } => caption.as_deref(),
         _ => None,
     }
+}
+
+fn link_message(text: &str, preview: &LinkPreview) -> wa::Message {
+    let mut ext = wa::message::ExtendedTextMessage::default();
+    ext.text = Some(text.to_owned());
+    ext.matched_text = Some(preview.url.clone());
+    ext.title = preview.title.clone();
+    ext.description = preview.description.clone();
+    ext.jpeg_thumbnail = preview
+        .thumbnail
+        .as_ref()
+        .map(|thumbnail| thumbnail.jpeg().to_vec());
+    let mut message = wa::Message::default();
+    message.extended_text_message = MessageField::some(ext);
+    message
 }
 
 pub fn build_media_index(chat_id: ChatId, messages: &[UiMessage]) -> ChatMediaIndex {

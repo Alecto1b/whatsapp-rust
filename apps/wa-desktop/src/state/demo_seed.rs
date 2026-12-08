@@ -2144,7 +2144,9 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
         return true;
     }
     match &msg.content {
-        MessageContent::Text(body) => body.to_lowercase().contains(needle_lower),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            body.to_lowercase().contains(needle_lower)
+        }
         MessageContent::Media {
             attachment,
             caption,

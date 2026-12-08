@@ -1,13 +1,13 @@
 use super::root;
 use super::test_support::demo_state_with;
-use crate::backend::inline_thumbnail::InlineThumbnail;
+use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs, ThemeMode,
-    UiMessage,
+    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
+    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
+    ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
@@ -469,6 +469,65 @@ fn render_media_frame_snapshots() {
         let _ = state.update(Message::MediaViewer(ViewerAction::ToggleZoom));
         let path = dir.join(format!(
             "viewer_zoomed_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes parity PNGs to $WA_PARITY_DIR"]
+fn render_link_preview_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let mut jpeg = Vec::new();
+    gradient_image((100, 100), [0x2e, 0x5c, 0x3a], [0x78, 0xaa, 0xe6])
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode thumbnail");
+    let link = |thumbnail: bool| LinkPreview {
+        url: "https://blog.example.com/posts/ridge-loop".to_string(),
+        title: Some("Ridge loop: a 64 km gravel route with 1,100 m of climbing".to_string()),
+        description: Some(
+            "Route notes, water stops and the best place for coffee halfway".to_string(),
+        ),
+        thumbnail: thumbnail.then(|| LinkThumbnail::from_jpeg(&jpeg)).flatten(),
+    };
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_links", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        let start = state.messages.len().saturating_sub(3);
+        if let [incoming, outgoing, bare] = &mut state.messages[start..] {
+            incoming.from_me = false;
+            incoming.quoted = None;
+            incoming.content = MessageContent::Link {
+                text: "This is the route https://blog.example.com/posts/ridge-loop".to_string(),
+                preview: Box::new(link(true)),
+            };
+            outgoing.from_me = true;
+            outgoing.quoted = None;
+            outgoing.receipt = ReceiptStatus::Read;
+            outgoing.content = MessageContent::Link {
+                text: "https://blog.example.com/posts/ridge-loop".to_string(),
+                preview: Box::new(link(true)),
+            };
+            bare.from_me = false;
+            bare.quoted = None;
+            bare.content = MessageContent::Link {
+                text: "No picture on this one https://blog.example.com/posts/ridge-loop"
+                    .to_string(),
+                preview: Box::new(link(false)),
+            };
+        }
+        let path = dir.join(format!(
+            "link_preview_{}x{}_{theme_name}.png",
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");

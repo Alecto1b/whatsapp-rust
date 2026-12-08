@@ -1,4 +1,5 @@
 mod attach_preview;
+mod link_preview;
 mod message_menu;
 mod poll;
 mod reactors;
@@ -893,7 +894,11 @@ fn message_bubble<'a>(
         &msg.content,
         MessageContent::Media { attachment, .. } if visual_media::is_visual(attachment.kind)
     );
-    let has_inset_card = is_document || msg.quoted.is_some();
+    let link = match &msg.content {
+        MessageContent::Link { preview, .. } => Some(preview.as_ref()),
+        _ => None,
+    };
+    let has_inset_card = is_document || msg.quoted.is_some() || link.is_some();
     let (padding, inset) = if is_visual {
         (
             Padding::new(visual_media::MEDIA_BUBBLE_PADDING),
@@ -955,6 +960,10 @@ fn message_bubble<'a>(
         });
     }
 
+    if let Some(preview) = link {
+        sections.push(link_preview::card(mode, msg.from_me, preview));
+    }
+
     let quote_width = msg.quoted.as_ref().map(|quoted| {
         let card_width =
             quote_min_width(quoted, quote_art).min(max_bubble_width - padding.left - padding.right);
@@ -962,7 +971,7 @@ fn message_bubble<'a>(
     });
     let time_fills_quote_line = matches!(
         (&msg.content, quote_width),
-        (MessageContent::Text(content), Some(width))
+        (MessageContent::Text(content) | MessageContent::Link { text: content, .. }, Some(width))
             if fits_beside_time(content, msg.is_edited, width)
     );
 
@@ -979,7 +988,10 @@ fn message_bubble<'a>(
             .padding(side_inset(inset))
             .into(),
         );
-    } else if matches!(msg.content, MessageContent::Text(_)) {
+    } else if matches!(
+        msg.content,
+        MessageContent::Text(_) | MessageContent::Link { .. }
+    ) {
         sections.push(
             container(
                 row![
@@ -1009,7 +1021,11 @@ fn message_bubble<'a>(
     }
 
     let mut body = column![];
-    if let Some(quoted) = &msg.quoted
+    if link.is_some() {
+        body = body.push(space().width(Length::Fixed(
+            link_preview::CARD_WIDTH.min(max_bubble_width - padding.left - padding.right),
+        )));
+    } else if let Some(quoted) = &msg.quoted
         && !is_visual
     {
         body = body.push(space().width(Length::Fixed(quote_min_width(quoted, quote_art))));
@@ -1171,7 +1187,9 @@ fn message_content_view<'a>(
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
-        MessageContent::Text(body) => formatted_text(mode, body),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            formatted_text(mode, body)
+        }
         MessageContent::Media {
             attachment,
             caption,

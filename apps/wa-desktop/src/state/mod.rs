@@ -2752,7 +2752,9 @@ fn can_group_consecutive(prev: &UiMessage, curr: &UiMessage) -> bool {
 
 fn summarize_message_content(content: &MessageContent) -> (String, Option<MediaBadge>) {
     match content {
-        MessageContent::Text(body) => (body.clone(), None),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            (body.clone(), None)
+        }
         MessageContent::Media {
             attachment,
             caption,

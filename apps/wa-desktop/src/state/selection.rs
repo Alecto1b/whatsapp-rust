@@ -54,7 +54,7 @@ pub enum ForwardAction {
 /// WhatsApp Web does.
 fn copy_text(messages: &[&UiMessage]) -> String {
     let body = |message: &UiMessage| match &message.content {
-        MessageContent::Text(text) => Some(text.clone()),
+        MessageContent::Text(text) | MessageContent::Link { text, .. } => Some(text.clone()),
         MessageContent::Media { caption, .. } => caption.clone(),
         MessageContent::Poll { question, .. } => Some(question.clone()),
         _ => None,

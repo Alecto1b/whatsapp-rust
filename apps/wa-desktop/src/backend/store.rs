@@ -22,6 +22,7 @@ use waproto::whatsapp as wa;
 mod business;
 mod extras;
 mod identity;
+mod link_preview;
 mod reactions;
 
 pub use extras::{
@@ -2481,6 +2482,11 @@ fn encode_message_content(
 ) -> (&'static str, Option<String>, Option<String>) {
     match content {
         MessageContent::Text(text) => ("text", Some(text.clone()), None),
+        MessageContent::Link { text, .. } => (
+            "link",
+            Some(text.clone()),
+            serde_json::to_string(content).ok(),
+        ),
         MessageContent::Media {
             attachment,
             caption,
@@ -2510,6 +2516,9 @@ fn decode_message_content(
 ) -> MessageContent {
     match kind {
         "text" => MessageContent::Text(body_text.unwrap_or_default().to_string()),
+        "link" => content_json
+            .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
+            .unwrap_or_else(|| MessageContent::Text(body_text.unwrap_or_default().to_string())),
         "media" | "poll" | "withheld" => content_json
             .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
             .unwrap_or_else(|| {
@@ -2523,7 +2532,9 @@ fn decode_message_content(
 
 pub fn preview_and_badge_for(content: &MessageContent) -> (String, Option<MediaBadge>) {
     match content {
-        MessageContent::Text(text) => (truncate_preview(text), None),
+        MessageContent::Text(text) | MessageContent::Link { text, .. } => {
+            (truncate_preview(text), None)
+        }
         MessageContent::Media {
             attachment,
             caption,
@@ -2944,10 +2955,14 @@ fn extract_content_and_context(
     }
     if let Some(ext) = base.extended_text_message.as_option() {
         let text = ext.text.clone().unwrap_or_default();
-        return (
-            Some(MessageContent::Text(text)),
-            ext.context_info.as_option(),
-        );
+        let content = match link_preview::link_preview(ext) {
+            Some(preview) => MessageContent::Link {
+                text,
+                preview: Box::new(preview),
+            },
+            None => MessageContent::Text(text),
+        };
+        return (Some(content), ext.context_info.as_option());
     }
     if let Some(img) = base.image_message.as_option() {
         let attachment = MediaAttachment {
