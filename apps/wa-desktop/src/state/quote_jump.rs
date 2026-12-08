@@ -277,6 +277,11 @@ impl AppState {
         Some(measure(ticket))
     }
 
+    #[cfg(test)]
+    pub(crate) fn quote_measure_ticket_for_test(&self) -> Option<QuoteMeasureTicket> {
+        self.quote_jump.as_ref()?.measure_ticket.clone()
+    }
+
     fn quote_measured(
         &mut self,
         ticket: &QuoteMeasureTicket,
