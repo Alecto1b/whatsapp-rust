@@ -312,7 +312,7 @@ pub struct AppState {
     pub new_chat_query: String,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
-    pending_chat_timer: Option<(ChatId, crate::backend::api::DisappearingTimer)>,
+    pending_chat_timers: HashMap<ChatId, crate::backend::api::DisappearingTimer>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
@@ -545,7 +545,7 @@ impl AppState {
             new_chat_query: String::new(),
             number_lookup: None,
             security_code: None,
-            pending_chat_timer: None,
+            pending_chat_timers: HashMap::new(),
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             people_photos: Default::default(),
@@ -1135,7 +1135,7 @@ impl AppState {
         }
         if self.loading_older_messages
             || self.has_media_upload_in_flight()
-            || self.pending_chat_timer.is_some()
+            || !self.pending_chat_timers.is_empty()
         {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
