@@ -29,6 +29,7 @@ use crate::model::{
 use crate::state::floating_date::TimelineRow;
 use crate::state::motion::Motion;
 use crate::state::playback::NotePlayback;
+use crate::state::quote_jump::{QUOTE_TARGET_ID, QuoteJumpAction};
 use crate::state::reactions::ReactionsAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{
@@ -38,8 +39,8 @@ use crate::timefmt;
 use iced::border::{self, Border, Radius};
 use iced::font::{self, Font};
 use iced::widget::{
-    button, column, container, image, rich_text as rich, row, scrollable, space, span, stack, text,
-    tooltip,
+    button, column, container, image, mouse_area, rich_text as rich, row, scrollable, space, span,
+    stack, text, tooltip,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Pixels};
 use std::path::Path;
@@ -135,6 +136,8 @@ struct RowExtras<'a> {
     sender_photo: Option<&'a Path>,
     reactors: Option<Element<'a, Message>>,
     motion: &'a Motion,
+    /// Whether clicking the quoted reply jumps to the message it quotes.
+    quote_jumps: bool,
 }
 
 /// A picture is only known while the quoted message is loaded and its media is on disk.
@@ -643,6 +646,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .flatten(),
                 reactors: reactors::layer(state, &msg.id),
                 motion: &state.motion,
+                quote_jumps: state.selection.is_none(),
             },
         );
         let row_widget = match &state.selection {
@@ -663,9 +667,13 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
         feed = feed.push(timeline_cues::tracked(
             TimelineRow::Message(msg.id.clone()),
-            container(row_widget)
-                .width(Length::Fill)
-                .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
+            jump_target(
+                mode,
+                state.quote_jump_row(&msg.id),
+                container(row_widget)
+                    .width(Length::Fill)
+                    .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
+            ),
         ));
         prev_sender = Some(sender_key);
     }
@@ -731,6 +739,21 @@ fn typing_bubble<'a>(mode: ThemeMode, frame: u8) -> Element<'a, Message> {
     .into()
 }
 
+/// A quote jump finds its target row by id, then flashes it.
+fn jump_target<'a>(
+    mode: ThemeMode,
+    flash: Option<f32>,
+    row: container::Container<'a, Message>,
+) -> Element<'a, Message> {
+    match flash {
+        Some(alpha) => row
+            .id(QUOTE_TARGET_ID)
+            .style(styles::quote_flash(mode, alpha))
+            .into(),
+        None => row.into(),
+    }
+}
+
 fn message_row<'a>(
     mode: ThemeMode,
     is_group: bool,
@@ -747,6 +770,7 @@ fn message_row<'a>(
         sender_photo,
         reactors: reactors_panel,
         motion,
+        quote_jumps,
     } = extras;
     let bubble = message_bubble(
         mode,
@@ -761,6 +785,7 @@ fn message_row<'a>(
             sender_photo,
             reactors: None,
             motion,
+            quote_jumps,
         },
     );
     let bubble = match menu {
@@ -856,6 +881,7 @@ fn message_bubble<'a>(
         sender_photo: _,
         reactors: _,
         motion: _,
+        quote_jumps,
     } = extras;
     let p = palette(mode);
     let mut sections: Vec<Element<'a, Message>> = Vec::new();
@@ -912,7 +938,21 @@ fn message_bubble<'a>(
     }
 
     if let Some(quoted) = &msg.quoted {
-        sections.push(quoted_reply_box(mode, msg.from_me, quoted, quote_art));
+        let quote = quoted_reply_box(mode, msg.from_me, quoted, quote_art);
+        let same_chat = quoted
+            .origin_chat
+            .as_ref()
+            .is_none_or(|origin| *origin == msg.chat_id);
+        sections.push(if quote_jumps && same_chat {
+            mouse_area(quote)
+                .on_press(Message::QuoteJump(QuoteJumpAction::Start(
+                    quoted.message_id.clone(),
+                )))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        } else {
+            quote
+        });
     }
 
     let quote_width = msg.quoted.as_ref().map(|quoted| {

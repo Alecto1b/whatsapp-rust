@@ -24,6 +24,7 @@ mod people_photos;
 pub mod playback;
 pub mod preferences;
 mod preload;
+pub mod quote_jump;
 pub mod reactions;
 pub(crate) mod read_receipts;
 pub mod recording;
@@ -204,6 +205,7 @@ pub enum Message {
     AttachPreview(attach_preview::PreviewAction),
     TimelineScrolled(f32),
     Timeline(floating_date::TimelineAction),
+    QuoteJump(quote_jump::QuoteJumpAction),
     JumpToBottom,
     AnimationTick,
     SpinnerTick,
@@ -310,6 +312,7 @@ pub struct AppState {
     pub scrolled_from_bottom: f32,
     pub unread_divider: Option<unread_divider::UnreadDivider>,
     floating_date: floating_date::FloatingDate,
+    quote_jump: Option<quote_jump::QuoteJump>,
     pub animation_frame: u8,
     pub new_chat_query: String,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
@@ -542,6 +545,7 @@ impl AppState {
             scrolled_from_bottom: 0.0,
             unread_divider: None,
             floating_date: floating_date::FloatingDate::default(),
+            quote_jump: None,
             animation_frame: 0,
             new_chat_query: String::new(),
             number_lookup: None,
@@ -823,10 +827,14 @@ impl AppState {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
         self.sync_motion();
-        let follow_ups: Vec<Task<Message>> = [self.take_timeline_snap(), self.take_draft_save()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let follow_ups: Vec<Task<Message>> = [
+            self.take_timeline_snap(),
+            self.take_draft_save(),
+            self.take_quote_measure(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if follow_ups.is_empty() {
             return task;
         }
@@ -936,6 +944,7 @@ impl AppState {
                 self.flush_pending_reads();
             }
             Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
+            Message::QuoteJump(action) => return self.handle_quote_jump(action),
             Message::JumpToBottom => {
                 self.scrolled_from_bottom = 0.0;
                 self.flush_pending_reads();
@@ -1128,6 +1137,7 @@ impl AppState {
                     .map(|_| Message::AnimationTick),
             );
         }
+        subs.extend(self.quote_jump_frames());
         if self.floating_date.is_counting_down() {
             subs.push(
                 iced::time::every(floating_date::FLOATING_DATE_POLL)
@@ -2447,6 +2457,9 @@ impl AppState {
                 }
                 if loaded && !prepend {
                     self.report_unread_on_open(chat_id.clone());
+                }
+                if loaded && prepend {
+                    self.continue_quote_jump();
                 }
                 if loaded {
                     self.ask_group_sender_photos(&chat_id);
