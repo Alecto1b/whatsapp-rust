@@ -99,7 +99,12 @@ impl BridgeContext {
             FeatureCommand::LoadBlocked => self.emit_blocked().await,
             FeatureCommand::SetDefaultTimer(timer) => self.set_default_timer(timer).await,
             FeatureCommand::SetChatTimer { chat_id, timer } => {
-                self.set_chat_timer(chat_id, timer).await
+                let failed = chat_id.clone();
+                let result = self.set_chat_timer(chat_id, timer).await;
+                if result.is_err() {
+                    self.emit_feature(FeatureEvent::ChatTimerFailed { chat_id: failed });
+                }
+                result
             }
             FeatureCommand::LoadSecurityCode { chat_id } => {
                 self.load_security_code(chat_id).await;

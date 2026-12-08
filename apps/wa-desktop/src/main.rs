@@ -107,16 +107,19 @@ fn main() -> iced::Result {
         phone_pair: cli.phone,
     };
 
-    iced::daemon(
+    let app = iced::daemon(
         move || AppState::boot_desktop(config.clone(), launch.clone()),
         state::desktop::update,
         view,
-    )
-    .title(|state: &AppState, _window| state.title())
-    .subscription(AppState::subscription)
-    .theme(|state: &AppState, _window| state.theme())
-    .scale_factor(AppState::window_scale)
-    .default_font(theme::UI_FONT)
-    .antialiasing(true)
-    .run()
+    );
+    theme::UI_FONT_FILES
+        .into_iter()
+        .fold(app, |app, file| app.font(file))
+        .title(|state: &AppState, _window| state.title())
+        .subscription(AppState::subscription)
+        .theme(|state: &AppState, _window| state.theme())
+        .scale_factor(AppState::window_scale)
+        .default_font(theme::UI_FONT)
+        .antialiasing(true)
+        .run()
 }

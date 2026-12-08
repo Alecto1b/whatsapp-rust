@@ -17,6 +17,9 @@ impl AppState {
                 reactors,
             } => self.reactors_loaded(&chat_id, &message_id, reactors),
             FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
+            FeatureEvent::PersonChatsLoaded(pairs) => {
+                self.person_chats = super::person_chats::PersonChats::new(pairs);
+            }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
             }
@@ -49,12 +52,13 @@ impl AppState {
             }
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
             FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
-            FeatureEvent::SecurityCodeLoaded { chat_id, code } => {
-                self.security_code_loaded(chat_id, code);
+            FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {
+                self.security_code_loaded(chat_id, codes);
             }
             FeatureEvent::ChatTimerChanged { chat_id, timer } => {
                 self.chat_timer_changed(&chat_id, timer);
             }
+            FeatureEvent::ChatTimerFailed { chat_id } => self.chat_timer_failed(&chat_id),
             FeatureEvent::DefaultTimerChanged(timer) => {
                 self.account.default_timer = timer;
                 self.save_preferences();

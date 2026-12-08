@@ -268,6 +268,8 @@ impl BridgeContext {
         .await
         {
             Ok(Ok(page)) => {
+                // A pending phone link can open as soon as the first chat page arrives.
+                self.emit_person_chats().await;
                 self.queue_avatars(&page.chats);
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
@@ -1069,17 +1071,25 @@ impl BridgeContext {
         let subject = meta.subject.as_ref().map(|s| s.as_str().to_string());
         let description = meta.description.clone();
         let ephemeral_secs = meta.ephemeral.as_ref().and_then(|e| e.expiration);
+        let own = [client.pn(), client.lid()];
+        let is_me = |jid: &Jid| own.iter().flatten().any(|me| me.user == jid.user);
+        let can_change_settings = !meta.is_locked
+            || meta.participants.iter().any(|p| {
+                p.is_admin() && (is_me(&p.jid) || p.phone_number.as_ref().is_some_and(is_me))
+            });
 
         let store = self.store.clone();
         let cid = chat_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            store.upsert_group_metadata(
-                &cid,
-                subject.as_deref(),
-                description.as_deref(),
-                ephemeral_secs,
-                &participants,
-            )
+            store
+                .upsert_group_metadata(
+                    &cid,
+                    subject.as_deref(),
+                    description.as_deref(),
+                    ephemeral_secs,
+                    &participants,
+                )
+                .and_then(|()| store.set_group_settings_access(&cid, can_change_settings))
         })
         .await;
     }
@@ -1135,6 +1145,9 @@ impl BridgeContext {
                 .await
                 {
                     Ok(Ok(page)) => {
+                        if offset == 0 {
+                            self.emit_person_chats().await;
+                        }
                         self.queue_avatars(&page.chats);
                         self.emit(BackendEvent::ChatsLoaded {
                             chats: page.chats,

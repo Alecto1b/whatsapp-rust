@@ -28,6 +28,36 @@ pub enum SecurityCodeVersion {
     V4,
 }
 
+/// The versions WhatsApp Web computes for the verification drawer, the one it shows first leading.
+///
+/// `numeric_code_v4` is the `username_numeric_code_v4` A/B prop and
+/// `v4_generation_enabled` the `username_security_code_generation` one. V3 is
+/// offered for stages 0 to 2, V4 for stages 1 to 3 when generation is on, and
+/// V4 leads from stage 2. A version still needs its identifiers to be known
+/// before a code can be computed.
+///
+/// Static reference: WA 2.3000.1054751086, WAWebUsernameGatingUtils
+/// (`canShowV3NumericCode`, `canShowV4NumericCode`, `shouldDefaultToV4NumericCode`),
+/// WAWebIdentityVerificationApi (`getIdentityVerificationData`) and
+/// WAWebVerificationDrawer.react.
+pub fn offered_security_code_versions(
+    numeric_code_v4: i64,
+    v4_generation_enabled: bool,
+) -> Vec<SecurityCodeVersion> {
+    let v3 = (0..=2).contains(&numeric_code_v4);
+    let v4 = (1..=3).contains(&numeric_code_v4) && v4_generation_enabled;
+    let v4_first = (2..=3).contains(&numeric_code_v4);
+    let ordered = if v4_first {
+        [(v4, SecurityCodeVersion::V4), (v3, SecurityCodeVersion::V3)]
+    } else {
+        [(v3, SecurityCodeVersion::V3), (v4, SecurityCodeVersion::V4)]
+    };
+    ordered
+        .into_iter()
+        .filter_map(|(offered, version)| offered.then_some(version))
+        .collect()
+}
+
 /// Compute the 60 ASCII digits shown by WhatsApp Web for the supplied accounts.
 ///
 /// Keys use Signal's public [`IdentityKey`] type. The algorithm hashes their
@@ -128,6 +158,21 @@ fn half(identifier: &str, keys: &[IdentityKey]) -> Result<String, SecurityCodeEr
 mod tests {
     use super::*;
     use crate::libsignal::protocol::PublicKey;
+
+    #[test]
+    fn the_offered_versions_follow_the_rollout_stage() {
+        use SecurityCodeVersion::{V3, V4};
+        let offered = |stage, generation| offered_security_code_versions(stage, generation);
+
+        assert_eq!(offered(0, true), vec![V3]);
+        assert_eq!(offered(1, true), vec![V3, V4]);
+        assert_eq!(offered(1, false), vec![V3]);
+        assert_eq!(offered(2, true), vec![V4, V3]);
+        assert_eq!(offered(2, false), vec![V3]);
+        assert_eq!(offered(3, true), vec![V4]);
+        assert_eq!(offered(3, false), Vec::<SecurityCodeVersion>::new());
+        assert_eq!(offered(4, true), Vec::<SecurityCodeVersion>::new());
+    }
     fn key(v: u8) -> IdentityKey {
         IdentityKey::new(PublicKey::from_djb_public_key_bytes(&[v; 32]).unwrap())
     }

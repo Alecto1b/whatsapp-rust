@@ -19,11 +19,14 @@ pub mod mute;
 pub mod new_chat;
 pub mod notifications;
 pub(crate) mod open_chat;
+mod paste;
 mod people_photos;
+mod person_chats;
 pub mod pins;
 pub mod playback;
 pub mod preferences;
 mod preload;
+pub mod quote_jump;
 pub mod reactions;
 pub(crate) mod read_receipts;
 pub mod recording;
@@ -200,9 +203,11 @@ pub enum Message {
     PickAttachment(AttachKind),
     AttachmentPicked(ChatId, SendAs, Vec<PathBuf>),
     FileDropped(PathBuf),
+    ImagePasted(ChatId, Result<Option<PathBuf>, String>),
     AttachPreview(attach_preview::PreviewAction),
     TimelineScrolled(f32),
     Timeline(floating_date::TimelineAction),
+    QuoteJump(quote_jump::QuoteJumpAction),
     JumpToBottom,
     AnimationTick,
     SpinnerTick,
@@ -224,6 +229,7 @@ pub enum Message {
     OpenLightbox(PathBuf),
     MediaViewer(media_viewer::ViewerAction),
     ToggleRightDrawer(RightDrawerMode),
+    SwitchSecurityCode,
     SetChatTimer(ChatId, crate::backend::api::DisappearingTimer),
     SearchInChatChanged(String),
     SubmitSearchInChat,
@@ -310,13 +316,16 @@ pub struct AppState {
     pub scrolled_from_bottom: f32,
     pub unread_divider: Option<unread_divider::UnreadDivider>,
     floating_date: floating_date::FloatingDate,
+    quote_jump: Option<quote_jump::QuoteJump>,
     pub animation_frame: u8,
     pub new_chat_query: String,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
+    pending_chat_timers: HashMap<ChatId, crate::backend::api::DisappearingTimer>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
+    person_chats: person_chats::PersonChats,
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
@@ -544,13 +553,16 @@ impl AppState {
             scrolled_from_bottom: 0.0,
             unread_divider: None,
             floating_date: floating_date::FloatingDate::default(),
+            quote_jump: None,
             animation_frame: 0,
             new_chat_query: String::new(),
             number_lookup: None,
             security_code: None,
+            pending_chat_timers: HashMap::new(),
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             people_photos: Default::default(),
+            person_chats: Default::default(),
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),
@@ -826,10 +838,14 @@ impl AppState {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
         self.sync_motion();
-        let follow_ups: Vec<Task<Message>> = [self.take_timeline_snap(), self.take_draft_save()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let follow_ups: Vec<Task<Message>> = [
+            self.take_timeline_snap(),
+            self.take_draft_save(),
+            self.take_quote_measure(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if follow_ups.is_empty() {
             return task;
         }
@@ -931,6 +947,7 @@ impl AppState {
                     return self.open_attach_preview(chat_id, SendAs::Detect, vec![path]);
                 }
             }
+            Message::ImagePasted(chat_id, pasted) => return self.image_pasted(chat_id, pasted),
             Message::AttachPreview(action) => return self.handle_attach_preview(action),
             Message::TimelineScrolled(from_bottom) => {
                 self.note_timeline_scroll(from_bottom, Instant::now());
@@ -938,6 +955,7 @@ impl AppState {
                 self.flush_pending_reads();
             }
             Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
+            Message::QuoteJump(action) => return self.handle_quote_jump(action),
             Message::JumpToBottom => {
                 self.scrolled_from_bottom = 0.0;
                 self.flush_pending_reads();
@@ -985,6 +1003,7 @@ impl AppState {
             Message::MediaViewer(action) => return self.handle_media_viewer(action),
             Message::Video(action) => self.handle_video(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
+            Message::SwitchSecurityCode => self.switch_security_code(),
             Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
@@ -1131,13 +1150,17 @@ impl AppState {
                     .map(|_| Message::AnimationTick),
             );
         }
+        subs.extend(self.quote_jump_frames());
         if self.floating_date.is_counting_down() {
             subs.push(
                 iced::time::every(floating_date::FLOATING_DATE_POLL)
                     .map(|_| Message::Timeline(floating_date::TimelineAction::Tick)),
             );
         }
-        if self.loading_older_messages || self.has_media_upload_in_flight() {
+        if self.loading_older_messages
+            || self.has_media_upload_in_flight()
+            || !self.pending_chat_timers.is_empty()
+        {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
                     .map(|_| Message::SpinnerTick),
@@ -2455,6 +2478,9 @@ impl AppState {
                 if loaded && !prepend {
                     self.report_unread_on_open(chat_id.clone());
                 }
+                if loaded && prepend {
+                    self.continue_quote_jump();
+                }
                 if loaded {
                     self.ask_group_sender_photos(&chat_id);
                 }
@@ -2746,7 +2772,9 @@ fn can_group_consecutive(prev: &UiMessage, curr: &UiMessage) -> bool {
 
 fn summarize_message_content(content: &MessageContent) -> (String, Option<MediaBadge>) {
     match content {
-        MessageContent::Text(body) => (body.clone(), None),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            (body.clone(), None)
+        }
         MessageContent::Media {
             attachment,
             caption,

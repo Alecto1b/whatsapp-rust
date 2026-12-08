@@ -93,7 +93,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     chat_row_item(mode, chat, state.draft_of(&chat.id), selected, now_ts),
                     menu_open.then(|| {
                         let saved = state.contact_saved(&chat.id);
-                        menus::menu_panel(mode, menus::row_entries(chat, saved))
+                        menus::menu_panel(
+                            mode,
+                            menus::row_entries(chat, saved),
+                            state.motion.menu(),
+                        )
                     }),
                     Anchor::Cursor,
                     menus::MENU_WIDTH,
@@ -165,7 +169,7 @@ fn header_bar<'a>(
                     header_button(Icon::MoreVert, p.text_primary)
                         .style(styles::rail_icon_button(mode, menu_open))
                         .on_press(Message::TogglePopup(Popup::ListMenu)),
-                    menu_open.then(|| menus::menu_panel(mode, menus::list_entries())),
+                    menu_open.then(|| menus::menu_panel(mode, menus::list_entries(), menu_reveal)),
                     Anchor::BelowLeft,
                     menus::MENU_WIDTH,
                 )
@@ -350,7 +354,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
                 true,
                 Message::Chats(ChatsAction::SelectList(None)),
             ),
-            menu_open.then(|| menus::menu_panel(mode, entries())),
+            menu_open.then(|| menus::menu_panel(mode, entries(), state.motion.menu())),
             Anchor::Cursor,
             menus::MENU_WIDTH,
         )
@@ -367,7 +371,13 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
             open,
             Message::TogglePopup(Popup::ListFilter),
         ),
-        open.then(|| menus::menu_panel(mode, list_filter_entries(&state.library.lists, selected))),
+        open.then(|| {
+            menus::menu_panel(
+                mode,
+                list_filter_entries(&state.library.lists, selected),
+                state.motion.menu(),
+            )
+        }),
         Anchor::BelowRight,
         menus::MENU_WIDTH,
     )

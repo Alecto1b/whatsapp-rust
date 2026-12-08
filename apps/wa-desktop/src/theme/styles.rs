@@ -224,6 +224,15 @@ pub fn unread_divider_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Sty
     }
 }
 
+/// A message row flashing after a jump to it; `alpha` follows the web's accent keyframe.
+pub fn quote_flash(mode: ThemeMode, alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: (alpha > 0.0)
+            .then(|| Background::Color(palette(mode).accent.scale_alpha(alpha))),
+        ..Default::default()
+    }
+}
+
 pub fn date_separator_pill(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let p = palette(mode);
@@ -550,6 +559,51 @@ pub fn menu_panel(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
             border: Border {
                 radius: radius::MENU.into(),
                 ..base.border
+            },
+            ..base
+        }
+    }
+}
+
+/// Iced 0.14 has no group opacity, so a fading popup fades every style it draws with.
+pub fn faded(
+    style: impl Fn(&Theme) -> container::Style,
+    opacity: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let base = style(theme);
+        container::Style {
+            background: base.background.map(|bg| bg.scale_alpha(opacity)),
+            text_color: base.text_color.map(|color| color.scale_alpha(opacity)),
+            border: Border {
+                color: base.border.color.scale_alpha(opacity),
+                ..base.border
+            },
+            shadow: Shadow {
+                color: base.shadow.color.scale_alpha(opacity),
+                ..base.shadow
+            },
+            ..base
+        }
+    }
+}
+
+pub fn faded_button(
+    style: impl Fn(&Theme, button::Status) -> button::Style,
+    opacity: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let base = style(theme, status);
+        button::Style {
+            background: base.background.map(|bg| bg.scale_alpha(opacity)),
+            text_color: base.text_color.scale_alpha(opacity),
+            border: Border {
+                color: base.border.color.scale_alpha(opacity),
+                ..base.border
+            },
+            shadow: Shadow {
+                color: base.shadow.color.scale_alpha(opacity),
+                ..base.shadow
             },
             ..base
         }

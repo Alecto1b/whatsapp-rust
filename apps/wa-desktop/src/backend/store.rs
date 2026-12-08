@@ -20,8 +20,10 @@ use wacore::types::events::LazyHistorySync;
 use waproto::whatsapp as wa;
 
 mod business;
+mod chat_settings;
 mod extras;
 mod identity;
+mod link_preview;
 mod pins;
 mod reactions;
 
@@ -557,6 +559,7 @@ impl UiCacheStore {
         conn.batch_execute(SCHEMA_SQL)
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(pins::PINS_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
@@ -1423,22 +1426,6 @@ impl UiCacheStore {
         Ok(())
     }
 
-    pub fn update_chat_mute(
-        &self,
-        chat_id: &ChatId,
-        muted: bool,
-        mute_until_ts: Option<i64>,
-    ) -> Result<(), crate::model::AppError> {
-        let mut conn = self.conn()?;
-        sql_query("UPDATE chats SET is_muted = ?2, mute_until_ts = ?3 WHERE jid = ?1")
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Integer, _>(i32::from(muted))
-            .bind::<Nullable<BigInt>, _>(if muted { mute_until_ts } else { None })
-            .execute(&mut conn)
-            .map_err(|e| crate::model::AppError::Database(format!("update_chat_mute: {e}")))?;
-        Ok(())
-    }
-
     pub fn update_chat_lock(
         &self,
         chat_id: &ChatId,
@@ -1948,6 +1935,8 @@ impl UiCacheStore {
             .about_or_description
             .or_else(|| contacts.iter().find_map(|c| c.about.clone()));
         let is_blocked = chat.is_blocked != 0 || contacts.iter().any(|c| c.is_blocked != 0);
+        let can_change_settings = chat_settings::can_change_settings_tx(&mut conn, chat_id)
+            .map_err(|e| crate::model::AppError::Database(format!("group access: {e}")))?;
 
         Ok(Some(ChatDetails {
             chat_id: ChatId::new(chat.jid),
@@ -1964,6 +1953,7 @@ impl UiCacheStore {
             participants,
             shared_media_thumbs,
             shared_media_count: shared_media_count.max(0) as u32,
+            can_change_settings,
         }))
     }
 
@@ -2502,6 +2492,11 @@ fn encode_message_content(
 ) -> (&'static str, Option<String>, Option<String>) {
     match content {
         MessageContent::Text(text) => ("text", Some(text.clone()), None),
+        MessageContent::Link { text, .. } => (
+            "link",
+            Some(text.clone()),
+            serde_json::to_string(content).ok(),
+        ),
         MessageContent::Media {
             attachment,
             caption,
@@ -2531,6 +2526,9 @@ fn decode_message_content(
 ) -> MessageContent {
     match kind {
         "text" => MessageContent::Text(body_text.unwrap_or_default().to_string()),
+        "link" => content_json
+            .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
+            .unwrap_or_else(|| MessageContent::Text(body_text.unwrap_or_default().to_string())),
         "media" | "poll" | "withheld" => content_json
             .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
             .unwrap_or_else(|| {
@@ -2544,7 +2542,9 @@ fn decode_message_content(
 
 pub fn preview_and_badge_for(content: &MessageContent) -> (String, Option<MediaBadge>) {
     match content {
-        MessageContent::Text(text) => (truncate_preview(text), None),
+        MessageContent::Text(text) | MessageContent::Link { text, .. } => {
+            (truncate_preview(text), None)
+        }
         MessageContent::Media {
             attachment,
             caption,
@@ -2968,10 +2968,14 @@ fn extract_content_and_context(
     }
     if let Some(ext) = base.extended_text_message.as_option() {
         let text = ext.text.clone().unwrap_or_default();
-        return (
-            Some(MessageContent::Text(text)),
-            ext.context_info.as_option(),
-        );
+        let content = match link_preview::link_preview(ext) {
+            Some(preview) => MessageContent::Link {
+                text,
+                preview: Box::new(preview),
+            },
+            None => MessageContent::Text(text),
+        };
+        return (Some(content), ext.context_info.as_option());
     }
     if let Some(img) = base.image_message.as_option() {
         let attachment = MediaAttachment {
@@ -3230,7 +3234,13 @@ fn extract_quoted_message(ctx: &wa::ContextInfo) -> Option<QuotedMessage> {
 mod tests {
     use super::*;
 
-    fn sample_msg(chat: &str, id: &str, ts: i64, from_me: bool, text: &str) -> UiMessage {
+    pub(super) fn sample_msg(
+        chat: &str,
+        id: &str,
+        ts: i64,
+        from_me: bool,
+        text: &str,
+    ) -> UiMessage {
         let sender = if from_me {
             "15550000000@s.whatsapp.net"
         } else {

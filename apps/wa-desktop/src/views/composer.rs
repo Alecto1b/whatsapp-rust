@@ -78,7 +78,7 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
             state.popup == Popup::AttachMenu,
             Message::TogglePopup(Popup::AttachMenu),
         ),
-        (state.popup == Popup::AttachMenu).then(|| attach_menu::view(mode)),
+        (state.popup == Popup::AttachMenu).then(|| attach_menu::view(mode, state.motion.menu())),
         Anchor::Above,
         menus::MENU_WIDTH,
     )

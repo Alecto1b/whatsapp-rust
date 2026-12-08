@@ -23,17 +23,7 @@ pub struct InlineThumbnail {
 
 impl InlineThumbnail {
     pub fn from_jpeg(jpeg: &[u8]) -> Option<Self> {
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(jpeg))
-            .with_guessed_format()
-            .ok()?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_THUMBNAIL_SIDE);
-        limits.max_image_height = Some(MAX_THUMBNAIL_SIDE);
-        reader.limits(limits);
-        let decoded = reader.decode().ok()?;
-        if decoded.width() == 0 || decoded.height() == 0 {
-            return None;
-        }
+        let decoded = decode_bounded(jpeg)?;
         let picture = if decoded.width() > BLUR_SIDE || decoded.height() > BLUR_SIDE {
             decoded.resize(BLUR_SIDE, BLUR_SIDE, image::imageops::FilterType::Triangle)
         } else {
@@ -57,6 +47,73 @@ impl InlineThumbnail {
     pub const fn blurred(&self) -> &Handle {
         &self.blurred
     }
+}
+
+fn decode_bounded(jpeg: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(jpeg))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_THUMBNAIL_SIDE);
+    limits.max_image_height = Some(MAX_THUMBNAIL_SIDE);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    (decoded.width() > 0 && decoded.height() > 0).then_some(decoded)
+}
+
+/// The picture a sender embeds in a link preview, shown as it is.
+#[derive(Clone)]
+pub struct LinkThumbnail {
+    jpeg: Arc<[u8]>,
+    picture: Handle,
+}
+
+impl LinkThumbnail {
+    pub fn from_jpeg(jpeg: &[u8]) -> Option<Self> {
+        let picture = decode_bounded(jpeg)?.to_rgba8();
+        let (width, height) = picture.dimensions();
+        Some(Self {
+            jpeg: Arc::from(jpeg),
+            picture: Handle::from_rgba(width, height, picture.into_raw()),
+        })
+    }
+
+    pub const fn picture(&self) -> &Handle {
+        &self.picture
+    }
+
+    pub fn jpeg(&self) -> &[u8] {
+        &self.jpeg
+    }
+}
+
+impl PartialEq for LinkThumbnail {
+    fn eq(&self, other: &Self) -> bool {
+        self.jpeg == other.jpeg
+    }
+}
+
+impl Eq for LinkThumbnail {}
+
+impl fmt::Debug for LinkThumbnail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LinkThumbnail({} bytes)", self.jpeg.len())
+    }
+}
+
+impl Serialize for LinkThumbnail {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(&self.jpeg))
+    }
+}
+
+pub fn deserialize_link_thumbnail<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LinkThumbnail>, D::Error> {
+    let encoded = Option::<String>::deserialize(deserializer)?;
+    Ok(encoded
+        .and_then(|encoded| STANDARD.decode(encoded).ok())
+        .and_then(|jpeg| LinkThumbnail::from_jpeg(&jpeg)))
 }
 
 impl PartialEq for InlineThumbnail {

@@ -400,32 +400,35 @@ mod tests {
     }
 
     #[test]
-    fn kept_messages_are_listed_until_the_keep_is_undone() {
-        let store = UiCacheStore::open_in_memory().expect("store");
+    fn keep_and_unkeep_survive_reopens_and_reject_stale_updates() {
+        let dir = crate::backend::test_support::temp_dir("keeps-reopen");
+        let db = dir.join("cache.db");
         let keep = |kept, at_ms| KeepUpdate {
             chat_id: ChatId::from(CHAT),
             message_id: Arc::from("K"),
             kept,
             at_ms,
         };
-        store.apply_keep(&keep(true, 10)).expect("keep");
-        let pins = store.chat_pins(&ChatId::from(CHAT), 0).expect("pins");
-        assert!(pins.is_kept("K"));
 
-        store.apply_keep(&keep(false, 5)).expect("stale undo");
-        assert!(
+        {
+            let store = UiCacheStore::open(&db).expect("store");
             store
-                .chat_pins(&ChatId::from(CHAT), 0)
-                .expect("pins")
-                .is_kept("K")
-        );
+                .upsert_message(&message("K", false), true)
+                .expect("cache message");
+            store.apply_keep(&keep(true, 10)).expect("keep");
+        }
+        {
+            let store = UiCacheStore::open(&db).expect("reopen after keep");
+            assert_eq!(kept_ids(&store), ["K"]);
+            store.apply_keep(&keep(false, 5)).expect("stale unkeep");
+            assert_eq!(kept_ids(&store), ["K"]);
 
-        store.apply_keep(&keep(false, 20)).expect("undo");
-        assert!(
-            !store
-                .chat_pins(&ChatId::from(CHAT), 0)
-                .expect("pins")
-                .is_kept("K")
-        );
+            store.apply_keep(&keep(false, 20)).expect("unkeep");
+        }
+
+        let store = UiCacheStore::open(&db).expect("reopen after unkeep");
+        assert!(kept_ids(&store).is_empty());
+        store.apply_keep(&keep(true, 15)).expect("stale keep");
+        assert!(kept_ids(&store).is_empty());
     }
 }

@@ -1,4 +1,5 @@
 mod attach_preview;
+mod link_preview;
 mod message_menu;
 mod pinned_banner;
 mod poll;
@@ -30,6 +31,7 @@ use crate::model::{
 use crate::state::floating_date::TimelineRow;
 use crate::state::motion::Motion;
 use crate::state::playback::NotePlayback;
+use crate::state::quote_jump::{QUOTE_TARGET_ID, QuoteJumpAction};
 use crate::state::reactions::ReactionsAction;
 use crate::state::{AppState, Message, TIMELINE_ID};
 use crate::theme::{
@@ -39,8 +41,8 @@ use crate::timefmt;
 use iced::border::{self, Border, Radius};
 use iced::font::{self, Font};
 use iced::widget::{
-    button, column, container, image, rich_text as rich, row, scrollable, space, span, stack, text,
-    tooltip,
+    button, column, container, image, mouse_area, rich_text as rich, row, scrollable, space, span,
+    stack, text, tooltip,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Pixels};
 use std::path::Path;
@@ -138,6 +140,8 @@ struct RowExtras<'a> {
     sender_photo: Option<&'a Path>,
     reactors: Option<Element<'a, Message>>,
     motion: &'a Motion,
+    /// Whether clicking the quoted reply jumps to the message it quotes.
+    quote_jumps: bool,
     marks: MetaMarks,
 }
 
@@ -190,7 +194,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let mode = state.theme_mode;
     let pane: Element<'_, Message> = match state.active_attach_preview() {
-        Some(preview) => attach_preview::view(mode, preview),
+        Some(preview) => attach_preview::view(state, preview),
         None => {
             let body = column![message_timeline(state, chat), composer::view(state)]
                 .width(Length::Fill)
@@ -387,7 +391,11 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
                 ),
                 (state.popup == Popup::ChatMenu).then(|| {
                     let saved = state.contact_saved(&chat.id);
-                    menus::menu_panel(mode, menus::header_entries(chat, saved))
+                    menus::menu_panel(
+                        mode,
+                        menus::header_entries(chat, saved),
+                        state.motion.menu(),
+                    )
                 }),
                 Anchor::BelowRight,
                 menus::MENU_WIDTH,
@@ -653,6 +661,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .flatten(),
                 reactors: reactors::layer(state, &msg.id),
                 motion: &state.motion,
+                quote_jumps: state.selection.is_none(),
                 marks: MetaMarks {
                     kept: state.is_kept(&msg.id),
                     pinned: state.is_pinned(&msg.id, now_secs),
@@ -677,9 +686,13 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
 
         feed = feed.push(timeline_cues::tracked(
             TimelineRow::Message(msg.id.clone()),
-            container(row_widget)
-                .width(Length::Fill)
-                .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
+            jump_target(
+                mode,
+                state.quote_jump_row(&msg.id),
+                container(row_widget)
+                    .width(Length::Fill)
+                    .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
+            ),
         ));
         prev_sender = Some(sender_key);
     }
@@ -745,6 +758,21 @@ fn typing_bubble<'a>(mode: ThemeMode, frame: u8) -> Element<'a, Message> {
     .into()
 }
 
+/// A quote jump finds its target row by id, then flashes it.
+fn jump_target<'a>(
+    mode: ThemeMode,
+    flash: Option<f32>,
+    row: container::Container<'a, Message>,
+) -> Element<'a, Message> {
+    match flash {
+        Some(alpha) => row
+            .id(QUOTE_TARGET_ID)
+            .style(styles::quote_flash(mode, alpha))
+            .into(),
+        None => row.into(),
+    }
+}
+
 fn message_row<'a>(
     mode: ThemeMode,
     is_group: bool,
@@ -761,6 +789,7 @@ fn message_row<'a>(
         sender_photo,
         reactors: reactors_panel,
         motion,
+        quote_jumps,
         marks,
     } = extras;
     let bubble = message_bubble(
@@ -776,6 +805,7 @@ fn message_row<'a>(
             sender_photo,
             reactors: None,
             motion,
+            quote_jumps,
             marks,
         },
     );
@@ -872,6 +902,7 @@ fn message_bubble<'a>(
         sender_photo: _,
         reactors: _,
         motion: _,
+        quote_jumps,
         marks,
     } = extras;
     let p = palette(mode);
@@ -884,7 +915,11 @@ fn message_bubble<'a>(
         &msg.content,
         MessageContent::Media { attachment, .. } if visual_media::is_visual(attachment.kind)
     );
-    let has_inset_card = is_document || msg.quoted.is_some();
+    let link = match &msg.content {
+        MessageContent::Link { preview, .. } => Some(preview.as_ref()),
+        _ => None,
+    };
+    let has_inset_card = is_document || msg.quoted.is_some() || link.is_some();
     let (padding, inset) = if is_visual {
         (
             Padding::new(visual_media::MEDIA_BUBBLE_PADDING),
@@ -929,7 +964,25 @@ fn message_bubble<'a>(
     }
 
     if let Some(quoted) = &msg.quoted {
-        sections.push(quoted_reply_box(mode, msg.from_me, quoted, quote_art));
+        let quote = quoted_reply_box(mode, msg.from_me, quoted, quote_art);
+        let same_chat = quoted
+            .origin_chat
+            .as_ref()
+            .is_none_or(|origin| *origin == msg.chat_id);
+        sections.push(if quote_jumps && same_chat {
+            mouse_area(quote)
+                .on_press(Message::QuoteJump(QuoteJumpAction::Start(
+                    quoted.message_id.clone(),
+                )))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        } else {
+            quote
+        });
+    }
+
+    if let Some(preview) = link {
+        sections.push(link_preview::card(mode, msg.from_me, preview));
     }
 
     let quote_width = msg.quoted.as_ref().map(|quoted| {
@@ -939,7 +992,7 @@ fn message_bubble<'a>(
     });
     let time_fills_quote_line = matches!(
         (&msg.content, quote_width),
-        (MessageContent::Text(content), Some(width))
+        (MessageContent::Text(content) | MessageContent::Link { text: content, .. }, Some(width))
             if fits_beside_time(content, msg.is_edited, width)
     );
 
@@ -956,7 +1009,10 @@ fn message_bubble<'a>(
             .padding(side_inset(inset))
             .into(),
         );
-    } else if matches!(msg.content, MessageContent::Text(_)) {
+    } else if matches!(
+        msg.content,
+        MessageContent::Text(_) | MessageContent::Link { .. }
+    ) {
         sections.push(
             container(
                 row![
@@ -996,7 +1052,11 @@ fn message_bubble<'a>(
     }
 
     let mut body = column![];
-    if let Some(quoted) = &msg.quoted
+    if link.is_some() {
+        body = body.push(space().width(Length::Fixed(
+            link_preview::CARD_WIDTH.min(max_bubble_width - padding.left - padding.right),
+        )));
+    } else if let Some(quoted) = &msg.quoted
         && !is_visual
     {
         body = body.push(space().width(Length::Fixed(quote_min_width(quoted, quote_art))));
@@ -1158,7 +1218,9 @@ fn message_content_view<'a>(
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
-        MessageContent::Text(body) => formatted_text(mode, body),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            formatted_text(mode, body)
+        }
         MessageContent::Media {
             attachment,
             caption,

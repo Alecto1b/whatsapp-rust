@@ -39,6 +39,7 @@ pub enum Shortcut {
     Escape,
     MediaPrevious,
     MediaNext,
+    Paste,
     Window(WindowShortcut),
 }
 
@@ -78,6 +79,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
         return Some(Shortcut::Window(window));
     }
     match (control, alt, shift) {
+        (true, false, false) if letter == 'v' => Some(Shortcut::Paste),
         (true, true, false) => match letter {
             'n' => Some(Shortcut::NewChat),
             '/' => Some(Shortcut::SearchChats),
@@ -160,11 +162,16 @@ impl AppState {
         } {
             return self.handle_media_viewer(ViewerAction::Step(step));
         }
+        if shortcut == Shortcut::Paste {
+            return self.paste_copied_image();
+        }
         if !crate::views::shows_shell(&self.auth, !self.chats.is_empty()) {
             return Task::none();
         }
         match shortcut {
-            Shortcut::Escape | Shortcut::MediaPrevious | Shortcut::MediaNext => Task::none(),
+            Shortcut::Escape | Shortcut::MediaPrevious | Shortcut::MediaNext | Shortcut::Paste => {
+                Task::none()
+            }
             Shortcut::NewChat => self.update(Message::SelectNavTab(NavTab::NewChat)),
             Shortcut::SearchChats => {
                 if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) {
@@ -230,6 +237,7 @@ impl AppState {
             Shortcut::Escape
             | Shortcut::MediaPrevious
             | Shortcut::MediaNext
+            | Shortcut::Paste
             | Shortcut::NewChat
             | Shortcut::SearchChats
             | Shortcut::NextChat
