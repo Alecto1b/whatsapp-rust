@@ -115,8 +115,11 @@ fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Ele
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(spacing::XS)
-            .style(styles::menu_panel(mode)),
-        menus::menu_panel(mode, entries(msg, wacore::time::now_secs())),
+            .style(styles::faded(
+                styles::menu_panel(mode),
+                crate::theme::motion::dropdown(motion.menu()).opacity,
+            )),
+        menus::menu_panel(mode, entries(msg, wacore::time::now_secs()), motion.menu()),
     ]
     .spacing(spacing::XS)
     .into()

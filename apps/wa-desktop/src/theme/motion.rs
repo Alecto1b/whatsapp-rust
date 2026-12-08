@@ -73,26 +73,31 @@ pub struct DropdownFrame {
     pub scale: f32,
     /// Share of [`DROPDOWN_RISE`] still left to cover.
     pub rise_left: f32,
+    pub opacity: f32,
 }
 
 pub const DROPDOWN_RISE: f32 = 8.0;
 
 /// WhatsApp Web's dropdown keyframes, read from the live page: `translateY(8px) scale(.95)`,
 /// then `scale(1.01)` at the halfway mark, then `scale(1)`, each leg eased by
-/// `cubic-bezier(.17, .17, 0, 1)`. Its opacity fade has no Iced equivalent.
+/// `cubic-bezier(.17, .17, 0, 1)`. Opacity runs 0 to 1 over the whole animation on the same
+/// curve, which the recorded 60 fps frames of the attach menu match.
 pub fn dropdown(t: f32) -> DropdownFrame {
     let ease = |s: f32| cubic_bezier((0.17, 0.17), (0.0, 1.0), s);
     let t = t.clamp(0.0, 1.0);
+    let opacity = ease(t);
     if t < 0.5 {
         let e = ease(t * 2.0);
         return DropdownFrame {
             scale: 0.95 + 0.06 * e,
             rise_left: 1.0 - e,
+            opacity,
         };
     }
     DropdownFrame {
         scale: 1.01 - 0.01 * ease(t * 2.0 - 1.0),
         rise_left: 0.0,
+        opacity,
     }
 }
 
@@ -175,6 +180,18 @@ mod tests {
             dropdown(0.25).scale > 0.99,
             "each leg front-loads its motion"
         );
+    }
+
+    #[test]
+    fn a_dropdown_fades_in_as_fast_as_the_recorded_attach_menu() {
+        // Panel opacity read from the attach menu recorded in WA Electron at 60 fps on
+        // 2026-12-07; one 8-bit step of that panel is worth about 0.14.
+        for (ms, recorded) in [(16.7, 0.14), (50.0, 0.57), (83.3, 0.71), (166.6, 1.0)] {
+            let opacity = dropdown(ms / 300.0).opacity;
+            assert!((opacity - recorded).abs() < 0.15, "{ms} ms: {opacity}");
+        }
+        assert!(dropdown(0.0).opacity.abs() < 1e-4);
+        assert!((dropdown(1.0).opacity - 1.0).abs() < 1e-4);
     }
 
     #[test]
