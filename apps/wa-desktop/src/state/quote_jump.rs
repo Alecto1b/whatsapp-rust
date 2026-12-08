@@ -26,11 +26,24 @@ const NOT_FOUND: &str = "Couldn't find message";
 pub enum QuoteJumpAction {
     Start(Arc<str>),
     Measured {
+        ticket: QuoteMeasureTicket,
         row: Option<Rectangle>,
         timeline: Option<TimelineGeometry>,
     },
     Frame(Instant),
 }
+
+/// Identity of one asynchronous layout measurement, even for repeat clicks on a quote.
+#[derive(Debug, Clone)]
+pub struct QuoteMeasureTicket(Arc<()>);
+
+impl PartialEq for QuoteMeasureTicket {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for QuoteMeasureTicket {}
 
 /// Where the timeline is and how far its content is scrolled from the top.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,6 +148,7 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuoteJump {
     target: Arc<str>,
+    measure_ticket: Option<QuoteMeasureTicket>,
     phase: Phase,
     now: Option<Instant>,
 }
@@ -153,10 +167,12 @@ impl QuoteJump {
     }
 }
 
-fn measure() -> Task<Message> {
-    selector::find(Id::new(QUOTE_TARGET_ID)).then(|row| {
+fn measure(ticket: QuoteMeasureTicket) -> Task<Message> {
+    selector::find(Id::new(QUOTE_TARGET_ID)).then(move |row| {
+        let ticket = ticket.clone();
         selector::find(Id::new(TIMELINE_ID)).map(move |timeline| {
             Message::QuoteJump(QuoteJumpAction::Measured {
+                ticket: ticket.clone(),
                 row: row.as_ref().map(selector::Target::bounds),
                 timeline: timeline.and_then(|target| match target {
                     selector::Target::Scrollable {
@@ -192,13 +208,18 @@ impl AppState {
             QuoteJumpAction::Start(target) => {
                 self.quote_jump = Some(QuoteJump {
                     target,
+                    measure_ticket: None,
                     phase: Phase::Loading { pages: 0 },
                     now: None,
                 });
                 self.continue_quote_jump();
                 Task::none()
             }
-            QuoteJumpAction::Measured { row, timeline } => self.quote_measured(row, timeline),
+            QuoteJumpAction::Measured {
+                ticket,
+                row,
+                timeline,
+            } => self.quote_measured(&ticket, row, timeline),
             QuoteJumpAction::Frame(at) => self.quote_frame(at),
         }
     }
@@ -251,18 +272,30 @@ impl AppState {
             due: false,
             attempts,
         };
-        Some(measure())
+        let ticket = QuoteMeasureTicket(Arc::new(()));
+        jump.measure_ticket = Some(ticket.clone());
+        Some(measure(ticket))
     }
 
     fn quote_measured(
         &mut self,
+        ticket: &QuoteMeasureTicket,
         row: Option<Rectangle>,
         timeline: Option<TimelineGeometry>,
     ) -> Task<Message> {
-        let Some(Phase::Measuring { attempts, .. }) = self.quote_jump.as_ref().map(|j| j.phase)
+        let Some(jump) = &self.quote_jump else {
+            return Task::none();
+        };
+        let Phase::Measuring {
+            due: false,
+            attempts,
+        } = jump.phase
         else {
             return Task::none();
         };
+        if jump.measure_ticket.as_ref() != Some(ticket) {
+            return Task::none();
+        }
         let (Some(row), Some(timeline)) = (row, timeline) else {
             if attempts + 1 < MEASURE_ATTEMPTS {
                 self.set_quote_phase(Phase::Measuring {
