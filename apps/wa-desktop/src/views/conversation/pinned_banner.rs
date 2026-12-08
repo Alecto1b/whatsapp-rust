@@ -7,11 +7,13 @@ use super::super::message_preview_text;
 use super::super::popover::{Anchor, popover};
 use crate::model::{Popup, ThemeMode};
 use crate::state::pins::{BannerPin, PinAction};
+use crate::state::quote_jump::QuoteJumpAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette};
 use iced::border::Border;
 use iced::widget::{button, column, container, hover, row, space, stack, text};
 use iced::{Alignment, Background, Color, Element, Length, Padding, Shadow, Vector};
+use std::sync::Arc;
 
 /// `min-height: 49px` in WA Web's banner wrapper.
 pub const HEIGHT: f32 = 49.0;
@@ -59,21 +61,26 @@ pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
         },
         ..button::Style::default()
     })
-    .on_press(Message::Pins(PinAction::NextInBanner));
+    .on_press_maybe(jump_to_pin(state, &shown));
 
     let open = state.popup == Popup::PinnedBannerMenu;
     let menu = popover(
         menu_button(mode, open),
         open.then(|| {
-            menus::menu_panel(
-                mode,
-                vec![MenuEntry::new(
-                    Icon::PushPinSlash,
-                    "Unpin",
-                    Message::Pins(PinAction::UnpinShown),
-                )],
-                state.motion.menu(),
-            )
+            let mut entries = Vec::new();
+            if shown.count > 1 {
+                entries.push(MenuEntry::new(
+                    Icon::ChevronDown,
+                    "Next pinned message",
+                    Message::Pins(PinAction::NextInBanner),
+                ));
+            }
+            entries.push(MenuEntry::new(
+                Icon::PushPinSlash,
+                "Unpin",
+                Message::Pins(PinAction::UnpinShown),
+            ));
+            menus::menu_panel(mode, entries, state.motion.menu())
         }),
         Anchor::BelowRight,
         menus::MENU_WIDTH,
@@ -89,6 +96,13 @@ pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
         false => hover(strip, trailing),
     };
     Some(container(banner).height(Length::Fixed(HEIGHT)).into())
+}
+
+fn jump_to_pin(state: &AppState, shown: &BannerPin<'_>) -> Option<Message> {
+    state
+        .selection
+        .is_none()
+        .then(|| Message::QuoteJump(QuoteJumpAction::Start(Arc::clone(&shown.message.id))))
 }
 
 fn menu_button<'a>(mode: ThemeMode, open: bool) -> Element<'a, Message> {
@@ -170,5 +184,36 @@ fn sender_label(shown: &BannerPin<'_>) -> String {
     match shown.message.from_me {
         true => "You".to_string(),
         false => shown.message.sender_name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jump_to_pin;
+    use crate::model::{ChatId, ThemeMode};
+    use crate::state::Message;
+    use crate::state::demo_seed::CHAT_RUST_CORE;
+    use crate::state::pins::PinAction;
+    use crate::state::quote_jump::QuoteJumpAction;
+    use crate::views::test_support::demo_state_with;
+    use std::sync::Arc;
+
+    #[test]
+    fn clicking_the_banner_jumps_to_the_current_pin_after_cycling() {
+        let mut state = demo_state_with("pin-banner-jump", ThemeMode::Dark, false);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let now = wacore::time::now_secs();
+        let first = {
+            let shown = state.banner_pin(now).expect("demo pin");
+            assert!(shown.count > 1);
+            Arc::clone(&shown.message.id)
+        };
+        let _ = state.update(Message::Pins(PinAction::NextInBanner));
+        let shown = state.banner_pin(now).expect("next demo pin");
+        assert_ne!(shown.message.id, first);
+        assert!(matches!(
+            jump_to_pin(&state, &shown),
+            Some(Message::QuoteJump(QuoteJumpAction::Start(id))) if id == shown.message.id
+        ));
     }
 }
