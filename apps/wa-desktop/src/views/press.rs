@@ -94,6 +94,9 @@ impl Widget<Message, Theme, Renderer> for Press<'_> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        if !self.enabled {
+            *tree.state.downcast_mut::<PressState>() = PressState::default();
+        }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
@@ -193,6 +196,9 @@ impl Widget<Message, Theme, Renderer> for Press<'_> {
                 viewport,
             );
         };
+        if !self.enabled {
+            return draw(renderer);
+        }
         let scale = tree.state.downcast_ref::<PressState>().current;
         if scale >= 1.0 {
             return draw(renderer);
@@ -290,6 +296,22 @@ mod tests {
                 "{messages:?}"
             );
         }
+    }
+
+    #[test]
+    fn toggling_reduced_motion_clears_a_held_press_without_restoring_it() {
+        let enabled: Element<'_, Message> = press(iced::widget::button("Chats"), true).into();
+        let disabled: Element<'_, Message> = press(iced::widget::button("Chats"), false).into();
+        let mut tree = Tree::new(enabled.as_widget());
+        let held = after(PressState::default().head_to(PRESSED_SCALE), origin(), 150);
+        *tree.state.downcast_mut::<PressState>() = held;
+        assert_eq!(tree.state.downcast_ref::<PressState>().current, PRESSED_SCALE);
+
+        tree.diff(disabled.as_widget());
+        assert_eq!(tree.state.downcast_ref::<PressState>(), &PressState::default());
+
+        tree.diff(enabled.as_widget());
+        assert_eq!(tree.state.downcast_ref::<PressState>(), &PressState::default());
     }
 
     #[test]
