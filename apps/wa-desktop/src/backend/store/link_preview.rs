@@ -73,11 +73,9 @@ mod tests {
         let expected = MessageContent::Link { text, preview };
         let mut conversation = wa::Conversation::default();
         conversation.id = "15550004001@s.whatsapp.net".to_string();
-        let key = wa::MessageKey {
-            id: Some("history-link".to_string()),
-            from_me: Some(false),
-            ..Default::default()
-        };
+        let mut key = wa::MessageKey::default();
+        key.id = Some("history-link".to_string());
+        key.from_me = Some(false);
         let mut web_message = wa::WebMessageInfo::default();
         web_message.key = MessageField::some(key);
         web_message.message = MessageField::some(message);
