@@ -21,6 +21,7 @@ pub mod notifications;
 pub(crate) mod open_chat;
 mod paste;
 mod people_photos;
+mod person_chats;
 pub mod playback;
 pub mod preferences;
 mod preload;
@@ -320,6 +321,7 @@ pub struct AppState {
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
+    person_chats: person_chats::PersonChats,
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
@@ -553,6 +555,7 @@ impl AppState {
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
             people_photos: Default::default(),
+            person_chats: Default::default(),
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),

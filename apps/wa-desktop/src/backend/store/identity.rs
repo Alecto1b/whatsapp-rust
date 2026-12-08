@@ -386,6 +386,34 @@ impl UiCacheStore {
             .map(ChatId::new)
             .map_err(|e| AppError::Database(format!("chat_for_number: {e}")))
     }
+
+    /// For each person with a one-to-one chat, their other address and that chat, preferring
+    /// the phone number chat when both exist as `chat_for_contact_tx` does.
+    pub fn person_chats(&self) -> Result<Vec<(String, ChatId)>, AppError> {
+        let mut conn = self.conn()?;
+        let rows: Vec<PersonChatRow> = sql_query(
+            "SELECT l.pn_jid AS alias, l.lid_jid AS chat FROM lid_numbers l
+               JOIN chats c ON c.jid = l.lid_jid AND c.is_group = 0
+              WHERE NOT EXISTS (SELECT 1 FROM chats p WHERE p.jid = l.pn_jid)
+             UNION ALL
+             SELECT l.lid_jid AS alias, l.pn_jid AS chat FROM lid_numbers l
+               JOIN chats c ON c.jid = l.pn_jid AND c.is_group = 0",
+        )
+        .load(&mut conn)
+        .map_err(|e| AppError::Database(format!("person_chats: {e}")))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.alias, ChatId::new(row.chat)))
+            .collect())
+    }
+}
+
+#[derive(QueryableByName)]
+struct PersonChatRow {
+    #[diesel(sql_type = Text)]
+    alias: String,
+    #[diesel(sql_type = Text)]
+    chat: String,
 }
 
 #[cfg(test)]
@@ -656,6 +684,32 @@ mod tests {
         save_name(&store, Some("Alice Example"), None);
 
         assert_eq!(group_sender_name(&store), "Alice Example");
+    }
+
+    #[test]
+    fn a_person_resolves_to_the_chat_they_have_under_either_address() {
+        let by_hidden_id = store_with_chat(LID, "", true);
+        map(&by_hidden_id);
+        assert_eq!(
+            by_hidden_id.person_chats().expect("pairs"),
+            vec![(PN.to_string(), ChatId::new(LID))]
+        );
+
+        let by_number = store_with_chat(PN, "", true);
+        map(&by_number);
+        assert_eq!(
+            by_number.person_chats().expect("pairs"),
+            vec![(LID.to_string(), ChatId::new(PN))]
+        );
+
+        by_number
+            .upsert_message(&message(LID, "", true), false)
+            .expect("second chat");
+        assert_eq!(
+            by_number.person_chats().expect("pairs"),
+            vec![(LID.to_string(), ChatId::new(PN))],
+            "with both chats present the number chat wins, as chat_for_number picks it"
+        );
     }
 
     #[test]

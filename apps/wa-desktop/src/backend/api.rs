@@ -297,6 +297,8 @@ pub enum FeatureEvent {
     },
     StickersLoaded(Vec<StickerItem>),
     ContactsLoaded(Vec<ContactEntry>),
+    /// Each person's other address paired with the one-to-one chat they already have.
+    PersonChatsLoaded(Vec<(Arc<str>, ChatId)>),
     NumberLookedUp {
         digits: String,
         chat_id: Result<Option<ChatId>, String>,
