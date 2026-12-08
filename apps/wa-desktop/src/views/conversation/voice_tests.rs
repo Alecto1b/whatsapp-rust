@@ -3,7 +3,7 @@ use super::view;
 use super::voice::note_accent;
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine};
-use crate::model::{ChatId, ThemeMode};
+use crate::model::{ChatId, ThemeMode, UiMessage};
 use crate::state::demo_seed::CHAT_RUST_CORE;
 use crate::state::playback::{NotePlayback, PlaybackState};
 use crate::state::{AppState, Message};
@@ -18,6 +18,23 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
     let mut state = demo_state(label);
     state.set_playback_engine(engine(&FakeDecoder::default()));
     let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+    // The demo thread uses the clock. Keep its voice note last so a date separator
+    // cannot put the speed control outside the test viewport around midnight.
+    if let Some(index) = state
+        .messages
+        .iter()
+        .position(|msg| msg.id.as_ref() == VOICE)
+    {
+        let note = state.messages.remove(index);
+        let latest = state
+            .messages
+            .last()
+            .map_or(note.timestamp, |msg| msg.timestamp);
+        state.messages.push(UiMessage {
+            timestamp: latest,
+            ..note
+        });
+    }
     state.playback = Some(PlaybackState {
         message_id: Arc::from(VOICE),
         chat_id: ChatId::from(CHAT_RUST_CORE),
