@@ -45,7 +45,6 @@ jobs:
           xdotool windowfocus --sync "$win"
           sleep 2
           ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$tmp/before.png"
-          before=$(/usr/bin/python3 -c 'import sys; from PIL import Image; print(sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata()))' "$tmp/before.png")
           xclip -selection clipboard -target image/png -in "$tmp/input.png"
           xclip -selection clipboard -target image/png -out | cmp - "$tmp/input.png"
           xdotool key --clearmodifiers ctrl+v
@@ -54,15 +53,12 @@ jobs:
             png=$(find "$XDG_CACHE_HOME" -type f -name 'pasted-*.png' -print -quit)
             if [ -n "$png" ]; then
               ffmpeg -y -loglevel error -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 -threads 1 "$tmp/after.png"
-              after=$(/usr/bin/python3 -c 'import sys; from PIL import Image; print(sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata()))' "$tmp/after.png")
-              if [ "$((after - before))" -ge 2500 ]; then
-                test "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$png")" = "96,64"
+              if /usr/bin/python3 -c 'import sys; from PIL import Image; pixels = lambda p: sum(r > 200 and g < 45 and b < 45 for r, g, b in Image.open(p).convert("RGB").getdata()); baseline, result = map(pixels, sys.argv[1:3]); size = Image.open(sys.argv[3]).size; print(f"Red pixels: {baseline} -> {result}; clipboard image: {size}"); sys.exit(not (result - baseline >= 2500 and size == (96, 64)))' "$tmp/before.png" "$tmp/after.png" "$png"; then
                 echo "PASS: real Ctrl+V opened the attachment preview with the synthetic clipboard image"
                 exit 0
               fi
             fi
           done
           echo "Attachment preview not verified"
-          echo "Red pixel counts: before=$before, after=${after:-unavailable}"
           exit 1
           SMOKE
