@@ -8,11 +8,10 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinDialog {
-    ReplaceOldest(PinTarget),
+    LimitReached,
     Length {
         target: PinTarget,
         length: PinLength,
-        replacing: Option<PinTarget>,
         may_disappear: bool,
     },
     UnkeepOwn(PinTarget),
@@ -44,7 +43,6 @@ pub enum PinAction {
     Unpin(Arc<str>),
     Keep(Arc<str>),
     Unkeep(Arc<str>),
-    ReplaceOldest,
     ChooseLength(PinLength),
     ConfirmPin,
     ConfirmUnkeep,
@@ -138,7 +136,6 @@ impl AppState {
             PinAction::Unpin(id) => self.unpin(&id),
             PinAction::Keep(id) => self.set_keep(&id, true),
             PinAction::Unkeep(id) => self.ask_to_unkeep(&id),
-            PinAction::ReplaceOldest => self.replace_oldest(),
             PinAction::ChooseLength(choice) => {
                 if let Some(PinDialog::Length { length, .. }) = &mut self.pins.dialog {
                     *length = choice;
@@ -197,18 +194,26 @@ impl AppState {
             return;
         };
         let target = PinTarget::of(message);
-        let full = self
-            .open_chat_pins()
-            .is_some_and(|pins| pins.pins.len() >= MAX_PINS);
-        self.pins.dialog = Some(if full {
-            PinDialog::ReplaceOldest(target)
+        self.pins.dialog = Some(if self.pin_limit_reached() {
+            PinDialog::LimitReached
         } else {
-            self.length_dialog(target, None)
+            self.length_dialog(target)
         });
     }
 
+    fn pin_limit_reached(&self) -> bool {
+        let now_secs = wacore::time::now_secs();
+        self.open_chat_pins().is_some_and(|pins| {
+            pins.pins
+                .iter()
+                .filter(|pin| !pin.expired_at(now_secs))
+                .count()
+                >= MAX_PINS
+        })
+    }
+
     /// WhatsApp Web warns when the message's timer ends before the longest pin would.
-    fn length_dialog(&self, target: PinTarget, replacing: Option<PinTarget>) -> PinDialog {
+    fn length_dialog(&self, target: PinTarget) -> PinDialog {
         let longest = PinLength::Month.secs();
         let may_disappear = self.chat_disappears().is_some_and(|secs| {
             self.open_message(&target.message_id)
@@ -219,27 +224,14 @@ impl AppState {
         PinDialog::Length {
             target,
             length: PinLength::default(),
-            replacing,
             may_disappear,
         }
-    }
-
-    fn replace_oldest(&mut self) {
-        let Some(PinDialog::ReplaceOldest(target)) = self.pins.dialog.take() else {
-            return;
-        };
-        let oldest = self
-            .open_chat_pins()
-            .and_then(ChatPins::oldest_pin)
-            .map(|pin| pin.target.clone());
-        self.pins.dialog = Some(self.length_dialog(target, oldest));
     }
 
     fn confirm_pin(&mut self) {
         let Some(PinDialog::Length {
             target,
             length,
-            replacing,
             ..
         }) = self.pins.dialog.take()
         else {
@@ -248,6 +240,10 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
+        if self.pin_limit_reached() {
+            self.pins.dialog = Some(PinDialog::LimitReached);
+            return;
+        }
         let now_ms = wacore::time::now_millis();
         let pinned = PinnedMessage {
             target: target.clone(),
@@ -256,19 +252,13 @@ impl AppState {
             message: self.open_message(&target.message_id).cloned().map(Box::new),
         };
         self.edit_open_pins(&chat_id, |pins, kept| {
-            let kept_pins = pins
-                .into_iter()
-                .filter(|pin| pin.target != target && Some(&pin.target) != replacing.as_ref());
+            let kept_pins = pins.into_iter().filter(|pin| pin.target != target);
             (kept_pins.chain([pinned]).collect(), kept)
         });
         if self.demo_store.is_none() {
             self.send_feature(FeatureCommand::SetPin {
                 chat_id,
-                change: PinChange::Pin {
-                    target,
-                    length,
-                    replacing,
-                },
+                change: PinChange::Pin { target, length },
             });
         }
     }
@@ -483,7 +473,7 @@ mod tests {
         assert!(features(&commands).iter().any(|command| matches!(
             command,
             FeatureCommand::SetPin {
-                change: PinChange::Pin { target, length: PinLength::Day, replacing: None },
+                change: PinChange::Pin { target, length: PinLength::Day },
                 ..
             } if target.message_id == id
         )));
@@ -506,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_chat_asks_to_replace_the_oldest_pin_and_says_which() {
+    fn a_full_chat_preserves_existing_pins_even_if_a_dialog_was_open() {
         let mut state = open(CHAT_MAYA);
         let commands = live(&mut state);
         let ids: Vec<Arc<str>> = state
@@ -517,29 +507,26 @@ mod tests {
             .take(MAX_PINS + 1)
             .collect();
         assert_eq!(ids.len(), MAX_PINS + 1);
+        let another = Arc::clone(&ids[MAX_PINS]);
+        let _ = state.update(pins(PinAction::Pin(Arc::clone(&another))));
+        let open_dialog = state.pins.dialog.take();
+        assert!(matches!(open_dialog, Some(PinDialog::Length { .. })));
         for id in &ids[..MAX_PINS] {
             pin(&mut state, id);
         }
         let _ = features(&commands);
 
-        let _ = state.update(pins(PinAction::Pin(Arc::clone(&ids[MAX_PINS]))));
-        assert!(matches!(
-            state.pins.dialog,
-            Some(PinDialog::ReplaceOldest(_))
-        ));
-        let _ = state.update(pins(PinAction::ReplaceOldest));
+        let _ = state.update(pins(PinAction::Pin(Arc::clone(&another))));
+        assert_eq!(state.pins.dialog, Some(PinDialog::LimitReached));
+
+        state.pins.dialog = open_dialog;
         let _ = state.update(pins(PinAction::ConfirmPin));
+        assert_eq!(state.pins.dialog, Some(PinDialog::LimitReached));
 
         let now = wacore::time::now_secs();
-        assert!(!state.is_pinned(&ids[0], now));
-        assert!(state.is_pinned(&ids[MAX_PINS], now));
-        assert!(features(&commands).iter().any(|command| matches!(
-            command,
-            FeatureCommand::SetPin {
-                change: PinChange::Pin { replacing: Some(oldest), .. },
-                ..
-            } if oldest.message_id == ids[0]
-        )));
+        assert!(ids[..MAX_PINS].iter().all(|id| state.is_pinned(id, now)));
+        assert!(!state.is_pinned(&another, now));
+        assert!(features(&commands).is_empty());
     }
 
     #[test]

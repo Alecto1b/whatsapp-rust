@@ -1,7 +1,7 @@
 //! WhatsApp Web's `WAWebPinMessageModal` and the keep-in-chat confirmation.
 
 use super::super::FONT_BOLD;
-use super::super::overlays::{check_indicator, confirm_card, modal, pill_button};
+use super::super::overlays::{check_indicator, modal, pill_button};
 use super::DIALOG_WIDTH;
 use crate::backend::pins::PinLength;
 use crate::model::ThemeMode;
@@ -13,34 +13,46 @@ use iced::{Alignment, Element, Length, Padding};
 
 pub(super) fn view(mode: ThemeMode, dialog: &PinDialog) -> Element<'_, Message> {
     match dialog {
-        PinDialog::ReplaceOldest(_) => confirm_card(
-            mode,
-            "Replace oldest pin?".to_string(),
-            "Your new pin will replace the oldest one.",
-            Message::Pins(PinAction::Dismiss),
-            ("Continue", Message::Pins(PinAction::ReplaceOldest)),
-        ),
+        PinDialog::LimitReached => pin_limit(mode),
         PinDialog::Length {
             length,
-            replacing,
             may_disappear,
             ..
-        } => length_dialog(mode, *length, replacing.is_some(), *may_disappear),
+        } => length_dialog(mode, *length, *may_disappear),
         PinDialog::UnkeepOwn(_) => unkeep_own(mode),
     }
+}
+
+fn pin_limit<'a>(mode: ThemeMode) -> Element<'a, Message> {
+    let p = palette(mode);
+    modal(
+        mode,
+        DIALOG_WIDTH,
+        column![
+            text("Pin limit reached")
+                .size(typography::PANEL_HEADER)
+                .font(FONT_BOLD)
+                .color(p.text_primary),
+            text("Unpin a message before pinning another.")
+                .size(typography::CHAT_PREVIEW)
+                .color(p.text_secondary),
+            row![
+                space::horizontal(),
+                pill_button("OK")
+                    .style(styles::primary_pill_button(mode))
+                    .on_press(Message::Pins(PinAction::Dismiss)),
+            ],
+        ]
+        .spacing(spacing::LG),
+    )
 }
 
 fn length_dialog<'a>(
     mode: ThemeMode,
     chosen: PinLength,
-    replacing: bool,
     may_disappear: bool,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let title = match replacing {
-        true => "Choose how long your new pin lasts",
-        false => "Choose how long your pin lasts",
-    };
     let choices = PinLength::ALL.into_iter().map(|length| {
         button(
             row![
@@ -78,7 +90,7 @@ fn length_dialog<'a>(
         mode,
         DIALOG_WIDTH,
         column![
-            text(title)
+            text("Choose how long your pin lasts")
                 .size(typography::PANEL_HEADER)
                 .font(FONT_BOLD)
                 .color(p.text_primary),

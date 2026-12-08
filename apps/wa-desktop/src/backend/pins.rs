@@ -69,11 +69,9 @@ impl PinTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinChange {
-    /// `replacing` is the pin WhatsApp Web unpins first when the chat is full.
     Pin {
         target: PinTarget,
         length: PinLength,
-        replacing: Option<PinTarget>,
     },
     Unpin(PinTarget),
 }
@@ -136,11 +134,6 @@ impl ChatPins {
 
     pub fn is_kept(&self, message_id: &str) -> bool {
         self.kept.contains(message_id)
-    }
-
-    /// The pin a new one replaces when the chat is full: the one pinned longest ago.
-    pub fn oldest_pin(&self) -> Option<&PinnedMessage> {
-        self.pins.iter().min_by_key(|pin| pin.pinned_at_ms)
     }
 }
 

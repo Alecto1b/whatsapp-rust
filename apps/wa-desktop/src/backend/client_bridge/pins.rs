@@ -63,20 +63,7 @@ impl BridgeContext {
         let chat = parse_jid(chat_id)?;
         let now_ms = wacore::time::now_millis();
         let (target, state) = match change {
-            PinChange::Pin {
-                target,
-                length,
-                replacing,
-            } => {
-                if let Some(oldest) = replacing {
-                    let sender = sender_jid(oldest)?;
-                    client
-                        .unpin_message(&message_ref(&chat, oldest, sender.as_ref())?)
-                        .await
-                        .map_err(send_failed)?;
-                    self.store_pin(chat_id, oldest, PinState::Unpinned, now_ms)
-                        .await?;
-                }
+            PinChange::Pin { target, length } => {
                 let sender = sender_jid(target)?;
                 client
                     .pin_message(
@@ -275,7 +262,6 @@ mod tests {
                 change: PinChange::Pin {
                     target: target("m-1"),
                     length: PinLength::Week,
-                    replacing: None,
                 },
             },
         ))));
