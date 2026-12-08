@@ -305,13 +305,22 @@ mod tests {
         let mut tree = Tree::new(enabled.as_widget());
         let held = after(PressState::default().head_to(PRESSED_SCALE), origin(), 150);
         *tree.state.downcast_mut::<PressState>() = held;
-        assert_eq!(tree.state.downcast_ref::<PressState>().current, PRESSED_SCALE);
+        assert_eq!(
+            tree.state.downcast_ref::<PressState>().current,
+            PRESSED_SCALE
+        );
 
         tree.diff(disabled.as_widget());
-        assert_eq!(tree.state.downcast_ref::<PressState>(), &PressState::default());
+        assert_eq!(
+            tree.state.downcast_ref::<PressState>(),
+            &PressState::default()
+        );
 
         tree.diff(enabled.as_widget());
-        assert_eq!(tree.state.downcast_ref::<PressState>(), &PressState::default());
+        assert_eq!(
+            tree.state.downcast_ref::<PressState>(),
+            &PressState::default()
+        );
     }
 
     #[test]
