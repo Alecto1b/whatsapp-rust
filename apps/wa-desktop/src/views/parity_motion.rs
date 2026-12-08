@@ -58,7 +58,11 @@ fn render_quote_jump_flash_frames() {
         .expect("a reply in the demo chat");
     let _ = state.update(Message::QuoteJump(QuoteJumpAction::Start(target)));
     let area = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
+    let ticket = state
+        .quote_measure_ticket_for_test()
+        .expect("quote layout measurement dispatched");
     let _ = state.update(Message::QuoteJump(QuoteJumpAction::Measured {
+        ticket,
         row: Some(Rectangle::new(
             Point::new(0.0, 200.0),
             Size::new(800.0, 60.0),
