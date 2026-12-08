@@ -32,8 +32,8 @@ pub(super) fn link_preview(ext: &wa::message::ExtendedTextMessage) -> Option<Lin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::store::extract_content_and_context;
-    use crate::model::MessageContent;
+    use crate::backend::store::{HistoryScope, UiCacheStore, extract_content_and_context};
+    use crate::model::{ChatId, MessageContent};
     use waproto::protobuf::MessageField;
 
     fn jpeg() -> Vec<u8> {
@@ -58,7 +58,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_with_a_preview_keeps_its_card_through_the_cache() {
+    fn a_history_link_preview_survives_reopening_the_sqlite_cache() {
         let message = link_message(Some("Example post"), Some(jpeg()));
         let (content, _) = extract_content_and_context(&message);
         let Some(MessageContent::Link { text, preview }) = content else {
@@ -70,10 +70,41 @@ mod tests {
         assert_eq!(preview.site().as_deref(), Some("example.com"));
         assert!(preview.thumbnail.is_some());
 
-        let stored = MessageContent::Link { text, preview };
-        let json = serde_json::to_string(&stored).expect("encode");
-        let restored = serde_json::from_str::<MessageContent>(&json).expect("decode");
-        assert_eq!(restored, stored);
+        let expected = MessageContent::Link { text, preview };
+        let mut conversation = wa::Conversation::default();
+        conversation.id = "15550004001@s.whatsapp.net".to_string();
+        let key = wa::MessageKey {
+            id: Some("history-link".to_string()),
+            from_me: Some(false),
+            ..Default::default()
+        };
+        let mut web_message = wa::WebMessageInfo::default();
+        web_message.key = MessageField::some(key);
+        web_message.message = MessageField::some(message);
+        web_message.message_timestamp = Some(1_700_000_000);
+        let mut history_message = wa::HistorySyncMsg::default();
+        history_message.message = MessageField::some(web_message);
+        conversation.messages.push(history_message);
+
+        let dir = crate::backend::test_support::temp_dir("history_link_preview");
+        let path = dir.join("ui_cache.db");
+        {
+            let store = UiCacheStore::open(&path).expect("open cache");
+            let count = store
+                .ingest_single_conversation(&conversation, None, HistoryScope::Snapshot)
+                .expect("import history");
+            assert_eq!(count, 1);
+        }
+
+        let reopened = UiCacheStore::open(&path).expect("reopen cache");
+        let chat = ChatId::new(conversation.id.as_str());
+        let (restored, has_more) = reopened
+            .query_messages(&chat, None, 10)
+            .expect("load cached history");
+        assert!(!has_more);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id.as_ref(), "history-link");
+        assert_eq!(restored[0].content, expected);
     }
 
     #[test]
