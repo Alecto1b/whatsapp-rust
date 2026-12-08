@@ -72,6 +72,7 @@ pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
                     "Unpin",
                     Message::Pins(PinAction::UnpinShown),
                 )],
+                state.motion.menu(),
             )
         }),
         Anchor::BelowRight,

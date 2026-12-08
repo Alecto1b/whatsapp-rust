@@ -586,7 +586,7 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             "preview_caption_emoji",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(Message::TogglePopup(crate::model::Popup::CaptionEmoji)),
+            Some(Message::TogglePopup(Popup::CaptionEmoji)),
         ),
     ];
     for (name, send_as, paths, then) in cases {
