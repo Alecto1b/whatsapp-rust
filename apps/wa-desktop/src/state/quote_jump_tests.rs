@@ -60,11 +60,49 @@ fn jump_to(state: &mut AppState, id: &str) {
     let _ = state.update(Message::QuoteJump(QuoteJumpAction::Start(Arc::from(id))));
 }
 
-fn measured(state: &mut AppState, content_y: f32) {
+fn measure_ticket(state: &AppState) -> QuoteMeasureTicket {
+    state
+        .quote_jump
+        .as_ref()
+        .and_then(|jump| jump.measure_ticket.clone())
+        .expect("measurement dispatched")
+}
+
+fn measured_with_ticket(state: &mut AppState, ticket: QuoteMeasureTicket, content_y: f32) {
     let _ = state.update(Message::QuoteJump(QuoteJumpAction::Measured {
+        ticket,
         row: Some(row_at(content_y)),
         timeline: Some(timeline(2000.0)),
     }));
+}
+
+fn measured(state: &mut AppState, content_y: f32) {
+    let ticket = measure_ticket(state);
+    measured_with_ticket(state, ticket, content_y);
+}
+
+#[test]
+fn stale_layout_measurements_cannot_steer_a_new_jump_to_the_same_quote() {
+    let mut state = demo_state("quote_jump_stale_measurement");
+    let target = Arc::clone(&state.messages[0].id);
+    jump_to(&mut state, &target);
+    let stale = measure_ticket(&state);
+
+    jump_to(&mut state, &target);
+    let current = measure_ticket(&state);
+    assert_ne!(stale, current);
+    measured_with_ticket(&mut state, stale, 300.0);
+    assert!(matches!(
+        state.quote_jump.as_ref().map(|jump| jump.phase),
+        Some(Phase::Measuring { due: false, .. })
+    ));
+
+    measured_with_ticket(&mut state, current, 900.0);
+    let phase = state.quote_jump.as_ref().map(|jump| jump.phase);
+    assert!(matches!(
+        phase,
+        Some(Phase::Sliding { to, .. }) if (to - centred(row_at(900.0), timeline(2000.0))).abs() < f32::EPSILON
+    ));
 }
 
 fn frame(state: &mut AppState, when: Instant) {
