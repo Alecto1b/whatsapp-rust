@@ -101,6 +101,13 @@ impl BridgeContext {
                 groups.set_membership_approval(&group, mode).await
             }
         };
+        if result.is_err() {
+            self.emit_group(GroupEvent::SettingFailed {
+                chat_id: chat_id.clone(),
+                setting,
+                on,
+            });
+        }
         self.refresh_group(&group, &chat_id).await;
         result.map_err(protocol_failed)
     }
