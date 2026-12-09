@@ -26,6 +26,7 @@ mod hidden_statuses;
 mod identity;
 mod link_preview;
 mod reactions;
+mod status_audience;
 
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
@@ -559,6 +560,7 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(hidden_statuses::HIDDEN_STATUSES_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(status_audience::STATUS_AUDIENCE_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,

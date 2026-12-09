@@ -176,6 +176,10 @@ pub enum FeatureCommand {
         author: Arc<str>,
         hidden: bool,
     },
+    /// Revokes one of the account's own status updates.
+    DeleteStatus {
+        status_id: Arc<str>,
+    },
     Forward {
         sources: Vec<UiMessage>,
         targets: Vec<ChatId>,

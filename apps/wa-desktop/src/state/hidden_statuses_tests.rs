@@ -140,7 +140,7 @@ fn your_own_status_cannot_be_hidden() {
     assert!(state.confirm.is_none());
     assert!(hidden_authors(&state).is_empty());
     assert!(sent_hides(&commands).is_empty());
-    assert!(!state.can_hide_status(state.statuses.first().expect("demo status")));
+    assert!(state.can_delete_status(state.statuses.first().expect("demo status")));
 }
 
 #[test]

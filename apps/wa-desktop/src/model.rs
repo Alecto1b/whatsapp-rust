@@ -86,6 +86,7 @@ pub enum Confirmation {
     LeaveGroup(ChatId),
     DeleteList(Arc<str>),
     HideStatus(Arc<str>),
+    DeleteStatus(Arc<str>),
     Logout,
 }
 

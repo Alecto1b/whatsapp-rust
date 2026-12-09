@@ -6,6 +6,7 @@ use super::popover::{Anchor, popover};
 use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp};
 use crate::model::{Confirmation, Popup, StatusItem, ThemeMode};
 use crate::state::hidden_statuses::StatusHideAction;
+use crate::state::own_status::OwnStatusAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
@@ -155,14 +156,18 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
     )
 }
 
-/// WA Web's status player menu; only Hide or Unhide applies to someone else's status here.
-fn status_menu<'a>(state: &'a AppState, status: &'a StatusItem) -> Option<Element<'a, Message>> {
-    if !state.can_hide_status(status) {
-        return None;
-    }
+/// WA Web's status player menu: Delete on your own status, Hide or Unhide on someone else's.
+fn status_menu<'a>(state: &'a AppState, status: &'a StatusItem) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let author = Arc::clone(&status.author_jid);
-    let entry = if state.is_status_hidden(&author) {
+    let entry = if state.can_delete_status(status) {
+        MenuEntry::new(
+            Icon::Trash,
+            "Delete",
+            Message::OwnStatus(OwnStatusAction::AskDelete(Arc::clone(&status.id))),
+        )
+        .danger()
+    } else if state.is_status_hidden(&author) {
         MenuEntry::new(
             Icon::Visibility,
             "Unhide",
@@ -176,20 +181,18 @@ fn status_menu<'a>(state: &'a AppState, status: &'a StatusItem) -> Option<Elemen
         )
     };
     let open = state.popup == Popup::StatusMenu;
-    Some(
-        popover(
-            viewer_button(
-                mode,
-                Icon::MoreVert,
-                Some(Message::TogglePopup(Popup::StatusMenu)),
-            ),
-            open.then(|| menus::menu_panel(mode, vec![entry], state.motion.menu())),
-            Anchor::BelowRight,
-            menus::MENU_WIDTH,
-        )
-        .reveal(state.motion.menu())
-        .into(),
+    popover(
+        viewer_button(
+            mode,
+            Icon::MoreVert,
+            Some(Message::TogglePopup(Popup::StatusMenu)),
+        ),
+        open.then(|| menus::menu_panel(mode, vec![entry], state.motion.menu())),
+        Anchor::BelowRight,
+        menus::MENU_WIDTH,
     )
+    .reveal(state.motion.menu())
+    .into()
 }
 
 fn full_screen<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -251,6 +254,13 @@ fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
                     .map_or("this list", |list| list.name.as_str())
             ),
             body: "The chats in this list won't be deleted.".to_string(),
+            action: "Delete",
+        },
+        Confirmation::DeleteStatus(_) => ConfirmCopy {
+            title: "Delete 1 status update".to_string(),
+            body:
+                "Delete this status update? It will also be deleted for everyone who received it."
+                    .to_string(),
             action: "Delete",
         },
         Confirmation::HideStatus(author) => {

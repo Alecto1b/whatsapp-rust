@@ -20,6 +20,7 @@ pub mod mute;
 pub mod new_chat;
 pub mod notifications;
 pub(crate) mod open_chat;
+pub mod own_status;
 mod paste;
 mod people_photos;
 mod person_chats;
@@ -256,6 +257,7 @@ pub enum Message {
     ReconnectSession,
     SelectStatus(Arc<str>),
     StatusHide(hidden_statuses::StatusHideAction),
+    OwnStatus(own_status::OwnStatusAction),
     CloseStatusViewer,
     StatusReplyChanged(String),
     SendStatusReply,
@@ -1025,6 +1027,9 @@ impl AppState {
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
                         Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
                         Confirmation::Logout => Message::Logout,
+                        Confirmation::DeleteStatus(id) => {
+                            Message::OwnStatus(own_status::OwnStatusAction::Delete(id))
+                        }
                         Confirmation::HideStatus(author) => {
                             Message::StatusHide(hidden_statuses::StatusHideAction::Hide(author))
                         }
@@ -1057,6 +1062,7 @@ impl AppState {
             }
             Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
             Message::StatusHide(action) => self.handle_status_hide(action),
+            Message::OwnStatus(action) => self.handle_own_status(action),
             Message::CloseStatusViewer => self.show_status(None),
             Message::StatusReplyChanged(reply) => self.status_reply = reply,
             Message::SendStatusReply => self.send_status_reply(),

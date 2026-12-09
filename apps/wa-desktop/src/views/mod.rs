@@ -675,6 +675,7 @@ mod tests {
                 Confirmation::LeaveGroup(chat_id.clone()),
                 Confirmation::DeleteList(Arc::from("1")),
                 Confirmation::HideStatus(Arc::from("15550100021@s.whatsapp.net")),
+                Confirmation::DeleteStatus(Arc::from("status-1")),
                 Confirmation::Logout,
             ] {
                 state.confirm = Some(confirmation);

@@ -41,6 +41,7 @@ mod mute;
 mod names;
 mod older_history;
 mod own_photo;
+mod own_status;
 mod read_receipts;
 mod send;
 mod session_end;

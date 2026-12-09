@@ -38,10 +38,6 @@ impl AppState {
             .find(|entry| self.chat_of_person(ChatId::new(Arc::clone(entry))) == person)
     }
 
-    pub fn can_hide_status(&self, status: &StatusItem) -> bool {
-        status.author_jid != self.self_sender().0
-    }
-
     /// The statuses of the Recent, Viewed and Hidden sections, in that order.
     pub fn status_sections(&self) -> [Vec<&StatusItem>; 3] {
         let (hidden, shown): (Vec<&StatusItem>, Vec<&StatusItem>) = self

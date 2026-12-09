@@ -20,6 +20,7 @@ impl BridgeContext {
             FeatureCommand::SetStatusHidden { author, hidden } => {
                 self.set_status_hidden(author, hidden).await
             }
+            FeatureCommand::DeleteStatus { status_id } => self.delete_own_status(status_id).await,
             FeatureCommand::SendContacts { chat_id, contacts } => {
                 self.send_contacts(chat_id, contacts).await
             }

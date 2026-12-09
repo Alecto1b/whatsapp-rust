@@ -14,6 +14,7 @@ use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::hidden_statuses::StatusHideAction;
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
+use crate::state::own_status::OwnStatusAction;
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
@@ -645,6 +646,23 @@ fn render_hidden_status_snapshots() {
         shot(&state, "status_viewer_menu");
         let _ = state.update(Message::StatusHide(StatusHideAction::Ask(other)));
         shot(&state, "status_hide_confirm");
+        let _ = state.update(Message::CancelConfirm);
+
+        let own = match &state.auth {
+            AuthState::Connected { self_jid, .. } => Arc::clone(self_jid),
+            _ => Arc::from("me"),
+        };
+        let Some(mine) = state.statuses.get_mut(2) else {
+            return;
+        };
+        mine.author_jid = own;
+        mine.author_name = Arc::from("You");
+        let mine = Arc::clone(&mine.id);
+        let _ = state.update(Message::SelectStatus(Arc::clone(&mine)));
+        let _ = state.update(Message::TogglePopup(Popup::StatusMenu));
+        shot(&state, "status_own_menu");
+        let _ = state.update(Message::OwnStatus(OwnStatusAction::AskDelete(mine)));
+        shot(&state, "status_delete_confirm");
     }
 }
 
