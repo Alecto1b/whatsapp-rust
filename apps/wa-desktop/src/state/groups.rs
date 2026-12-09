@@ -6,7 +6,7 @@ use super::{AppState, Message};
 use crate::backend::api::{GroupControls, GroupEvent, GroupSetting, MemberChange};
 use crate::model::{ChatDetails, ChatId, MessageContent, ReceiptStatus, UiMessage};
 use iced::Task;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,7 @@ pub struct Groups {
     pub editing: Option<InfoEdit>,
     pub invite: Option<InviteLink>,
     pub(super) controls: HashMap<ChatId, GroupControls>,
+    pub(super) pending_settings: HashSet<(ChatId, GroupSetting)>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,12 +177,13 @@ impl AppState {
                 self.invite_link_loaded(&chat_id, link, reset);
                 Task::none()
             }
-            GroupEvent::SettingFailed {
+            GroupEvent::SettingAnswered {
                 chat_id,
                 setting,
                 on,
+                applied,
             } => {
-                self.group_setting_failed(chat_id, setting, on);
+                self.group_setting_answered(chat_id, setting, on, applied);
                 Task::none()
             }
         }

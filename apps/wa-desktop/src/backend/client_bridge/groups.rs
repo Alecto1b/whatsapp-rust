@@ -67,8 +67,27 @@ impl BridgeContext {
         setting: GroupSetting,
         on: bool,
     ) -> Result<(), AppError> {
+        let result = self.write_setting(&chat_id, setting, on).await;
+        self.emit_group(GroupEvent::SettingAnswered {
+            chat_id: chat_id.clone(),
+            setting,
+            on,
+            applied: result.is_ok(),
+        });
+        if let Ok(group) = parse_jid(&chat_id) {
+            self.refresh_group(&group, &chat_id).await;
+        }
+        result
+    }
+
+    async fn write_setting(
+        &self,
+        chat_id: &ChatId,
+        setting: GroupSetting,
+        on: bool,
+    ) -> Result<(), AppError> {
         let client = self.connected()?;
-        let group = parse_jid(&chat_id)?;
+        let group = parse_jid(chat_id)?;
         let groups = client.groups();
         let result = match setting {
             GroupSetting::EditInfo => groups.set_locked(&group, !on).await,
@@ -90,14 +109,6 @@ impl BridgeContext {
                 groups.set_membership_approval(&group, mode).await
             }
         };
-        if result.is_err() {
-            self.emit_group(GroupEvent::SettingFailed {
-                chat_id: chat_id.clone(),
-                setting,
-                on,
-            });
-        }
-        self.refresh_group(&group, &chat_id).await;
         result.map_err(protocol_failed)
     }
 

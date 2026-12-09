@@ -72,6 +72,7 @@ pub fn entry_row<'a>(state: &AppState, details: &ChatDetails) -> Option<Element<
 fn setting_row<'a>(
     mode: ThemeMode,
     controls: &GroupControls,
+    pending: &dyn Fn(GroupSetting) -> bool,
     (setting, kind, title, detail): (GroupSetting, Icon, &'static str, Option<&'static str>),
 ) -> Element<'a, Message> {
     let p = palette(mode);
@@ -94,7 +95,10 @@ fn setting_row<'a>(
         toggler(on)
             .size(20.0)
             .style(styles::toggler(mode))
-            .on_toggle(move |on| Message::Groups(GroupAction::SetSetting(setting, on))),
+            .on_toggle_maybe(
+                (!pending(setting))
+                    .then_some(move |on| Message::Groups(GroupAction::SetSetting(setting, on))),
+            ),
     ]
     .spacing(spacing::LG)
     .align_y(Alignment::Center)
@@ -105,13 +109,14 @@ fn setting_row<'a>(
 fn group_of<'a>(
     mode: ThemeMode,
     controls: &GroupControls,
+    pending: &dyn Fn(GroupSetting) -> bool,
     heading: &'static str,
     settings: &[(GroupSetting, Icon, &'static str, Option<&'static str>)],
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let rows = settings
         .iter()
-        .map(|&entry| setting_row(mode, controls, entry));
+        .map(|&entry| setting_row(mode, controls, pending, entry));
     container(
         column![
             container(
@@ -149,13 +154,16 @@ pub fn drawer(state: &AppState) -> Element<'_, Message> {
     .padding(Padding::from([0.0, spacing::MD]))
     .center_y(Length::Fixed(layout::HEADER_HEIGHT))
     .style(styles::surface_header(mode));
-    let controls = state
-        .active_group_details()
+    let details = state.active_group_details();
+    let controls = details
         .map(|details| state.group_controls(details))
         .unwrap_or_default();
+    let pending = |setting| {
+        details.is_some_and(|details| state.group_setting_pending(&details.chat_id, setting))
+    };
     let body = column![
-        group_of(mode, &controls, "Members can:", &MEMBER_SETTINGS),
-        group_of(mode, &controls, "Admins can:", &ADMIN_SETTINGS),
+        group_of(mode, &controls, &pending, "Members can:", &MEMBER_SETTINGS),
+        group_of(mode, &controls, &pending, "Admins can:", &ADMIN_SETTINGS),
     ]
     .spacing(spacing::SM);
     column![

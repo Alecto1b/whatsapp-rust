@@ -150,10 +150,11 @@ fn refused_setting_returns_to_its_old_value_without_a_metadata_refresh() {
 
     group_event(
         &mut state,
-        GroupEvent::SettingFailed {
+        GroupEvent::SettingAnswered {
             chat_id: ChatId::from(CHAT_RUST_CORE),
             setting: GroupSetting::SendMessages,
             on: false,
+            applied: false,
         },
     );
     assert_eq!(current(&state), admin);
@@ -164,4 +165,45 @@ fn refused_setting_returns_to_its_old_value_without_a_metadata_refresh() {
     };
     controls(&mut state, refreshed.clone());
     assert_eq!(current(&state), refreshed);
+}
+
+#[test]
+fn a_switch_waits_for_the_answer_so_two_quick_refused_toggles_keep_the_server_value() {
+    let mut state = rust_core_info("group-permissions-quick");
+    let commands = live(&mut state, "group-permissions-quick-backend");
+    let admin = GroupControls {
+        i_am_admin: true,
+        me: Some(Arc::from("15550100000@s.whatsapp.net")),
+        ..GroupControls::default()
+    };
+    controls(&mut state, admin.clone());
+    group(&mut state, GroupAction::OpenPermissions);
+    let refused = |on| GroupEvent::SettingAnswered {
+        chat_id: ChatId::from(CHAT_RUST_CORE),
+        setting: GroupSetting::SendMessages,
+        on,
+        applied: false,
+    };
+    let toggles = |commands| group_commands(commands).len();
+
+    group(
+        &mut state,
+        GroupAction::SetSetting(GroupSetting::SendMessages, false),
+    );
+    group(
+        &mut state,
+        GroupAction::SetSetting(GroupSetting::SendMessages, true),
+    );
+    assert!(current(&state).announce);
+    assert_eq!(toggles(&commands), 1);
+
+    group_event(&mut state, refused(false));
+    group_event(&mut state, refused(true));
+    assert_eq!(current(&state), admin);
+
+    group(
+        &mut state,
+        GroupAction::SetSetting(GroupSetting::SendMessages, false),
+    );
+    assert_eq!(toggles(&commands), 1);
 }
