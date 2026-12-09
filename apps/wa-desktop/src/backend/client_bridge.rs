@@ -31,6 +31,7 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod groups;
 mod inbound;
 mod media_job;
 #[cfg(test)]

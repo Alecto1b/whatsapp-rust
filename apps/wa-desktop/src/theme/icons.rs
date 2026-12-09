@@ -73,6 +73,7 @@ pub enum Icon {
     Key,
     FileShape,
     Person,
+    ArrowForward,
 }
 
 impl Icon {
@@ -145,6 +146,7 @@ impl Icon {
         Self::Key,
         Self::FileShape,
         Self::Person,
+        Self::ArrowForward,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -217,6 +219,7 @@ impl Icon {
             Self::Key => SVG_KEY,
             Self::FileShape => SVG_FILE_SHAPE,
             Self::Person => SVG_PERSON,
+            Self::ArrowForward => SVG_ARROW_FORWARD,
         }
     }
 
@@ -322,6 +325,8 @@ const SVG_AUDIO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const SVG_DOCUMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h6"/></svg>"##;
 
 const SVG_FILE_SHAPE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4.5 0H14v6a2 2 0 0 0 2 2h6v13.5a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 21.5v-19A2.5 2.5 0 0 1 4.5 0z" fill="#FFFFFF"/><path d="M15 0l7 7h-5.5A1.5 1.5 0 0 1 15 5.5z" fill="#FFFFFF" fill-opacity="0.6"/></svg>"##;
+
+const SVG_ARROW_FORWARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>"##;
 
 const SVG_PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1z"/></svg>"##;
 

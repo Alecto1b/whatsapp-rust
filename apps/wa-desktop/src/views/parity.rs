@@ -714,3 +714,38 @@ fn render_new_chat_snapshots() {
         render_png(&state, size, &path).expect("render");
     }
 }
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_group_snapshots() {
+    use crate::state::groups::GroupAction;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let shot = |state: &AppState, name: &str, theme_name: &str| {
+        let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(state, size, &path).expect("render");
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_new_group", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::NewChat));
+        shot(&state, "group_new_chat_rows", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::StartNewGroup));
+        for (id, name) in [(CHAT_MAYA, "Maya Lin"), (CHAT_CLARA, "Clara Reyes")] {
+            let _ = state.update(Message::Groups(GroupAction::TogglePick(
+                ChatId::from(id),
+                Arc::from(name),
+            )));
+        }
+        shot(&state, "group_new_members", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::Next));
+        let _ = state.update(Message::Groups(GroupAction::SubjectChanged(
+            "Trail Crew".to_string(),
+        )));
+        shot(&state, "group_new_subject", theme_name);
+    }
+}

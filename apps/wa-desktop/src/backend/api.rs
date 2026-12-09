@@ -286,6 +286,21 @@ pub enum FeatureCommand {
     SetProfilePhoto {
         path: PathBuf,
     },
+    Group(GroupCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupCommand {
+    Create {
+        subject: String,
+        members: Vec<ChatId>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupEvent {
+    Created { chat_id: ChatId, subject: Arc<str> },
+    CreateFailed(String),
 }
 
 /// Which of WhatsApp's two security code conventions a code follows.
@@ -342,4 +357,5 @@ pub enum FeatureEvent {
         codes: Result<Vec<(CodeSet, Arc<str>)>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
+    Group(GroupEvent),
 }

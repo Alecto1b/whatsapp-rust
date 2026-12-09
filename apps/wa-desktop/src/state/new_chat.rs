@@ -38,8 +38,13 @@ fn typed_number(query: &str) -> Option<String> {
 impl AppState {
     /// People offered by New chat: one-to-one chats and saved contacts without one, by name.
     pub fn new_chat_people(&self) -> Vec<Cow<'_, ChatSummary>> {
-        let needle = self.new_chat_query.trim().to_lowercase();
-        let digits = typed_number(&self.new_chat_query);
+        self.people_matching(&self.new_chat_query)
+    }
+
+    /// One-to-one chats and saved contacts without one whose name or number matches `query`.
+    pub fn people_matching(&self, query: &str) -> Vec<Cow<'_, ChatSummary>> {
+        let needle = query.trim().to_lowercase();
+        let digits = typed_number(query);
         let matches = |title: &str, phone: &str| {
             title.to_lowercase().contains(&needle)
                 || digits

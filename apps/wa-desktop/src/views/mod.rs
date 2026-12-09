@@ -17,10 +17,12 @@ pub mod geometry;
 pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
+mod member_picker;
 mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod new_group;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]
