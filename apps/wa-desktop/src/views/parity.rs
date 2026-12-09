@@ -642,7 +642,7 @@ fn render_new_chat_snapshots() {
 fn render_voice_recorder_snapshots() {
     use crate::backend::capture::fake::FakeLauncher;
     use crate::backend::capture::{ProcessLauncher, VoiceRecording, encode_draft};
-    use crate::state::recording::CaptureAction;
+    use crate::state::recording::{CaptureAction, VoiceState};
 
     let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
         eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
@@ -670,12 +670,16 @@ fn render_voice_recorder_snapshots() {
         render_png(&state, size, &path).expect("render");
 
         let _ = state.update(Message::Capture(CaptureAction::PauseVoice));
+        let VoiceState::Pausing { ticket, .. } = &state.voice else {
+            panic!("expected a pause in progress");
+        };
+        let ticket = ticket.clone();
         let raw = VoiceRecording::start(launcher.as_ref(), &temp_dir("parity_draft"), "draft")
             .and_then(VoiceRecording::stop)
             .expect("capture");
         let draft = encode_draft(&launcher, &raw).expect("draft");
         let _ = state.update(Message::Capture(CaptureAction::VoicePaused(
-            ChatId::from(CHAT_MAYA),
+            ticket,
             Ok((raw, draft)),
         )));
         let path = dir.join(format!(

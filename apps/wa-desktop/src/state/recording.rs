@@ -31,7 +31,7 @@ pub enum VoiceState {
         before: Duration,
     },
     Pausing {
-        chat_id: ChatId,
+        ticket: PauseTicket,
         elapsed: Duration,
     },
     Paused {
@@ -43,6 +43,14 @@ pub enum VoiceState {
     Encoding {
         chat_id: ChatId,
     },
+}
+
+/// Names one pause, so a stop that finishes after its recording was deleted cannot become the
+/// draft of a later recording in the same chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseTicket {
+    pub chat_id: ChatId,
+    pause: Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -66,7 +74,7 @@ pub enum CaptureAction {
     SendVoice,
     PauseVoice,
     ResumeVoice,
-    VoicePaused(ChatId, Result<(RawVoice, VoiceClip), CaptureError>),
+    VoicePaused(PauseTicket, Result<(RawVoice, VoiceClip), CaptureError>),
     ToggleDraftPlayback,
     /// Moves the draft's playhead to this fraction of its length.
     SeekDraft(f32),
@@ -140,7 +148,7 @@ impl AppState {
             CaptureAction::VoiceEncoded(chat_id, result) => self.deliver_voice(chat_id, result),
             CaptureAction::PauseVoice => return self.pause_voice(),
             CaptureAction::ResumeVoice => self.resume_voice(),
-            CaptureAction::VoicePaused(chat_id, result) => self.hold_voice_draft(chat_id, result),
+            CaptureAction::VoicePaused(ticket, result) => self.hold_voice_draft(ticket, result),
             CaptureAction::ToggleDraftPlayback => self.toggle_draft_playback(),
             CaptureAction::SeekDraft(fraction) => self.seek_draft(fraction),
             CaptureAction::Tick => {}
@@ -216,8 +224,12 @@ impl AppState {
             return Task::none();
         };
         self.announce_recording(chat_id.clone(), false);
+        let ticket = PauseTicket {
+            chat_id,
+            pause: self.next_optimistic_id(),
+        };
         self.voice = VoiceState::Pausing {
-            chat_id: chat_id.clone(),
+            ticket: ticket.clone(),
             elapsed: before + started_at.elapsed(),
         };
         let launcher = Arc::clone(&self.launcher);
@@ -232,21 +244,21 @@ impl AppState {
                     }
                 }
             }),
-            move |result| Message::Capture(CaptureAction::VoicePaused(chat_id.clone(), result)),
+            move |result| Message::Capture(CaptureAction::VoicePaused(ticket.clone(), result)),
         )
     }
 
     /// A draft that comes back after its recording was deleted is deleted too.
     fn hold_voice_draft(
         &mut self,
-        chat_id: ChatId,
+        ticket: PauseTicket,
         result: Result<(RawVoice, VoiceClip), CaptureError>,
     ) {
         let elapsed = match &self.voice {
             VoiceState::Pausing {
-                chat_id: pausing,
+                ticket: pausing,
                 elapsed,
-            } if *pausing == chat_id => *elapsed,
+            } if *pausing == ticket => *elapsed,
             _ => {
                 if let Ok((raw, _)) = result {
                     raw.discard();
@@ -256,7 +268,7 @@ impl AppState {
         };
         self.voice = match result {
             Ok((raw, draft)) => VoiceState::Paused {
-                chat_id,
+                chat_id: ticket.chat_id,
                 elapsed,
                 raw,
                 draft,

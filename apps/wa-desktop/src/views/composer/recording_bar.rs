@@ -21,7 +21,7 @@ pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
     match &state.voice {
         VoiceState::Idle => None,
         VoiceState::Recording { chat_id, .. } => here(chat_id).then(|| recording(mode, elapsed)),
-        VoiceState::Pausing { chat_id, .. } => here(chat_id).then(|| pausing(mode, elapsed)),
+        VoiceState::Pausing { ticket, .. } => here(&ticket.chat_id).then(|| pausing(mode, elapsed)),
         VoiceState::Paused { chat_id, draft, .. } => {
             here(chat_id).then(|| paused(mode, draft, state.playback_of(VOICE_DRAFT_ID)))
         }

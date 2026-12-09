@@ -1,12 +1,11 @@
-use super::{CaptureAction, VOICE_DRAFT_ID, VoiceState};
+use super::{CaptureAction, PauseTicket, VOICE_DRAFT_ID, VoiceState};
 use crate::backend::api::VoiceClip;
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::capture::{ProcessLauncher, RawVoice, VoiceRecording, encode_draft};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
 use crate::backend::test_support::temp_dir;
-use crate::model::{ChatId, MediaKind, MessageContent};
-use crate::state::demo_seed::CHAT_MAYA;
+use crate::model::{MediaKind, MessageContent};
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state;
 use std::path::Path;
@@ -48,15 +47,27 @@ impl Recorder {
     /// Pauses and hands back the draft the background stop would have made.
     fn pause(&mut self, dir: &Path) -> (RawVoice, VoiceClip) {
         self.capture(CaptureAction::PauseVoice);
-        assert!(matches!(self.state.voice, VoiceState::Pausing { .. }));
-        let raw = VoiceRecording::start(self.launcher.as_ref(), dir, "draft")
+        let ticket = self.pausing();
+        let (raw, draft) = self.stopped(dir, "draft");
+        self.capture(CaptureAction::VoicePaused(
+            ticket,
+            Ok((raw.clone(), draft.clone())),
+        ));
+        (raw, draft)
+    }
+
+    fn pausing(&self) -> PauseTicket {
+        let VoiceState::Pausing { ticket, .. } = &self.state.voice else {
+            panic!("expected a pause in progress");
+        };
+        ticket.clone()
+    }
+
+    fn stopped(&self, dir: &Path, stem: &str) -> (RawVoice, VoiceClip) {
+        let raw = VoiceRecording::start(self.launcher.as_ref(), dir, stem)
             .and_then(VoiceRecording::stop)
             .expect("capture");
         let draft = encode_draft(&self.launcher, &raw).expect("draft");
-        self.capture(CaptureAction::VoicePaused(
-            ChatId::from(CHAT_MAYA),
-            Ok((raw.clone(), draft.clone())),
-        ));
         (raw, draft)
     }
 
@@ -125,18 +136,44 @@ fn deleting_a_paused_recording_removes_its_audio_and_a_late_draft_is_removed_too
     let late_dir = temp_dir("voice_late_draft");
     live.capture(CaptureAction::StartVoice);
     live.capture(CaptureAction::PauseVoice);
+    let ticket = live.pausing();
     live.capture(CaptureAction::CancelVoice);
-    let raw = VoiceRecording::start(live.launcher.as_ref(), &late_dir, "late")
-        .and_then(VoiceRecording::stop)
-        .expect("capture");
-    let late = encode_draft(&live.launcher, &raw).expect("draft");
-    live.capture(CaptureAction::VoicePaused(
-        ChatId::from(CHAT_MAYA),
-        Ok((raw, late.clone())),
-    ));
+    let (raw, late) = live.stopped(&late_dir, "late");
+    live.capture(CaptureAction::VoicePaused(ticket, Ok((raw, late.clone()))));
     assert!(matches!(live.state.voice, VoiceState::Idle));
     assert!(!late.path.exists());
     assert!(!late_dir.join("late.pcm").exists());
+}
+
+#[test]
+fn a_deleted_recording_that_stops_late_does_not_become_the_next_recordings_draft() {
+    let dir = temp_dir("voice_stale_pause");
+    let mut live = recorder("voice_stale_pause");
+    live.capture(CaptureAction::StartVoice);
+    live.capture(CaptureAction::PauseVoice);
+    let first = live.pausing();
+    live.capture(CaptureAction::CancelVoice);
+    live.capture(CaptureAction::StartVoice);
+    live.capture(CaptureAction::PauseVoice);
+    let second = live.pausing();
+    assert_eq!(first.chat_id, second.chat_id);
+
+    let (stale_raw, stale) = live.stopped(&dir, "stale");
+    live.capture(CaptureAction::VoicePaused(
+        first,
+        Ok((stale_raw, stale.clone())),
+    ));
+
+    assert_eq!(live.pausing(), second);
+    assert!(!stale.path.exists());
+    assert!(!dir.join("stale.pcm").exists());
+
+    let (raw, draft) = live.stopped(&dir, "current");
+    live.capture(CaptureAction::VoicePaused(second, Ok((raw, draft.clone()))));
+    let VoiceState::Paused { draft: held, .. } = &live.state.voice else {
+        panic!("expected the second recording to be paused");
+    };
+    assert_eq!(held.path, draft.path);
 }
 
 #[test]
