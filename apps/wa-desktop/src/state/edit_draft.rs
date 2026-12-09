@@ -33,7 +33,10 @@ pub enum EditAction {
 
 pub fn is_editable(message: &UiMessage, now_secs: i64) -> bool {
     message.from_me
-        && matches!(message.content, MessageContent::Text(_))
+        && matches!(
+            message.content,
+            MessageContent::Text(_) | MessageContent::Link { .. }
+        )
         && !matches!(
             message.receipt,
             ReceiptStatus::Pending | ReceiptStatus::Failed
@@ -87,7 +90,9 @@ impl AppState {
         else {
             return Task::none();
         };
-        let MessageContent::Text(body) = &message.content else {
+        let (MessageContent::Text(body) | MessageContent::Link { text: body, .. }) =
+            &message.content
+        else {
             return Task::none();
         };
         self.popup = Popup::None;

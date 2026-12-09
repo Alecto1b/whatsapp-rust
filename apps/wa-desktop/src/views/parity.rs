@@ -1,13 +1,13 @@
 use super::root;
 use super::test_support::demo_state_with;
-use crate::backend::inline_thumbnail::InlineThumbnail;
+use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs, ThemeMode,
-    UiMessage,
+    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
+    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
+    ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
@@ -16,7 +16,7 @@ use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
-use crate::theme::UI_FONT;
+use crate::theme::{UI_FONT, UI_FONT_FILES};
 use iced_test::Simulator;
 use image::imageops::{self, FilterType};
 use std::path::{Path, PathBuf};
@@ -78,6 +78,14 @@ fn color_bars(width: u32, height: u32) -> VideoFrame {
     }
 }
 
+fn render_settings() -> iced::Settings {
+    iced::Settings {
+        default_font: UI_FONT,
+        fonts: UI_FONT_FILES.into_iter().map(Into::into).collect(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn render_png(
     state: &AppState,
     pixel_size: (u32, u32),
@@ -88,10 +96,7 @@ pub(super) fn render_png(
     const IMAGE_DECODE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
     let (width, height) = pixel_size;
     let mut simulator = Simulator::with_size(
-        iced::Settings {
-            default_font: UI_FONT,
-            ..Default::default()
-        },
+        render_settings(),
         (width as f32, height as f32),
         root(state),
     );
@@ -537,6 +542,65 @@ fn album_snapshots(dir: &Path, files: &Path, size: (u32, u32)) {
     }
 }
 
+#[test]
+#[ignore = "writes parity PNGs to $WA_PARITY_DIR"]
+fn render_link_preview_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let mut jpeg = Vec::new();
+    gradient_image((100, 100), [0x2e, 0x5c, 0x3a], [0x78, 0xaa, 0xe6])
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode thumbnail");
+    let link = |thumbnail: bool| LinkPreview {
+        url: "https://blog.example.com/posts/ridge-loop".to_string(),
+        title: Some("Ridge loop: a 64 km gravel route with 1,100 m of climbing".to_string()),
+        description: Some(
+            "Route notes, water stops and the best place for coffee halfway".to_string(),
+        ),
+        thumbnail: thumbnail.then(|| LinkThumbnail::from_jpeg(&jpeg)).flatten(),
+    };
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_links", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        let start = state.messages.len().saturating_sub(3);
+        if let [incoming, outgoing, bare] = &mut state.messages[start..] {
+            incoming.from_me = false;
+            incoming.quoted = None;
+            incoming.content = MessageContent::Link {
+                text: "This is the route https://blog.example.com/posts/ridge-loop".to_string(),
+                preview: Box::new(link(true)),
+            };
+            outgoing.from_me = true;
+            outgoing.quoted = None;
+            outgoing.receipt = ReceiptStatus::Read;
+            outgoing.content = MessageContent::Link {
+                text: "https://blog.example.com/posts/ridge-loop".to_string(),
+                preview: Box::new(link(true)),
+            };
+            bare.from_me = false;
+            bare.quoted = None;
+            bare.content = MessageContent::Link {
+                text: "No picture on this one https://blog.example.com/posts/ridge-loop"
+                    .to_string(),
+                preview: Box::new(link(false)),
+            };
+        }
+        let path = dir.join(format!(
+            "link_preview_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
 fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
     let files = temp_dir("parity_preview_files");
     let photos = [
@@ -582,7 +646,13 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             "preview_discard",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(PreviewAction::Close),
+            Some(Message::AttachPreview(PreviewAction::Close)),
+        ),
+        (
+            "preview_caption_emoji",
+            SendAs::Detect,
+            vec![files.join("landscape.png")],
+            Some(Message::TogglePopup(crate::model::Popup::CaptionEmoji)),
         ),
     ];
     for (name, send_as, paths, then) in cases {
@@ -594,8 +664,8 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
                 items: read_items(paths.clone(), send_as),
             }));
             let _ = state.update(Message::AttachPreview(PreviewAction::Select(0)));
-            if let Some(action) = then.clone() {
-                let _ = state.update(Message::AttachPreview(action));
+            if let Some(message) = then.clone() {
+                let _ = state.update(message);
             }
             let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
             render_png(&state, size, &path).expect("render");
@@ -639,10 +709,7 @@ fn render_parity_snapshots_timeline_cues() {
         }
         let sensed: Vec<Message> = {
             let mut ui = Simulator::with_size(
-                iced::Settings {
-                    default_font: UI_FONT,
-                    ..Default::default()
-                },
+                render_settings(),
                 (size.0 as f32, size.1 as f32),
                 root(&state),
             );
@@ -695,6 +762,17 @@ fn render_new_chat_snapshots() {
         let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
         let path = dir.join(format!("chat_timer_{}x{}_{theme_name}.png", size.0, size.1));
         render_png(&state, size, &path).expect("render");
+        let mut locked = sized_demo_state("parity_chat_timer_locked", theme, true, size);
+        let _ = locked.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        let _ = locked.update(Message::ToggleRightDrawer(RightDrawerMode::Disappearing));
+        if let Some(details) = locked.active_details.as_mut() {
+            details.can_change_settings = false;
+        }
+        let path = dir.join(format!(
+            "chat_timer_locked_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&locked, size, &path).expect("render");
         let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::Encryption));
         let path = dir.join(format!(
             "security_code_{}x{}_{theme_name}.png",

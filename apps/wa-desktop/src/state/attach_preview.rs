@@ -5,7 +5,7 @@
 use super::{AppState, Message};
 use crate::backend::client_bridge::local_attachment;
 use crate::backend::media_prep::{PhotoPreview, photo_preview};
-use crate::model::{ChatId, MediaKind, MediaQuality, NavTab, SendAs};
+use crate::model::{ChatId, MediaKind, MediaQuality, NavTab, Popup, SendAs};
 use iced::Task;
 use iced::widget::image;
 use std::path::PathBuf;
@@ -80,6 +80,7 @@ pub enum PreviewAction {
     KeepEditing,
     QualityButton,
     SetQuality(MediaQuality),
+    AppendToCaption(&'static str),
     Send,
 }
 
@@ -147,7 +148,7 @@ impl AppState {
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
     }
 
-    fn shows_conversation_pane(&self) -> bool {
+    pub(super) fn shows_conversation_pane(&self) -> bool {
         matches!(
             self.nav_tab,
             NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media
@@ -220,7 +221,10 @@ impl AppState {
         if preview.prompt.is_some()
             && matches!(
                 action,
-                PreviewAction::Send | PreviewAction::CaptionChanged(_) | PreviewAction::AddMore
+                PreviewAction::Send
+                    | PreviewAction::CaptionChanged(_)
+                    | PreviewAction::AppendToCaption(_)
+                    | PreviewAction::AddMore
             )
         {
             return Task::none();
@@ -242,8 +246,12 @@ impl AppState {
                     },
                 );
             }
-            PreviewAction::Send => self.send_attach_preview(chat_id),
+            PreviewAction::Send => {
+                self.close_caption_emoji();
+                self.send_attach_preview(chat_id);
+            }
             PreviewAction::Discard => {
+                self.close_caption_emoji();
                 self.attach_previews.remove(&chat_id);
             }
             PreviewAction::Remove(index) => self.remove_preview_item(chat_id, index),
@@ -280,10 +288,17 @@ impl AppState {
         preview.prompt = None;
         if preview.items.is_empty() {
             self.attach_previews.remove(&chat_id);
+            self.close_caption_emoji();
             return;
         }
         if preview.selected >= index && preview.selected > 0 {
             preview.selected -= 1;
+        }
+    }
+
+    fn close_caption_emoji(&mut self) {
+        if self.popup == Popup::CaptionEmoji {
+            self.popup = Popup::None;
         }
     }
 
@@ -312,6 +327,11 @@ fn edit_preview(preview: &mut AttachPreview, action: PreviewAction) {
         PreviewAction::CaptionChanged(caption) => {
             if let Some(item) = preview.items.get_mut(preview.selected) {
                 item.caption = caption;
+            }
+        }
+        PreviewAction::AppendToCaption(emoji) => {
+            if let Some(item) = preview.items.get_mut(preview.selected) {
+                item.caption.push_str(emoji);
             }
         }
         PreviewAction::Close => preview.prompt = Some(PreviewPrompt::Discard),

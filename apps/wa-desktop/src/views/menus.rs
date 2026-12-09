@@ -1,12 +1,11 @@
 use super::ellipsis::ellipsis;
-use super::horizontal_divider;
 use crate::model::{ChatSummary, Confirmation, NavTab, RightDrawerMode, ThemeMode};
 use crate::phone::is_phone_number;
 use crate::state::Message;
 use crate::state::chats::ChatsAction;
 use crate::state::selection::SelectionAction;
-use crate::theme::{Icon, icon, layout, palette, styles, typography};
-use iced::widget::{button, column, container, row};
+use crate::theme::{Icon, icon, layout, motion, palette, styles, typography};
+use iced::widget::{button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, Padding};
 use std::borrow::Cow;
 
@@ -71,7 +70,7 @@ impl MenuEntry {
     }
 }
 
-pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry) -> Element<'a, Message> {
+pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry, opacity: f32) -> Element<'a, Message> {
     let p = palette(mode);
     let (tint, label_color) = if entry.danger {
         (p.danger, p.danger)
@@ -81,8 +80,12 @@ pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry) -> Element<'a, Message> 
     button(
         container(
             row![
-                icon(entry.icon, ITEM_ICON, tint),
-                ellipsis(&entry.label, typography::MENU_ITEM, label_color),
+                icon(entry.icon, ITEM_ICON, tint.scale_alpha(opacity)),
+                ellipsis(
+                    &entry.label,
+                    typography::MENU_ITEM,
+                    label_color.scale_alpha(opacity)
+                ),
             ]
             .spacing(ITEM_GAP)
             .align_y(Alignment::Center),
@@ -92,7 +95,10 @@ pub fn menu_item<'a>(mode: ThemeMode, entry: MenuEntry) -> Element<'a, Message> 
     .width(Length::Fill)
     .height(Length::Fixed(layout::MENU_ROW_HEIGHT))
     .padding(Padding::from([0.0, ITEM_TRAILING]).left(ITEM_LEADING))
-    .style(styles::menu_item_button(mode))
+    .style(styles::faded_button(
+        styles::menu_item_button(mode),
+        opacity,
+    ))
     .on_press(Message::PopupAction(Box::new(entry.action)))
     .into()
 }
@@ -107,16 +113,28 @@ pub fn menu_width(entries: &[MenuEntry]) -> f32 {
     width.ceil().min(MENU_WIDTH)
 }
 
-pub fn menu_panel<'a>(mode: ThemeMode, entries: Vec<MenuEntry>) -> Element<'a, Message> {
+/// `reveal` is the popover's opening progress, which the panel fades with.
+pub fn menu_panel<'a>(
+    mode: ThemeMode,
+    entries: Vec<MenuEntry>,
+    reveal: f32,
+) -> Element<'a, Message> {
+    let opacity = motion::dropdown(reveal).opacity;
     let width = menu_width(&entries);
     let items = entries.into_iter().flat_map(|entry| {
-        let divider = entry.divided.then(|| horizontal_divider(mode));
-        divider.into_iter().chain([menu_item(mode, entry)])
+        let divider = entry.divided.then(|| {
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(styles::faded(styles::divider(mode), opacity))
+                .into()
+        });
+        divider.into_iter().chain([menu_item(mode, entry, opacity)])
     });
     container(column(items).width(Length::Fill))
         .width(Length::Fixed(width))
         .padding(PANEL_INSET)
-        .style(styles::menu_panel(mode))
+        .style(styles::faded(styles::menu_panel(mode), opacity))
         .into()
 }
 
@@ -272,6 +290,59 @@ mod tests {
 
     fn labels(entries: &[MenuEntry]) -> Vec<&str> {
         entries.iter().map(|entry| entry.label.as_ref()).collect()
+    }
+
+    fn panel_pixel(mode: ThemeMode, reveal: f32) -> [u8; 4] {
+        let entries = vec![MenuEntry::new(Icon::Poll, "Poll", Message::ClosePopup)];
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (160.0, 60.0),
+            container(menu_panel(mode, entries, reveal))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(iced::Background::Color(Color::BLACK)),
+                    ..Default::default()
+                }),
+        );
+        let snapshot = ui
+            .snapshot(&crate::theme::iced_theme(mode))
+            .expect("snapshot");
+        let scratch = crate::backend::test_support::temp_dir("menu_fade");
+        snapshot
+            .matches_image(scratch.join("frame"))
+            .expect("write snapshot");
+        let frame = std::fs::read_dir(&scratch)
+            .expect("scratch")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "png"))
+            .expect("png");
+        let pixels = image::open(&frame).expect("decode").to_rgba8();
+        let _ = std::fs::remove_dir_all(&scratch);
+        let scale = pixels.width() / 160;
+        pixels.get_pixel(3 * scale, 30 * scale).0
+    }
+
+    #[test]
+    fn a_menu_fades_in_while_it_opens() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let panel = palette(mode).surface_elevated.into_rgba8();
+            assert_eq!(panel_pixel(mode, 0.0)[..3], [0, 0, 0]);
+            let opened = panel_pixel(mode, 1.0);
+            assert!(
+                opened[..3]
+                    .iter()
+                    .zip(&panel[..3])
+                    .all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{opened:?} vs {panel:?}"
+            );
+            let early = panel_pixel(mode, 0.05);
+            assert!(
+                early[..3].iter().zip(&opened[..3]).any(|(a, b)| a < b),
+                "{early:?} is already as bright as {opened:?}"
+            );
+        }
     }
 
     #[test]

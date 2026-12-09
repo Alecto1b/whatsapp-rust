@@ -865,6 +865,21 @@ impl Client {
 pub use wacore::identity_verification::SecurityCodeVersion;
 
 impl Signal<'_> {
+    /// The security code versions WhatsApp Web would compute for this account, the one it
+    /// shows first leading. Both depend on server A/B props, so the answer can change
+    /// after props are fetched. A version may still fail in [`Self::security_code`] when
+    /// an identifier it needs is unknown.
+    pub async fn offered_security_code_versions(&self) -> Vec<SecurityCodeVersion> {
+        use wacore::iq::abprops::web::{
+            USERNAME_NUMERIC_CODE_V4, USERNAME_SECURITY_CODE_GENERATION,
+        };
+        let props = self.client.ab_props();
+        wacore::identity_verification::offered_security_code_versions(
+            props.get_int(USERNAME_NUMERIC_CODE_V4).await,
+            props.is_enabled(USERNAME_SECURITY_CODE_GENERATION).await,
+        )
+    }
+
     /// Fetch a complete device list and return the chat's 60-digit security code.
     ///
     /// V3 is PN-based and V4 is LID-based. Compare the same version on both
@@ -1879,6 +1894,34 @@ mod tests {
         assert_eq!(second.encrypts.load(Ordering::Relaxed), 0);
         alice.signal_shutdown_sync();
         bob.signal_shutdown_sync();
+    }
+
+    #[tokio::test]
+    async fn the_offered_security_codes_follow_the_server_props() {
+        use wacore::iq::abprops::web::{
+            USERNAME_NUMERIC_CODE_V4, USERNAME_SECURITY_CODE_GENERATION,
+        };
+        let (client, _) = memory_client().await;
+        assert_eq!(
+            client.signal().offered_security_code_versions().await,
+            vec![SecurityCodeVersion::V3]
+        );
+
+        client
+            .ab_props()
+            .apply_props(
+                false,
+                [
+                    (USERNAME_NUMERIC_CODE_V4.code, "2".into()),
+                    (USERNAME_SECURITY_CODE_GENERATION.code, "1".into()),
+                ]
+                .into_iter(),
+            )
+            .await;
+        assert_eq!(
+            client.signal().offered_security_code_versions().await,
+            vec![SecurityCodeVersion::V4, SecurityCodeVersion::V3]
+        );
     }
 
     #[tokio::test]

@@ -186,6 +186,7 @@ impl AppState {
     pub(super) fn reset_timeline_for_new_chat(&mut self) {
         self.pending_reads = PendingReads::default();
         self.unread_divider = None;
+        self.quote_jump = None;
         self.forget_timeline_rows();
         self.scrolled_from_bottom = 0.0;
         self.timeline_snap_pending = true;
