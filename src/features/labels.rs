@@ -940,37 +940,47 @@ mod tests {
             .expect("a label edit rides on SyncActionValue.labelEditAction")
     }
 
+    fn stored_list() -> wacore::types::labels::ChatLabel {
+        let mut stored = wacore::types::labels::ChatLabel::new("7", "Work");
+        stored.color = Some(4);
+        stored.predefined_id = Some(12);
+        stored.order_index = Some(3);
+        stored.is_active = Some(false);
+        stored.list_type = Some(LabelListType::CUSTOM.to_i32());
+        stored.is_immutable = Some(true);
+        stored.mute_end_time_ms = Some(9_000);
+        stored
+    }
+
+    async fn seed_stored_list(client: &Client) {
+        client
+            .persistence_manager
+            .backend()
+            .set_version_with_labels(
+                "regular",
+                wacore::appstate::hash::HashState {
+                    version: 7,
+                    bootstrapped: true,
+                    ..Default::default()
+                },
+                Some(wacore::types::labels::LabelCommit {
+                    replace: true,
+                    ops: &[wacore::types::labels::LabelMutationOp::UpsertLabel(
+                        stored_list(),
+                    )],
+                }),
+            )
+            .await
+            .expect("seed the stored list");
+    }
+
     /// WA Web's `labelEditAction` (WAWebBizLabelEditingAction) passes the label's color,
     /// predefined id, isActive and type back to `getLabelMutation`, which leaves orderIndex,
     /// isImmutable and muteEndTimeMs out of an edit.
     #[tokio::test]
     async fn renaming_a_list_keeps_its_kind_color_and_active_flag() {
         let mutation = capture("regular", |client| async move {
-            let mut stored = wacore::types::labels::ChatLabel::new("7", "Work");
-            stored.color = Some(4);
-            stored.predefined_id = Some(12);
-            stored.order_index = Some(3);
-            stored.is_active = Some(false);
-            stored.list_type = Some(LabelListType::CUSTOM.to_i32());
-            stored.is_immutable = Some(true);
-            stored.mute_end_time_ms = Some(9_000);
-            client
-                .persistence_manager
-                .backend()
-                .set_version_with_labels(
-                    "regular",
-                    wacore::appstate::hash::HashState {
-                        version: 7,
-                        bootstrapped: true,
-                        ..Default::default()
-                    },
-                    Some(wacore::types::labels::LabelCommit {
-                        replace: true,
-                        ops: &[wacore::types::labels::LabelMutationOp::UpsertLabel(stored)],
-                    }),
-                )
-                .await
-                .expect("seed the stored list");
+            seed_stored_list(&client).await;
             client.labels().rename_label("7", "Clients").await
         })
         .await;
@@ -985,6 +995,66 @@ mod tests {
         assert_eq!(edit.order_index, None);
         assert_eq!(edit.is_immutable, None);
         assert_eq!(edit.mute_end_time_ms, None);
+    }
+
+    /// The edit comes back to this device on the re-sync after the send, and reaches the
+    /// other devices the same way, so applying it must not reset what it leaves out.
+    #[tokio::test]
+    async fn applying_a_rename_keeps_the_stored_order_lock_and_mute() {
+        let mutation = capture("regular", |client| async move {
+            seed_stored_list(&client).await;
+            client.labels().rename_label("7", "Clients").await
+        })
+        .await;
+        let client = crate::test_utils::create_test_client().await;
+        let (key_id, keys) = setup_app_state_keys(&client).await;
+        seed_stored_list(&client).await;
+        let rename = encrypt_label_mutation(
+            wa::syncd_mutation::SyncdOperation::SET,
+            r#"["label_edit","7"]"#,
+            mutation.action_value.expect("the rename carries a value"),
+            &keys,
+            &key_id,
+        );
+        let patch = build_patch(
+            vec![rename],
+            8,
+            &mut wacore::appstate::hash::HashState::default(),
+            &mut std::collections::HashMap::new(),
+            &keys,
+            &key_id,
+        );
+        client
+            .get_app_state_processor()
+            .process_patch_list(
+                wacore::appstate::patch_decode::PatchList {
+                    name: wacore::appstate::patch_decode::WAPatchName::Regular,
+                    has_more_patches: false,
+                    patches: vec![patch],
+                    snapshot: None,
+                    snapshot_ref: None,
+                    error: None,
+                },
+                true,
+            )
+            .await
+            .expect("the rename applies");
+
+        let view = client.labels().view().await.unwrap();
+        assert_eq!(
+            view.sync_state,
+            crate::ChatLabelsSyncState::Synced { version: 8 }
+        );
+        let renamed = view.label("7").expect("the list is still there");
+        let stored = stored_list();
+        assert_eq!(renamed.name, "Clients");
+        assert_eq!(renamed.color, stored.color);
+        assert_eq!(renamed.predefined_id, stored.predefined_id);
+        assert_eq!(renamed.is_active, stored.is_active);
+        assert_eq!(renamed.list_type, stored.list_type);
+        assert_eq!(renamed.order_index, stored.order_index);
+        assert_eq!(renamed.is_immutable, stored.is_immutable);
+        assert_eq!(renamed.mute_end_time_ms, stored.mute_end_time_ms);
     }
 
     #[tokio::test]

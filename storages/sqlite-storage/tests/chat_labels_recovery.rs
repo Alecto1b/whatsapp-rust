@@ -23,6 +23,68 @@ fn membership(label_id: &str, chat: &str) -> ChatLabelMembership {
     ChatLabelMembership::new(label_id, chat.parse::<Jid>().unwrap())
 }
 
+fn synced(version: u64) -> HashState {
+    HashState {
+        version,
+        hash: [1; 128],
+        bootstrapped: true,
+        ..Default::default()
+    }
+}
+
+/// WA Web leaves order, lock and mute out of a rename, so applying one must
+/// keep what is stored, also once the database is opened again.
+#[tokio::test]
+async fn a_rename_keeps_the_stored_order_lock_and_mute_across_a_reopen() {
+    let fixture = fixture::Fixture::new();
+    {
+        let db = SqliteDatabase::open(&fixture.url(), Default::default())
+            .await
+            .unwrap();
+        let store = db.provision_device(1).await.unwrap();
+        let mut stored = custom_label("7", "Work", Some(3));
+        stored.is_immutable = Some(true);
+        stored.mute_end_time_ms = Some(9_000);
+        store
+            .commit_snapshot_with_labels(
+                "regular",
+                synced(1),
+                &[],
+                Some(LabelCommit {
+                    replace: true,
+                    ops: &[LabelMutationOp::UpsertLabel(stored)],
+                }),
+            )
+            .await
+            .unwrap();
+        store
+            .commit_patch_with_labels(
+                "regular",
+                synced(2),
+                &[],
+                &[],
+                Some(LabelCommit {
+                    replace: false,
+                    ops: &[LabelMutationOp::UpsertLabel(custom_label(
+                        "7", "Clients", None,
+                    ))],
+                }),
+            )
+            .await
+            .unwrap();
+    }
+
+    let db = SqliteDatabase::open(&fixture.url(), Default::default())
+        .await
+        .unwrap();
+    let view = db.store(1).read_chat_labels().await.unwrap();
+    let label = view.label("7").unwrap();
+    assert_eq!(label.name, "Clients");
+    assert_eq!(label.order_index, Some(3));
+    assert_eq!(label.is_immutable, Some(true));
+    assert_eq!(label.mute_end_time_ms, Some(9_000));
+}
+
 #[tokio::test]
 async fn empty_label_snapshot_needs_no_projection_tables() {
     #[derive(diesel::QueryableByName)]
