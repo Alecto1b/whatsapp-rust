@@ -24,11 +24,11 @@ impl DownloadKey {
 
 type Job = (DownloadKey, BoxFuture<'static, BackendEvent>);
 
-/// One cache writer at a time. Keep the in-flight future stored across select
-/// iterations so a chat or SDK event does not cancel the transfer.
+/// A single active task progresses even when the bridge is handling another
+/// command, including Forward, which uses the same media cache.
 #[derive(Default)]
 pub(super) struct Downloads {
-    active: Option<Job>,
+    active: Option<(DownloadKey, tokio::task::JoinHandle<BackendEvent>)>,
     pending: VecDeque<Job>,
 }
 
@@ -47,7 +47,7 @@ impl Downloads {
             return true;
         }
         if self.active.is_none() {
-            self.active = Some((key, job));
+            self.active = Some((key, tokio::spawn(job)));
         } else if self.pending.len() < MAX_QUEUED {
             self.pending.push_back((key, job));
         } else {
@@ -57,19 +57,27 @@ impl Downloads {
     }
 
     pub(super) async fn next(&mut self) -> Option<BackendEvent> {
-        let (_, future) = self.active.as_mut()?;
-        let event = future.as_mut().await;
-        self.active = self.pending.pop_front();
+        let (key, task) = self.active.as_mut()?;
+        let event = task
+            .await
+            .unwrap_or_else(|error| key.clone().failed(format!("Media download task: {error}")));
+        self.active = self
+            .pending
+            .pop_front()
+            .map(|(key, job)| (key, tokio::spawn(job)));
         Some(event)
     }
 
-    pub(super) fn cancel(&mut self) -> Vec<DownloadKey> {
-        self.active
-            .take()
-            .into_iter()
-            .chain(self.pending.drain(..))
-            .map(|(key, _)| key)
-            .collect()
+    /// Drop queued transfers, but let the active task finish writing before a
+    /// caller wipes the account cache. Its result is not delivered as success.
+    pub(super) async fn drain_for_disconnect(&mut self) -> Vec<DownloadKey> {
+        let mut keys = Vec::with_capacity(self.pending.len() + 1);
+        if let Some((key, task)) = self.active.take() {
+            let _ = task.await;
+            keys.push(key);
+        }
+        keys.extend(self.pending.drain(..).map(|(key, _)| key));
+        keys
     }
 }
 
@@ -192,16 +200,30 @@ mod tests {
     #[tokio::test]
     async fn media_download_queue_is_bounded_and_cancel_drains_all_keys() {
         let mut downloads = Downloads::default();
-        assert!(downloads.enqueue(key(0), pending().boxed()));
+        let (send, receive) = tokio::sync::oneshot::channel();
+        assert!(
+            downloads.enqueue(
+                key(0),
+                async move {
+                    receive.await.unwrap();
+                    key(0).failed("synthetic result")
+                }
+                .boxed(),
+            )
+        );
         for id in 1..=MAX_QUEUED {
             let (key, future) = completed(id);
             assert!(downloads.enqueue(key, future));
         }
         assert!(!downloads.enqueue(key(MAX_QUEUED + 1), pending().boxed()));
-        assert_eq!(
-            downloads.cancel(),
-            (0..=MAX_QUEUED).map(key).collect::<Vec<_>>()
-        );
+        let keys = {
+            let drain = downloads.drain_for_disconnect();
+            tokio::pin!(drain);
+            assert!(futures::poll!(drain.as_mut()).is_pending());
+            send.send(()).unwrap();
+            drain.await
+        };
+        assert_eq!(keys, (0..=MAX_QUEUED).map(key).collect::<Vec<_>>());
         assert!(downloads.next().await.is_none());
         let (key, future) = completed(0);
         assert!(downloads.enqueue(key, future));

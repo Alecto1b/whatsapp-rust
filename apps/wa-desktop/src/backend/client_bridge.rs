@@ -371,7 +371,7 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
-        for key in self.media_downloads.cancel() {
+        for key in self.media_downloads.drain_for_disconnect().await {
             self.emit(key.failed("Disconnected"));
         }
         if let Some(calls) = self.calls.take() {
