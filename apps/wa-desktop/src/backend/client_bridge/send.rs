@@ -221,9 +221,10 @@ impl BridgeContext {
         } else {
             1
         };
+        let options = send_options(&self.store, &chat_id).await;
         let created = client
             .polls()
-            .create(jid, &poll.question, &poll.options, selectable)
+            .create_with_options(jid, &poll.question, &poll.options, selectable, options)
             .await
             .map_err(send_failed)?;
         let sent = created.send_result();
@@ -355,9 +356,10 @@ impl BridgeContext {
             .maybe_end_time(event.end_ts)
             .maybe_location(location)
             .build();
+        let options = send_options(&self.store, &chat_id).await;
         let created = client
             .events()
-            .create(jid, params)
+            .create_with_options(jid, params, options)
             .await
             .map_err(send_failed)?;
         let sent = created.send_result();
