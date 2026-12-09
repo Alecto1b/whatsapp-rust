@@ -176,6 +176,14 @@ impl AppState {
                 self.invite_link_loaded(&chat_id, link, reset);
                 Task::none()
             }
+            GroupEvent::SettingFailed {
+                chat_id,
+                setting,
+                on,
+            } => {
+                self.group_setting_failed(chat_id, setting, on);
+                Task::none()
+            }
         }
     }
 

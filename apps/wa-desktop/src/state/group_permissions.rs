@@ -2,7 +2,7 @@
 
 use super::AppState;
 use crate::backend::api::{FeatureCommand, GroupCommand, GroupSetting};
-use crate::model::RightDrawerMode;
+use crate::model::{ChatId, RightDrawerMode};
 
 impl AppState {
     pub(super) fn open_group_permissions(&mut self) {
@@ -14,7 +14,8 @@ impl AppState {
         }
     }
 
-    /// Applied at once so the switch moves; a live group's next metadata refresh has the last word.
+    /// Applied at once so the switch moves; a refused write puts it back, and a live group's next
+    /// metadata refresh has the last word.
     pub(super) fn set_group_setting(&mut self, setting: GroupSetting, on: bool) {
         let Some(details) = self.active_group_details() else {
             return;
@@ -36,6 +37,20 @@ impl AppState {
             return;
         }
         self.push_demo_notice(&chat_id, setting_notice(setting, on).to_string());
+    }
+
+    /// A switch only moves when it was off, so the value before the refused change is `!on`.
+    pub(super) fn group_setting_failed(
+        &mut self,
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+    ) {
+        if let Some(controls) = self.groups.controls.get(&chat_id).cloned() {
+            self.groups
+                .controls
+                .insert(chat_id, setting.applied(controls, !on));
+        }
     }
 }
 

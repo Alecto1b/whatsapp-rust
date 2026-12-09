@@ -401,6 +401,12 @@ pub enum GroupEvent {
         link: Arc<str>,
         reset: bool,
     },
+    /// The server refused to turn `setting` to `on`. Sent before the refresh, whose `Controls` then wins.
+    SettingFailed {
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+    },
 }
 
 /// Which of WhatsApp's two security code conventions a code follows.

@@ -129,3 +129,39 @@ fn live_permissions_are_admin_only_and_sent_to_the_server() {
     controls(&mut state, admin);
     assert!(!current(&state).members_can_add);
 }
+
+#[test]
+fn refused_setting_returns_to_its_old_value_without_a_metadata_refresh() {
+    let mut state = rust_core_info("group-permissions-refused");
+    let _commands = live(&mut state, "group-permissions-refused-backend");
+    let admin = GroupControls {
+        i_am_admin: true,
+        me: Some(Arc::from("15550100000@s.whatsapp.net")),
+        locked: true,
+        ..GroupControls::default()
+    };
+    controls(&mut state, admin.clone());
+    group(&mut state, GroupAction::OpenPermissions);
+    group(
+        &mut state,
+        GroupAction::SetSetting(GroupSetting::SendMessages, false),
+    );
+    assert!(current(&state).announce);
+
+    group_event(
+        &mut state,
+        GroupEvent::SettingFailed {
+            chat_id: ChatId::from(CHAT_RUST_CORE),
+            setting: GroupSetting::SendMessages,
+            on: false,
+        },
+    );
+    assert_eq!(current(&state), admin);
+
+    let refreshed = GroupControls {
+        announce: true,
+        ..admin
+    };
+    controls(&mut state, refreshed.clone());
+    assert_eq!(current(&state), refreshed);
+}
