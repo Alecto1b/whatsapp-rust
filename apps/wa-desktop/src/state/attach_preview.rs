@@ -135,17 +135,22 @@ fn read_item(path: PathBuf, send_as: SendAs) -> PreviewItem {
 impl AppState {
     /// `None` while another screen covers the conversation pane.
     pub fn active_attach_preview(&self) -> Option<&AttachPreview> {
-        if !self.shows_conversation_pane() {
+        if !self.shows_attach_preview() {
             return None;
         }
         self.attach_previews.get(self.active_chat_id.as_ref()?)
     }
 
     fn active_attach_preview_mut(&mut self) -> Option<&mut AttachPreview> {
-        if !self.shows_conversation_pane() {
+        if !self.shows_attach_preview() {
             return None;
         }
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
+    }
+
+    /// A group that turns admins-only while files wait shows its notice and keeps them unsent.
+    fn shows_attach_preview(&self) -> bool {
+        self.shows_conversation_pane() && self.compose_block().is_none()
     }
 
     pub(super) fn shows_conversation_pane(&self) -> bool {
@@ -200,7 +205,9 @@ impl AppState {
                 send_as,
                 items,
             } => {
-                self.add_preview_items(chat_id, send_as, items);
+                if self.compose_block_in(&chat_id).is_none() {
+                    self.add_preview_items(chat_id, send_as, items);
+                }
                 return Task::none();
             }
             PreviewAction::Added { chat_id, items } => {

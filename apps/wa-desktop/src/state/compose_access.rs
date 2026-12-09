@@ -16,10 +16,13 @@ pub enum ComposeBlock {
 
 impl AppState {
     pub fn compose_block(&self) -> Option<ComposeBlock> {
-        let chat_id = self
-            .active_chat_id
-            .as_ref()
-            .filter(|chat| chat.is_group())?;
+        self.compose_block_in(self.active_chat_id.as_ref()?)
+    }
+
+    pub(super) fn compose_block_in(&self, chat_id: &ChatId) -> Option<ComposeBlock> {
+        if !chat_id.is_group() {
+            return None;
+        }
         let controls = self.known_group_controls(chat_id)?;
         if controls.me.is_none() {
             return Some(ComposeBlock::NotAMember);

@@ -1,6 +1,8 @@
 use super::ComposeBlock;
 use crate::backend::api::{GroupControls, GroupEvent};
-use crate::model::{ChatId, ThemeMode};
+use crate::backend::test_support::temp_dir;
+use crate::model::{BackendCommand, ChatId, SendAs, ThemeMode};
+use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::chats::LibraryDialog;
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_CYCLING, CHAT_OWEN, CHAT_RUST_CORE, DEMO_SELF_JID};
 use crate::state::groups::tests::{group_event, live, press, shows};
@@ -89,6 +91,68 @@ fn a_lone_admin_opens_straight_away() {
 
     assert!(state.library.dialog.is_none());
     assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_OWEN)));
+}
+
+fn files_loaded(state: &mut AppState, chat: &str, label: &str) {
+    let file = temp_dir(label).join("notes.txt");
+    std::fs::write(&file, b"notes").expect("file");
+    let _ = state.update(Message::AttachPreview(PreviewAction::Loaded {
+        chat_id: ChatId::from(chat),
+        send_as: SendAs::Document,
+        items: read_items(vec![file], SendAs::Document),
+    }));
+}
+
+fn members_may_write(state: &mut AppState, chat: &str) {
+    group_event(
+        state,
+        GroupEvent::Controls {
+            chat_id: ChatId::from(chat),
+            controls: GroupControls {
+                me: Some(Arc::from(DEMO_SELF_JID)),
+                ..GroupControls::default()
+            },
+        },
+    );
+}
+
+fn sends(commands: &async_channel::Receiver<BackendCommand>) -> usize {
+    std::iter::from_fn(|| commands.try_recv().ok())
+        .filter(|command| matches!(command, BackendCommand::SendMediaFile { .. }))
+        .count()
+}
+
+#[test]
+fn files_waiting_to_send_stay_unsent_once_the_group_turns_admins_only() {
+    let mut state = open("admins-only-preview", CHAT_CYCLING);
+    let commands = live(&mut state, "admins-only-preview-live");
+    members_may_write(&mut state, CHAT_CYCLING);
+    files_loaded(&mut state, CHAT_CYCLING, "admins-only-preview-file");
+    assert!(state.active_attach_preview().is_some());
+
+    admins_only(&mut state, CHAT_CYCLING, false);
+    let _ = state.update(Message::AttachPreview(PreviewAction::Send));
+
+    assert!(state.active_attach_preview().is_none());
+    assert!(shows(&state, " can send messages"));
+    assert_eq!(sends(&commands), 0);
+
+    members_may_write(&mut state, CHAT_CYCLING);
+    assert!(state.active_attach_preview().is_some());
+    let _ = state.update(Message::AttachPreview(PreviewAction::Send));
+    assert_eq!(sends(&commands), 1);
+}
+
+#[test]
+fn files_that_finish_loading_after_the_group_turned_admins_only_are_dropped() {
+    let mut state = open("admins-only-late-files", CHAT_CYCLING);
+    let _ = live(&mut state, "admins-only-late-files-live");
+    admins_only(&mut state, CHAT_CYCLING, false);
+
+    files_loaded(&mut state, CHAT_CYCLING, "admins-only-late-files-file");
+    members_may_write(&mut state, CHAT_CYCLING);
+
+    assert!(state.active_attach_preview().is_none());
 }
 
 #[test]
