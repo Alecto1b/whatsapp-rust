@@ -54,11 +54,20 @@ impl BridgeContext {
         }
     }
 
+    /// An unhide reports every address the hide was kept under, so none stays hidden in the app.
     async fn keep_status_hidden(&self, author: Arc<str>, hidden: bool) -> Result<(), AppError> {
         let stored = Arc::clone(&author);
-        self.with_store(move |store| store.set_status_hidden(&stored, hidden))
+        let cleared = self
+            .with_store(move |store| store.set_status_hidden(&stored, hidden))
             .await?;
-        self.emit_feature(FeatureEvent::StatusHiddenChanged { author, hidden });
+        let others = cleared
+            .into_iter()
+            .filter(|jid| **jid != *author)
+            .map(Arc::from)
+            .collect::<Vec<Arc<str>>>();
+        std::iter::once(author).chain(others).for_each(|author| {
+            self.emit_feature(FeatureEvent::StatusHiddenChanged { author, hidden })
+        });
         Ok(())
     }
 }
@@ -105,6 +114,44 @@ mod tests {
         assert_eq!(
             account.ctx.store.hidden_status_authors().expect("authors"),
             [AUTHOR.to_string()]
+        );
+    }
+
+    #[test]
+    fn an_unhide_synced_under_the_hidden_id_clears_a_hide_kept_under_the_phone_number() {
+        const LID: &str = "80000000000021@lid";
+        let account = linked_account("status_mute_linked");
+        account
+            .ctx
+            .store
+            .set_status_hidden(AUTHOR, true)
+            .expect("hide");
+        account
+            .ctx
+            .store
+            .save_lid_numbers(&[(LID.to_string(), AUTHOR.to_string())])
+            .expect("link");
+        let update = UserStatusMuteUpdate::builder()
+            .jid(LID.parse().expect("jid"))
+            .muted(false)
+            .timestamp(wacore::time::from_secs_or_now(1_700_000_000))
+            .action(Box::default())
+            .from_full_sync(false)
+            .build();
+
+        run(account.ctx.apply_status_mute(&update));
+
+        assert_eq!(
+            reported(&account.drain()),
+            [(Arc::from(LID), false), (Arc::from(AUTHOR), false)]
+        );
+        assert!(
+            account
+                .ctx
+                .store
+                .hidden_status_authors()
+                .expect("authors")
+                .is_empty()
         );
     }
 

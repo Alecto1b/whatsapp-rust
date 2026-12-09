@@ -98,12 +98,23 @@ impl AppState {
         }
     }
 
+    /// An unhide clears the author under either address, since the hide may be kept under the other.
     pub(super) fn note_status_hidden(&mut self, author: Arc<str>, hidden: bool) {
         if hidden {
             self.hidden_statuses.authors.insert(author);
-        } else {
-            self.hidden_statuses.authors.remove(&author);
+            return;
         }
+        let person = self.chat_of_person(ChatId::new(Arc::clone(&author)));
+        let kept: HashSet<Arc<str>> = self
+            .hidden_statuses
+            .authors
+            .iter()
+            .filter(|entry| {
+                **entry != author && self.chat_of_person(ChatId::new(Arc::clone(entry))) != person
+            })
+            .cloned()
+            .collect();
+        self.hidden_statuses.authors = kept;
     }
 }
 
