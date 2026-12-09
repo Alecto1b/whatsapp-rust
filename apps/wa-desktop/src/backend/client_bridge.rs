@@ -632,7 +632,10 @@ impl BridgeContext {
                                 if let Some((jid, pn)) = push_name_update {
                                     let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                 }
-                                store.unarchive_for_new_message(&msg_clone.chat_id)?;
+                                store.unarchive_for_new_message(
+                                    &msg_clone.chat_id,
+                                    msg_clone.timestamp,
+                                )?;
                                 let summary =
                                     store.upsert_message(&msg_clone, !msg_clone.from_me)?;
                                 store.save_payload(&msg_clone.chat_id, &msg_clone.id, &payload)?;
@@ -814,19 +817,7 @@ impl BridgeContext {
                 self.emit(BackendEvent::PresenceUpdated { chat_id, presence });
             }
             Event::UnarchiveChatsSettingUpdate(upd) => self.apply_unarchive_setting(upd).await,
-            Event::ArchiveUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let archived = upd.action.archived.unwrap_or(false);
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.update_chat_archive(&cid, archived))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                    self.emit_current_chats_page().await;
-                }
-            }
+            Event::ArchiveUpdate(upd) => self.apply_archive_update(upd).await,
             Event::PinUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let pinned = upd.action.pinned.unwrap_or(false);
@@ -1850,9 +1841,10 @@ impl BridgeContext {
                 }
                 let store = self.store.clone();
                 let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_archive(&cid, archived))
-                        .await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    store.update_chat_archive(&cid, archived, None)
+                })
+                .await;
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
             }

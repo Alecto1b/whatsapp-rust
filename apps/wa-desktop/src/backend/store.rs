@@ -559,9 +559,16 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(archive_setting::ARCHIVE_SETTING_SCHEMA_SQL))
-            .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
-                Err(err) if err.to_string().contains("duplicate column") => Ok(()),
-                other => other,
+            .and_then(|()| {
+                [
+                    ADD_STATUS_MEDIA_COLUMN_SQL,
+                    archive_setting::ADD_ARCHIVE_RANGE_COLUMN_SQL,
+                ]
+                .iter()
+                .try_for_each(|sql| match conn.batch_execute(sql) {
+                    Err(err) if err.to_string().contains("duplicate column") => Ok(()),
+                    other => other,
+                })
             })
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
@@ -1381,17 +1388,25 @@ impl UiCacheStore {
         .map_err(|e| crate::model::AppError::Database(format!("upsert_reaction: {e}")))
     }
 
+    /// `range_end_ts` is the archive action's `lastMessageTimestamp`; without one the chat's
+    /// newest stored message bounds the archive, as WA Web does for its own archive actions.
     pub fn update_chat_archive(
         &self,
         chat_id: &ChatId,
         archived: bool,
+        range_end_ts: Option<i64>,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        sql_query("UPDATE chats SET is_archived = ?2 WHERE jid = ?1")
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Integer, _>(i32::from(archived))
-            .execute(&mut conn)
-            .map_err(|e| crate::model::AppError::Database(format!("update_chat_archive: {e}")))?;
+        sql_query(
+            "UPDATE chats SET is_archived = ?2,
+                 archive_range_end_ts = CASE WHEN ?2 = 1 THEN COALESCE(?3, last_message_ts) END
+             WHERE jid = ?1",
+        )
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Integer, _>(i32::from(archived))
+        .bind::<Nullable<BigInt>, _>(range_end_ts)
+        .execute(&mut conn)
+        .map_err(|e| crate::model::AppError::Database(format!("update_chat_archive: {e}")))?;
         Ok(())
     }
 
@@ -3376,7 +3391,7 @@ mod tests {
             .update_chat_favorite(&ChatId::new("15550001001@s.whatsapp.net"), true)
             .unwrap();
         store
-            .update_chat_archive(&ChatId::new("15550001003@s.whatsapp.net"), true)
+            .update_chat_archive(&ChatId::new("15550001003@s.whatsapp.net"), true, None)
             .unwrap();
 
         let page = store.query_chats(ChatFilter::All, "", false, 2, 0).unwrap();
