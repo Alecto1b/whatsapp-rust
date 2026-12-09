@@ -31,6 +31,7 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod hidden_statuses;
 mod inbound;
 mod media_job;
 #[cfg(test)]
@@ -87,6 +88,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::PinUpdate,
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
+    EventKind::UserStatusMuteUpdate,
     EventKind::LockChatUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
@@ -312,6 +314,7 @@ impl BridgeContext {
         self.emit(BackendEvent::AuthChanged(AuthState::Connecting));
         self.emit_current_chats_page().await;
         self.emit_statuses_loaded().await;
+        self.emit_hidden_statuses().await;
 
         let wa_db_path = self.config.data_dir.join("whatsapp.db");
         let sqlite_store = match SqliteStore::open(wa_db_path.to_string_lossy().as_ref()).await {
@@ -809,6 +812,7 @@ impl BridgeContext {
                 };
                 self.emit(BackendEvent::PresenceUpdated { chat_id, presence });
             }
+            Event::UserStatusMuteUpdate(upd) => self.apply_status_mute(upd).await,
             Event::ArchiveUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let archived = upd.action.archived.unwrap_or(false);

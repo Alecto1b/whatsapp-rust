@@ -19,6 +19,10 @@ impl AppState {
             FeatureEvent::PersonChatsLoaded(pairs) => {
                 self.person_chats = super::person_chats::PersonChats::new(pairs);
             }
+            FeatureEvent::HiddenStatusesLoaded(authors) => self.hidden_statuses_loaded(authors),
+            FeatureEvent::StatusHiddenChanged { author, hidden } => {
+                self.note_status_hidden(author, hidden);
+            }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
             }
