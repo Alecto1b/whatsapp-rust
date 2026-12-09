@@ -291,16 +291,15 @@ impl AppState {
         let Some(preview) = self.attach_previews.remove(&chat_id) else {
             return;
         };
-        for item in preview.items {
-            let caption = Some(item.caption.trim().to_string()).filter(|c| !c.is_empty());
-            self.handle_send_attachment(
-                chat_id.clone(),
-                item.path,
-                caption,
-                preview.send_as,
-                item.quality,
-            );
-        }
+        let files = preview
+            .items
+            .into_iter()
+            .map(|item| {
+                let caption = Some(item.caption.trim().to_string()).filter(|c| !c.is_empty());
+                (item.path, caption, item.quality)
+            })
+            .collect();
+        self.send_media_files(chat_id, preview.send_as, files);
     }
 }
 

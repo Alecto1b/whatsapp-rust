@@ -107,6 +107,15 @@ pub enum SendAs {
     Document,
 }
 
+/// One file of [`BackendCommand::SendMediaFiles`], already shown as a pending bubble.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedMedia {
+    pub path: PathBuf,
+    pub caption: Option<String>,
+    pub quality: MediaQuality,
+    pub temp_id: Arc<str>,
+}
+
 /// Standard photos are scaled down before upload; HD keeps more pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MediaQuality {
@@ -716,6 +725,12 @@ pub enum BackendCommand {
         send_as: SendAs,
         quality: MediaQuality,
         temp_id: Arc<str>,
+    },
+    /// Files sent together from the preview, which may go out as an album.
+    SendMediaFiles {
+        chat_id: ChatId,
+        send_as: SendAs,
+        files: Vec<QueuedMedia>,
     },
     DownloadMedia {
         chat_id: ChatId,

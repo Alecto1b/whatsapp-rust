@@ -32,6 +32,7 @@ mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_album;
 mod media_job;
 #[cfg(test)]
 mod media_job_tests;
@@ -328,6 +329,7 @@ impl BridgeContext {
             .with_transport_factory(TokioWebSocketTransportFactory::new())
             .with_http_client_arc(self.http_client.clone())
             .with_cache_config(bounded_cache_config())
+            .with_watched_ab_props(media_album::ALBUM_PROPS)
             .with_event_handler(BridgeEventHandler {
                 tx: self.sdk_evt_tx.clone(),
             });
@@ -1661,7 +1663,13 @@ impl BridgeContext {
                 caption,
                 send_as,
                 quality,
+                album: None,
             }),
+            BackendCommand::SendMediaFiles {
+                chat_id,
+                send_as,
+                files,
+            } => self.start_media_files(chat_id, send_as, files),
             BackendCommand::DownloadMedia {
                 chat_id,
                 message_id,

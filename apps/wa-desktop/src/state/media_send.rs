@@ -1,8 +1,8 @@
 use super::AppState;
 use crate::backend::client_bridge::local_attachment;
 use crate::model::{
-    BackendCommand, ChatId, MediaKind, MediaQuality, MessageContent, ReceiptStatus, SendAs,
-    UiMessage, avatar_color_index_for,
+    BackendCommand, ChatId, MediaKind, MediaQuality, MessageContent, QueuedMedia, ReceiptStatus,
+    SendAs, UiMessage, avatar_color_index_for,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +16,53 @@ impl AppState {
         send_as: SendAs,
         quality: MediaQuality,
     ) {
-        self.list_unlisted_chat(&chat_id);
+        self.send_media_files(chat_id, send_as, vec![(path, caption, quality)]);
+    }
+
+    /// Several files picked together go to the backend in one command, which
+    /// decides whether they make an album.
+    pub(super) fn send_media_files(
+        &mut self,
+        chat_id: ChatId,
+        send_as: SendAs,
+        files: Vec<(PathBuf, Option<String>, MediaQuality)>,
+    ) {
+        let queued: Vec<QueuedMedia> = files
+            .into_iter()
+            .filter_map(|(path, caption, quality)| {
+                self.queue_media(&chat_id, path, caption, send_as, quality)
+            })
+            .collect();
+        let command = match <[QueuedMedia; 1]>::try_from(queued) {
+            Ok([file]) => BackendCommand::SendMediaFile {
+                chat_id,
+                path: file.path,
+                caption: file.caption,
+                send_as,
+                quality: file.quality,
+                temp_id: file.temp_id,
+            },
+            Err(queued) if queued.is_empty() => return,
+            Err(files) => BackendCommand::SendMediaFiles {
+                chat_id,
+                send_as,
+                files,
+            },
+        };
+        self.send_backend(command);
+    }
+
+    /// Shows the file as a pending bubble, or delivers it at once in the demo,
+    /// where nothing is left to send.
+    fn queue_media(
+        &mut self,
+        chat_id: &ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        send_as: SendAs,
+        quality: MediaQuality,
+    ) -> Option<QueuedMedia> {
+        self.list_unlisted_chat(chat_id);
         let demo = self.demo_store.is_some();
         let size = demo
             .then(|| std::fs::metadata(&path).ok().map(|meta| meta.len()))
@@ -26,8 +72,8 @@ impl AppState {
             caption: caption.clone(),
         };
         if demo {
-            self.deliver_demo(chat_id, content, false);
-            return;
+            self.deliver_demo(chat_id.clone(), content, false);
+            return None;
         }
 
         let temp_id = self.next_optimistic_id();
@@ -48,17 +94,15 @@ impl AppState {
             quoted: None,
             reactions: Vec::new(),
         };
-        if self.active_chat_id.as_ref() == Some(&chat_id) {
+        if self.active_chat_id.as_ref() == Some(chat_id) {
             self.with_chat_window(|win| win.upsert_message(pending));
         }
-        self.send_backend(BackendCommand::SendMediaFile {
-            chat_id,
+        Some(QueuedMedia {
             path,
             caption,
-            send_as,
             quality,
             temp_id,
-        });
+        })
     }
 
     pub(super) fn retry_media_send(&mut self, message_id: &Arc<str>) {

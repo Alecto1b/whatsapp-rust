@@ -59,14 +59,18 @@ impl Live {
 
     fn sends(&self) -> Vec<(PathBuf, Option<String>, MediaQuality)> {
         std::iter::from_fn(|| self.commands.try_recv().ok())
-            .filter_map(|cmd| match cmd {
+            .flat_map(|cmd| match cmd {
                 BackendCommand::SendMediaFile {
                     path,
                     caption,
                     quality,
                     ..
-                } => Some((path, caption, quality)),
-                _ => None,
+                } => vec![(path, caption, quality)],
+                BackendCommand::SendMediaFiles { files, .. } => files
+                    .into_iter()
+                    .map(|file| (file.path, file.caption, file.quality))
+                    .collect(),
+                _ => Vec::new(),
             })
             .collect()
     }
