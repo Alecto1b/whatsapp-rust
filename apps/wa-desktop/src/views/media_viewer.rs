@@ -4,7 +4,7 @@
 
 use super::avatar::{AvatarSubject, avatar};
 use super::secondary::sender_photo;
-use crate::model::{MediaAttachment, MessageContent, ThemeMode, UiMessage};
+use crate::model::{MediaAttachment, MediaDownloadState, MessageContent, ThemeMode, UiMessage};
 use crate::state::media_viewer::{MediaViewer, Shown, ViewerAction, ViewerItem};
 use crate::state::selection::ForwardAction;
 use crate::state::video::VideoAction;
@@ -87,6 +87,7 @@ fn stage_column<'a>(
             handle: image::Handle::from_path(path),
             zoomed,
         }),
+        Shown::PhotoPending => pending_photo_stage(mode, live),
         Shown::Video { poster } => video_stage(live, poster.as_deref()),
     };
     let caption = live.and_then(|message| match &message.content {
@@ -144,8 +145,38 @@ fn video_picture(
 fn thumbnail(item: &ViewerItem) -> Option<image::Handle> {
     match &item.shown {
         Shown::Photo(path) => Some(image::Handle::from_path(path)),
+        Shown::PhotoPending => video_picture(None, item.message.as_ref()),
         Shown::Video { poster } => video_picture(poster.as_deref(), item.message.as_ref()),
     }
+}
+
+fn pending_photo_stage<'a>(mode: ThemeMode, live: Option<&'a UiMessage>) -> Element<'a, Message> {
+    let tint = palette(mode).text_primary;
+    let Some(message) = live else {
+        return space().width(Length::Fill).height(Length::Fill).into();
+    };
+    let downloading = attachment_of(message)
+        .is_some_and(|attachment| attachment.download_state == MediaDownloadState::Downloading);
+    let preview = video_picture(None, live).map(|handle| {
+        image(handle)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Contain)
+    });
+    let action: Element<'a, Message> = if downloading {
+        text("Downloading photo…").color(tint).into()
+    } else {
+        button(text("Download photo"))
+            .on_press(Message::DownloadMedia(Arc::clone(&message.id)))
+            .into()
+    };
+    iced::widget::stack![
+        container(preview).width(Length::Fill).height(Length::Fill),
+        container(action).center(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// A video is shown by its frame with a play button that hands it to the video player.
@@ -235,7 +266,7 @@ fn header<'a>(
         None => text(
             match &item.shown {
                 Shown::Photo(path) => path.file_name().and_then(|name| name.to_str()),
-                Shown::Video { .. } => None,
+                Shown::Video { .. } | Shown::PhotoPending => None,
             }
             .unwrap_or("Photo")
             .to_string(),
@@ -364,7 +395,7 @@ fn strip(viewer: &MediaViewer) -> Element<'_, Message> {
                 .border_radius(radius::BUBBLE)
         });
         let picture: Element<'_, Message> = match (&item.shown, thumb) {
-            (Shown::Photo(_), Some(thumb)) => thumb.into(),
+            (Shown::Photo(_) | Shown::PhotoPending, Some(thumb)) => thumb.into(),
             (Shown::Video { .. }, thumb) => iced::widget::stack![
                 container(thumb)
                     .width(Length::Fixed(THUMB_SIZE))
@@ -378,7 +409,11 @@ fn strip(viewer: &MediaViewer) -> Element<'_, Message> {
                     .center(Length::Fixed(THUMB_SIZE)),
             ]
             .into(),
-            (Shown::Photo(_), None) => space().width(Length::Fixed(THUMB_SIZE)).into(),
+            (Shown::Photo(_) | Shown::PhotoPending, None) => {
+                container(icon(Icon::Download, 20.0, iced::Color::WHITE))
+                    .center(Length::Fixed(THUMB_SIZE))
+                    .into()
+            }
         };
         mouse_area(picture)
             .on_press(Message::MediaViewer(ViewerAction::Show(index)))

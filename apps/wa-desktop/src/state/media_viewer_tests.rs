@@ -203,3 +203,64 @@ fn switching_chats_closes_the_viewer() {
     )));
     assert!(state.media_viewer.is_none());
 }
+
+#[test]
+fn an_album_opens_on_a_cold_photo_keeps_its_order_and_refreshes_in_place() {
+    let mut state = chat_with_photos("viewer-cold-album");
+    let dir = temp_dir("viewer-cold-album-files");
+    let template = state.messages[0].clone();
+    let mut cold = photo_message(&template, "cold-first", &dir.join("cold.png"));
+    let MessageContent::Media { attachment, .. } = &mut cold.content else {
+        panic!("a photo message");
+    };
+    attachment.local_path = None;
+    attachment.thumb_path = None;
+    attachment.download_state = crate::model::MediaDownloadState::RemoteAvailable;
+
+    let mut video = photo_message(&template, "mixed-video", &dir.join("clip.mp4"));
+    let MessageContent::Media { attachment, .. } = &mut video.content else {
+        panic!("a video message");
+    };
+    attachment.local_path = None;
+    state.messages.extend([cold, video]);
+    act(
+        &mut state,
+        ViewerAction::OpenAlbum {
+            message_ids: ["cold-first", "mixed-video", "three"]
+                .map(Arc::from)
+                .to_vec(),
+        },
+    );
+
+    assert_eq!(shown(&state), Some("cold-first"));
+    assert!(matches!(
+        state
+            .media_viewer
+            .as_ref()
+            .unwrap()
+            .current()
+            .unwrap()
+            .shown,
+        super::Shown::PhotoPending
+    ));
+    assert_eq!(state.media_viewer.as_ref().unwrap().items.len(), 3);
+    act(&mut state, ViewerAction::Step(1));
+    assert_eq!(shown(&state), Some("mixed-video"));
+    act(&mut state, ViewerAction::Step(1));
+    assert_eq!(shown(&state), Some("three"));
+    act(&mut state, ViewerAction::Show(0));
+
+    let file = photo(&dir, "downloaded.png");
+    state.patch_viewer_media_ready(&template.chat_id, "cold-first", &file, None);
+    assert_eq!(shown(&state), Some("cold-first"));
+    assert_eq!(
+        state
+            .media_viewer
+            .as_ref()
+            .unwrap()
+            .current()
+            .unwrap()
+            .saved_file(),
+        Some(file.as_path())
+    );
+}

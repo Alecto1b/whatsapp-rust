@@ -8,7 +8,7 @@ use std::sync::Arc;
 use iced::Task;
 
 use super::{AppState, Message};
-use crate::model::{MediaKind, MessageContent, UiMessage};
+use crate::model::{ChatId, MediaDownloadState, MediaKind, MessageContent, UiMessage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerSource {
@@ -21,6 +21,9 @@ pub enum ViewerAction {
     Open {
         message_id: Arc<str>,
         source: ViewerSource,
+    },
+    OpenAlbum {
+        message_ids: Vec<Arc<str>>,
     },
     Step(isize),
     Show(usize),
@@ -35,6 +38,8 @@ pub enum ViewerAction {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
     Photo(PathBuf),
+    /// Stays in an album even when there is no local file or preview yet.
+    PhotoPending,
     /// Played in the video player; `poster` is its frame on disk once there is one.
     Video {
         poster: Option<PathBuf>,
@@ -52,6 +57,7 @@ impl ViewerItem {
     pub fn saved_file(&self) -> Option<&Path> {
         match &self.shown {
             Shown::Photo(path) => Some(path),
+            Shown::PhotoPending => None,
             Shown::Video { .. } => self
                 .message
                 .as_ref()
@@ -179,6 +185,33 @@ impl AppState {
                     });
                 }
             }
+            ViewerAction::OpenAlbum { message_ids } => {
+                let items: Vec<_> = message_ids
+                    .into_iter()
+                    .filter_map(|id| self.messages.iter().find(|message| message.id == id))
+                    .filter_map(|message| {
+                        let shown = shown(message).or_else(|| match &message.content {
+                            MessageContent::Media { attachment, .. }
+                                if attachment.kind == MediaKind::Image =>
+                            {
+                                Some(Shown::PhotoPending)
+                            }
+                            _ => None,
+                        })?;
+                        Some(ViewerItem {
+                            message: Some(message.clone()),
+                            shown,
+                        })
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    self.media_viewer = Some(MediaViewer {
+                        items,
+                        index: 0,
+                        zoomed: false,
+                    });
+                }
+            }
             ViewerAction::Step(delta) => {
                 if let Some(viewer) = &mut self.media_viewer
                     && let Some(index) = viewer.index.checked_add_signed(delta)
@@ -230,6 +263,34 @@ impl AppState {
             ViewerAction::Close => self.media_viewer = None,
         }
         Task::none()
+    }
+
+    pub(super) fn patch_viewer_media_ready(
+        &mut self,
+        chat_id: &ChatId,
+        id: &str,
+        local_path: &Path,
+        thumb_path: Option<&Path>,
+    ) {
+        let Some(viewer) = &mut self.media_viewer else {
+            return;
+        };
+        for item in &mut viewer.items {
+            let Some(message) = item.message.as_mut() else {
+                continue;
+            };
+            if &message.chat_id != chat_id || message.id.as_ref() != id {
+                continue;
+            }
+            if let MessageContent::Media { attachment, .. } = &mut message.content {
+                attachment.local_path = Some(local_path.to_path_buf());
+                attachment.thumb_path = thumb_path.map(Path::to_path_buf);
+                attachment.download_state = MediaDownloadState::Ready;
+            }
+            if let Some(current) = shown(message) {
+                item.shown = current;
+            }
+        }
     }
 
     /// Escape first undoes a zoom, as on WhatsApp Web, and only then closes.

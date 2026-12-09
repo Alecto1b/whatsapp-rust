@@ -5,7 +5,7 @@ use super::upload_state;
 use super::visual_media::{FrameSize, SHADE, photo_frame, shaded_meta, video_frame};
 use crate::model::{MediaKind, MessageContent, ThemeMode, UiMessage};
 use crate::state::Message;
-use crate::state::media_viewer::{ViewerAction, ViewerSource};
+use crate::state::media_viewer::ViewerAction;
 use crate::theme::layout::MEDIA_FRAME_WIDTH;
 use crate::timefmt;
 use iced::widget::{column, container, mouse_area, row, space, stack, text};
@@ -122,9 +122,15 @@ pub(super) fn body<'a>(
     let size = tile_size();
     let hidden = items.len().saturating_sub(TILES - 1);
     let mut tiles = items.iter().take(TILES).enumerate().map(|(index, msg)| {
-        let tile = tile(mode, msg, size, spinner_frame);
+        // Cover-fitted images can exceed their layout rectangle on draw.
+        // Clip each tile before stacking the overflow scrim over it.
+        let tile: Element<'_, Message> = container(tile(mode, msg, size, spinner_frame))
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+            .clip(true)
+            .into();
         if index == TILES - 1 && items.len() > TILES {
-            stack![tile, overflow(hidden, &items[0])].into()
+            stack![tile, overflow(hidden, items)].into()
         } else {
             tile
         }
@@ -160,7 +166,7 @@ fn tile<'a>(
 /// Lies over the fourth tile and takes exactly its bounds, so the scrim cannot drift from the
 /// picture under it. As WA Web's `zoomMsg`, it opens the viewer at the album's first item, from
 /// where every photo and video of the album can be stepped through.
-fn overflow<'a>(hidden: usize, first: &UiMessage) -> Element<'a, Message> {
+fn overflow<'a>(hidden: usize, items: &[UiMessage]) -> Element<'a, Message> {
     let scrim = container(
         text(format!("+{hidden}"))
             .size(OVERFLOW_TEXT_SIZE)
@@ -175,9 +181,8 @@ fn overflow<'a>(hidden: usize, first: &UiMessage) -> Element<'a, Message> {
         ..Default::default()
     });
     mouse_area(scrim)
-        .on_press(Message::MediaViewer(ViewerAction::Open {
-            message_id: Arc::clone(&first.id),
-            source: ViewerSource::Chat,
+        .on_press(Message::MediaViewer(ViewerAction::OpenAlbum {
+            message_ids: items.iter().map(|item| Arc::clone(&item.id)).collect(),
         }))
         .interaction(mouse::Interaction::Pointer)
         .into()
@@ -353,11 +358,10 @@ mod tests {
             width: side,
             height: side,
         };
-        let at_first = Message::MediaViewer(ViewerAction::Open {
-            message_id: Arc::from("m0"),
-            source: ViewerSource::Chat,
-        });
-        for (items, count, opens) in [(&photos, "+3", at_first.clone()), (&mixed, "+2", at_first)] {
+        for (items, count) in [(&photos, "+3"), (&mixed, "+2")] {
+            let opens = Message::MediaViewer(ViewerAction::OpenAlbum {
+                message_ids: items.iter().map(|item| Arc::clone(&item.id)).collect(),
+            });
             let mut ui = grid(items);
             let scrim = ui
                 .find(iced::widget::Id::new(OVERFLOW_ID))

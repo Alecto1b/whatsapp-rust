@@ -2687,6 +2687,12 @@ impl AppState {
                     &local_path,
                     thumb_path.as_deref(),
                 );
+                self.patch_viewer_media_ready(
+                    &chat_id,
+                    message_id.as_ref(),
+                    &local_path,
+                    thumb_path.as_deref(),
+                );
                 self.with_chat_window(|win| {
                     win.patch_media_ready(&chat_id, message_id.as_ref(), local_path, thumb_path);
                 });
