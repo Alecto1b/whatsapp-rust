@@ -1,8 +1,8 @@
 use super::BridgeContext;
 use super::dispatch::off_thread;
 use crate::backend::api::{FeatureEvent, MessageInfo};
-use crate::backend::store::{ReceiptFrom, group_receipt};
-use crate::model::{AppError, BackendEvent, ChatId, ReceiptStatus};
+use crate::backend::store::ReceiptFrom;
+use crate::model::{BackendEvent, ChatId, ReceiptStatus};
 use std::sync::Arc;
 use wacore::types::events::Receipt;
 use wacore::types::presence::ReceiptType;
@@ -21,7 +21,7 @@ impl BridgeContext {
         let info = off_thread(move || {
             Ok(MessageInfo {
                 receipts: store.message_receipts(&chat, &id)?,
-                members: store.other_member_count(&chat, &own_users)?,
+                members: store.message_audience(&chat, &id, &own_users)?,
             })
         })
         .await
@@ -78,14 +78,17 @@ impl BridgeContext {
                         at,
                     })?;
                 let status = if is_group && from_recipient {
-                    group_status(&store, &chat, &id, &own_users, status)?
+                    store.group_ticks(&chat, &id, &own_users)?
                 } else {
-                    status
+                    Some(status)
                 };
-                let upgraded = store.update_receipt(&chat, &id, status)?;
+                let upgraded = match status {
+                    Some(status) => store.update_receipt(&chat, &id, status)?,
+                    None => false,
+                };
                 Ok(Applied {
                     recorded,
-                    status,
+                    status: status.unwrap_or(ReceiptStatus::Sent),
                     upgraded,
                 })
             })
@@ -111,22 +114,5 @@ impl BridgeContext {
                 });
             }
         }
-    }
-}
-
-/// Falls back to the receipt itself while the member list is unknown.
-fn group_status(
-    store: &crate::backend::store::UiCacheStore,
-    chat_id: &ChatId,
-    message_id: &str,
-    own_users: &[String],
-    status: ReceiptStatus,
-) -> Result<ReceiptStatus, AppError> {
-    match store.other_member_count(chat_id, own_users)? {
-        Some(members) if members > 0 => Ok(group_receipt(
-            &store.message_receipts(chat_id, message_id)?,
-            members,
-        )),
-        _ => Ok(status),
     }
 }
