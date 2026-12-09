@@ -2,7 +2,7 @@
 
 use super::AppState;
 use crate::backend::api::{FeatureCommand, GroupCommand, GroupSetting};
-use crate::model::{ChatId, RightDrawerMode};
+use crate::model::{BackendCommand, ChatId, RightDrawerMode};
 
 impl AppState {
     pub(super) fn open_group_permissions(&mut self) {
@@ -29,21 +29,35 @@ impl AppState {
         {
             return;
         }
-        self.groups
-            .controls
-            .insert(chat_id.clone(), setting.applied(controls, on));
-        if self.demo_store.is_none() {
+        let live = self.demo_store.is_none();
+        if live {
+            let command = BackendCommand::Feature(Box::new(FeatureCommand::Group(
+                GroupCommand::SetSetting {
+                    chat_id: chat_id.clone(),
+                    setting,
+                    on,
+                },
+            )));
+            // An enqueue failure cannot produce a server answer. Do not move or lock the switch.
+            if !self
+                .backend
+                .as_ref()
+                .is_some_and(|backend| backend.try_send(command))
+            {
+                self.toast_error =
+                    Some("Couldn't send the group setting change. Try again.".into());
+                return;
+            }
             self.groups
                 .pending_settings
                 .insert((chat_id.clone(), setting));
-            self.send_feature(FeatureCommand::Group(GroupCommand::SetSetting {
-                chat_id,
-                setting,
-                on,
-            }));
-            return;
         }
-        self.push_demo_notice(&chat_id, setting_notice(setting, on).to_string());
+        self.groups
+            .controls
+            .insert(chat_id.clone(), setting.applied(controls, on));
+        if !live {
+            self.push_demo_notice(&chat_id, setting_notice(setting, on).to_string());
+        }
     }
 
     pub fn group_setting_pending(&self, chat_id: &ChatId, setting: GroupSetting) -> bool {
