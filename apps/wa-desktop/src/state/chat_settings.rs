@@ -38,6 +38,14 @@ pub(super) fn starting_theme(choice: Option<ThemeChoice>, started_with: ThemeMod
     }
 }
 
+pub(super) fn launch_theme(
+    saved: Option<ThemeChoice>,
+    default: ThemeMode,
+    override_theme: Option<ThemeMode>,
+) -> ThemeMode {
+    override_theme.unwrap_or_else(|| starting_theme(saved, default))
+}
+
 impl AppState {
     pub fn theme_choice(&self) -> ThemeChoice {
         self.account.chats.theme.unwrap_or(match self.theme_mode {
@@ -122,6 +130,60 @@ impl AppState {
 }
 
 fn desktop_theme() -> Option<ThemeMode> {
+    // ReadOne returns a single variant; older portal implementations only
+    // implement Read, which wraps the returned variant a second time.
+    portal_theme("org.freedesktop.portal.Settings.ReadOne")
+        .or_else(|| portal_theme("org.freedesktop.portal.Settings.Read"))
+        .flatten()
+        .or_else(gnome_theme)
+}
+
+fn portal_theme(method: &str) -> Option<Option<ThemeMode>> {
+    let output = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            method,
+            "org.freedesktop.appearance",
+            "color-scheme",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| portal_color_scheme(&String::from_utf8_lossy(&output.stdout)))
+        .flatten()
+}
+
+fn portal_color_scheme(reply: &str) -> Option<Option<ThemeMode>> {
+    let value = reply.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let value = value.trim().strip_suffix(',')?.trim();
+    let value = value.strip_prefix('<')?.strip_suffix('>')?;
+    let value = value
+        .strip_prefix('<')
+        .and_then(|nested| nested.strip_suffix('>'))
+        .unwrap_or(value)
+        .strip_prefix("uint32 ")?
+        .parse::<u32>()
+        .ok()?;
+    Some(match value {
+        1 => Some(ThemeMode::Dark),
+        2 => Some(ThemeMode::Light),
+        _ => None,
+    })
+}
+
+fn gnome_theme() -> Option<ThemeMode> {
     let output = Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "color-scheme"])
         .stdin(Stdio::null())

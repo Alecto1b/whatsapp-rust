@@ -447,6 +447,13 @@ fn video_event_stream(feed: &VideoFeed) -> impl futures::Stream<Item = Message> 
 
 impl AppState {
     pub fn boot(config: AppConfig) -> (Self, Task<Message>) {
+        Self::boot_with_theme_override(config, None)
+    }
+
+    fn boot_with_theme_override(
+        config: AppConfig,
+        theme_override: Option<ThemeMode>,
+    ) -> (Self, Task<Message>) {
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
             PairingTab::PhoneNumber
@@ -475,8 +482,11 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
         };
 
-        let theme_mode =
-            chat_settings::starting_theme(preferences.chats.theme, config.initial_theme);
+        let theme_mode = chat_settings::launch_theme(
+            preferences.chats.theme,
+            config.initial_theme,
+            theme_override,
+        );
         let mut state = Self {
             account: AccountState {
                 notifications: preferences.notifications,
@@ -593,7 +603,11 @@ impl AppState {
         }
 
         state.refresh_local_memory_stats();
-        let system_theme = state.follow_system_theme();
+        let system_theme = if theme_override.is_some() {
+            Task::none()
+        } else {
+            state.follow_system_theme()
+        };
         (
             state,
             Task::batch([motion::read_desktop_setting(), system_theme]),

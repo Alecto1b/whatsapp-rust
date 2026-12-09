@@ -1,4 +1,6 @@
-use super::{ChatSettingsAction, starting_theme, theme_from_color_scheme};
+use super::{
+    ChatSettingsAction, launch_theme, portal_color_scheme, starting_theme, theme_from_color_scheme,
+};
 use crate::backend::test_support::temp_dir;
 use crate::model::{DemoMode, ThemeMode};
 use crate::state::chats::{ChatsAction, LibraryDialog};
@@ -128,4 +130,42 @@ fn upload_quality_and_enter_choices_are_kept() {
     let saved = Preferences::load(&state.config.data_dir).chats;
     assert!(saved.hd_uploads);
     assert!(!saved.enter_is_send);
+}
+
+#[test]
+fn settings_portal_parses_both_read_signatures_and_unknown_preferences() {
+    assert_eq!(
+        portal_color_scheme("(<uint32 1>,)\n"),
+        Some(Some(ThemeMode::Dark))
+    );
+    assert_eq!(
+        portal_color_scheme("(<<uint32 2>>, )"),
+        Some(Some(ThemeMode::Light))
+    );
+    assert_eq!(portal_color_scheme("(<uint32 0>,)"), Some(None));
+    assert_eq!(portal_color_scheme("(<uint32 9>,)"), Some(None));
+    assert_eq!(portal_color_scheme("(<int32 1>,)"), None);
+    assert_eq!(portal_color_scheme("Error"), None);
+}
+
+#[test]
+fn light_launch_override_does_not_change_saved_dark_or_system() {
+    let mut state = saving_state("chat-settings-override");
+    for saved in [ThemeChoice::Dark, ThemeChoice::System] {
+        state.account.chats.theme = Some(saved);
+        state.save_preferences();
+        let preferences = Preferences::load(&state.config.data_dir);
+        assert_eq!(
+            launch_theme(
+                preferences.chats.theme,
+                ThemeMode::Dark,
+                Some(ThemeMode::Light)
+            ),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            Preferences::load(&state.config.data_dir).chats.theme,
+            Some(saved)
+        );
+    }
 }
