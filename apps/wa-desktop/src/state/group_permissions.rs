@@ -14,21 +14,28 @@ impl AppState {
         }
     }
 
-    /// Applied at once so the switch moves; a refused write puts it back, and a live group's next
-    /// metadata refresh has the last word.
+    /// Applied at once so the switch moves. A live switch then waits for the server's answer before
+    /// it can move again, so a refusal always knows the value it replaced; the next metadata
+    /// refresh has the last word.
     pub(super) fn set_group_setting(&mut self, setting: GroupSetting, on: bool) {
         let Some(details) = self.active_group_details() else {
             return;
         };
         let controls = self.group_controls(details);
-        if !controls.i_am_admin || setting.is_on(&controls) == on {
+        let chat_id = details.chat_id.clone();
+        if !controls.i_am_admin
+            || setting.is_on(&controls) == on
+            || self.group_setting_pending(&chat_id, setting)
+        {
             return;
         }
-        let chat_id = details.chat_id.clone();
         self.groups
             .controls
             .insert(chat_id.clone(), setting.applied(controls, on));
         if self.demo_store.is_none() {
+            self.groups
+                .pending_settings
+                .insert((chat_id.clone(), setting));
             self.send_feature(FeatureCommand::Group(GroupCommand::SetSetting {
                 chat_id,
                 setting,
@@ -39,13 +46,29 @@ impl AppState {
         self.push_demo_notice(&chat_id, setting_notice(setting, on).to_string());
     }
 
-    /// A switch only moves when it was off, so the value before the refused change is `!on`.
-    pub(super) fn group_setting_failed(
+    pub fn group_setting_pending(&self, chat_id: &ChatId, setting: GroupSetting) -> bool {
+        self.groups
+            .pending_settings
+            .contains(&(chat_id.clone(), setting))
+    }
+
+    /// A switch only moves when it was off and cannot move again before this answer, so the value
+    /// a refusal goes back to is `!on`.
+    pub(super) fn group_setting_answered(
         &mut self,
         chat_id: ChatId,
         setting: GroupSetting,
         on: bool,
+        applied: bool,
     ) {
+        if !self
+            .groups
+            .pending_settings
+            .remove(&(chat_id.clone(), setting))
+            || applied
+        {
+            return;
+        }
         if let Some(controls) = self.groups.controls.get(&chat_id).cloned() {
             self.groups
                 .controls

@@ -326,7 +326,7 @@ pub enum GroupCommand {
 
 /// The switches of WhatsApp Web's Group permissions drawer. The first three grant members a
 /// right, so on means members may; Approve new members on means admins must approve joiners.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GroupSetting {
     EditInfo,
     SendMessages,
@@ -401,11 +401,13 @@ pub enum GroupEvent {
         link: Arc<str>,
         reset: bool,
     },
-    /// The server refused to turn `setting` to `on`. Sent before the refresh, whose `Controls` then wins.
-    SettingFailed {
+    /// The server's answer to turning `setting` to `on`, sent whether or not it reached the server and
+    /// before the refresh, whose `Controls` then wins.
+    SettingAnswered {
         chat_id: ChatId,
         setting: GroupSetting,
         on: bool,
+        applied: bool,
     },
 }
 
