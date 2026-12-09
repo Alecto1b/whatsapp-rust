@@ -3,7 +3,7 @@ use super::preferences::NotificationPrefs;
 use super::summarize_message_content;
 #[cfg(test)]
 use crate::backend::notifier::Notifier;
-use crate::model::{ChatId, ChatSummary, MessageContent, ReactionAlert, UiMessage};
+use crate::model::{ChatId, ChatSummary, MediaKind, MessageContent, ReactionAlert, UiMessage};
 use iced::Task;
 use std::hash::{Hash, Hasher};
 #[cfg(test)]
@@ -84,11 +84,12 @@ pub fn reaction_notification_for(
             play_sound: prefs.sounds,
         });
     }
-    let reacted = if matches!(target.content, MessageContent::Text(_)) && !prefs.show_previews {
-        "a message".to_string()
+    let reacted = if prefs.show_previews {
+        Some(summarize_message_content(&target.content).0)
     } else {
-        format!("\"{}\"", summarize_message_content(&target.content).0)
-    };
+        type_label(&target.content)
+    }
+    .map_or_else(|| "a message".to_string(), |body| format!("\"{body}\""));
     let action = format!("Reacted {} to {reacted}", reaction.emoji);
     let body = if chat.is_group {
         format!("{}: {action}", reaction.reactor)
@@ -100,6 +101,27 @@ pub fn reaction_notification_for(
         title: chat.title.to_string(),
         body,
         play_sound: prefs.sounds,
+    })
+}
+
+/// What a reaction names its target as while previews are off. WA Web's
+/// `getNotificationMessageBody` drops captions and file names then, and says "a message" for
+/// text. It still quotes a poll's question; this names only its kind, so nothing typed leaks.
+fn type_label(content: &MessageContent) -> Option<String> {
+    let MessageContent::Media { attachment, .. } = content else {
+        return matches!(content, MessageContent::Poll { .. }).then(|| "Poll".to_string());
+    };
+    let timed = |label: &str| match attachment.duration_secs {
+        Some(secs) => format!("{label} ({}:{:02})", secs / 60, secs % 60),
+        None => label.to_string(),
+    };
+    Some(match attachment.kind {
+        MediaKind::Image => "Photo".to_string(),
+        MediaKind::Video => timed("Video"),
+        MediaKind::VoiceNote => timed("Voice message"),
+        MediaKind::Audio => timed("Audio"),
+        MediaKind::Document => "Document".to_string(),
+        MediaKind::Sticker => "Sticker".to_string(),
     })
 }
 
@@ -411,6 +433,91 @@ mod tests {
         )
         .expect("notification");
         assert_eq!(request.body, "Reacted 👍 to a message");
+    }
+
+    #[test]
+    fn with_previews_off_a_reaction_names_only_the_kind_of_message_it_landed_on() {
+        use crate::model::{LinkPreview, MediaAttachment, MediaDownloadState, PollOptionView};
+        let direct = chat(CHAT_MAYA, false);
+        let hidden = NotificationPrefs {
+            show_previews: false,
+            ..NotificationPrefs::default()
+        };
+        let media = |kind, file_name: &str, duration_secs| MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind,
+                mime_type: "application/octet-stream".to_string(),
+                file_name: Some(file_name.to_string()),
+                file_size_bytes: None,
+                duration_secs,
+                width: None,
+                height: None,
+                waveform: Vec::new(),
+                local_path: None,
+                thumb_path: None,
+                thumbnail: None,
+                download_state: MediaDownloadState::RemoteAvailable,
+                direct_path: None,
+                media_key: None,
+                file_sha256: None,
+                file_enc_sha256: None,
+            }),
+            caption: Some("secret caption".to_string()),
+        };
+        let cases = [
+            (
+                MessageContent::Link {
+                    text: "secret plan https://example.com".to_string(),
+                    preview: Box::new(LinkPreview {
+                        url: "https://example.com".to_string(),
+                        title: Some("secret title".to_string()),
+                        description: None,
+                        thumbnail: None,
+                    }),
+                },
+                "Reacted 👍 to a message",
+            ),
+            (
+                media(MediaKind::Image, "secret.jpg", None),
+                "Reacted 👍 to \"Photo\"",
+            ),
+            (
+                media(MediaKind::Video, "secret.mp4", Some(75)),
+                "Reacted 👍 to \"Video (1:15)\"",
+            ),
+            (
+                media(MediaKind::Document, "secret-salaries.pdf", None),
+                "Reacted 👍 to \"Document\"",
+            ),
+            (
+                media(MediaKind::VoiceNote, "ptt.ogg", Some(7)),
+                "Reacted 👍 to \"Voice message (0:07)\"",
+            ),
+            (
+                MessageContent::Poll {
+                    question: "secret vote".to_string(),
+                    options: vec![PollOptionView {
+                        name: "secret option".to_string(),
+                        votes: 0,
+                        selected_by_me: false,
+                    }],
+                    total_votes: 0,
+                },
+                "Reacted 👍 to \"Poll\"",
+            ),
+        ];
+
+        for (content, expected) in cases {
+            let target = UiMessage {
+                content,
+                ..mine(&direct, "unused")
+            };
+            let request =
+                reaction_notification_for(&reaction_to(target, "👍"), &direct, hidden, away())
+                    .expect("notification");
+            assert_eq!(request.body, expected);
+            assert!(!request.body.contains("secret"), "{}", request.body);
+        }
     }
 
     #[test]
