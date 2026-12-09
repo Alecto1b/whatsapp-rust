@@ -5,22 +5,23 @@ use super::avatar::{AvatarSubject, avatar};
 use super::ellipsis::ellipsis;
 use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM, header_button};
-use crate::model::ThemeMode;
+use crate::model::{ChatSummary, ThemeMode};
 use crate::state::groups::{GroupAction, MemberPicker};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{Row, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Padding};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 const CHIP_AVATAR: f32 = 26.0;
 const ROUND_BUTTON: f32 = 48.0;
 
 pub(super) struct PickerScreen<'a> {
-    pub title: &'static str,
-    pub back: Message,
+    pub header: Element<'a, Message>,
     pub picker: &'a MemberPicker,
-    pub already_in: &'a [Arc<str>],
+    /// The people offered, already filtered by the picker's query.
+    pub people: Vec<Cow<'a, ChatSummary>>,
     pub next: (Icon, Message),
 }
 
@@ -128,15 +129,9 @@ pub(super) fn view<'a>(state: &'a AppState, screen: PickerScreen<'a>) -> Element
     let top = container(column![chips, search].spacing(spacing::MD))
         .padding(Padding::from([spacing::MD, spacing::LG]));
 
-    let rows: Vec<Element<'a, Message>> = state
-        .people_matching(&picker.query)
+    let rows: Vec<Element<'a, Message>> = screen
+        .people
         .into_iter()
-        .filter(|chat| {
-            !screen
-                .already_in
-                .iter()
-                .any(|jid| jid.as_ref() == chat.id.as_str())
-        })
         .map(|chat| {
             let picked = picker.is_picked(&chat.id);
             button(
@@ -188,7 +183,7 @@ pub(super) fn view<'a>(state: &'a AppState, screen: PickerScreen<'a>) -> Element
 
     let (next_icon, next) = screen.next;
     let next = (!picker.picked.is_empty()).then(|| round_button(mode, next_icon, Some(next)));
-    column![back_header(mode, screen.back, screen.title), top, list]
+    column![screen.header, top, list]
         .push(next)
         .width(Length::Fill)
         .height(Length::Fill)

@@ -75,6 +75,8 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    /// A group participant's menu in the info drawer, by participant address.
+    ParticipantMenu(Arc<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

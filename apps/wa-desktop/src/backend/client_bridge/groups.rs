@@ -1,9 +1,30 @@
 use super::BridgeContext;
 use super::dispatch::{parse_jid, protocol_failed};
-use crate::backend::api::{FeatureEvent, GroupCommand, GroupEvent};
-use crate::model::{AppError, ChatId};
+use crate::backend::api::{FeatureEvent, GroupCommand, GroupControls, GroupEvent, MemberChange};
+use crate::model::{AppError, BackendEvent, ChatId};
 use std::sync::Arc;
-use whatsapp_rust::{GroupCreateOptions, GroupParticipantOptions};
+use wacore_binary::Jid;
+use whatsapp_rust::{
+    GroupCreateOptions, GroupMetadata, GroupParticipantOptions, MemberAddMode,
+    ParticipantChangeResponse,
+};
+
+/// `own` holds this account's phone and hidden addresses, either of which a participant entry may use.
+pub(super) fn group_controls(meta: &GroupMetadata, own: &[Option<Jid>]) -> GroupControls {
+    let is_me = |jid: &Jid| own.iter().flatten().any(|me| me.user == jid.user);
+    let me = meta
+        .participants
+        .iter()
+        .find(|p| is_me(&p.jid) || p.phone_number.as_ref().is_some_and(is_me));
+    GroupControls {
+        i_am_admin: me.is_some_and(|p| p.is_admin()),
+        me: me.map(|p| Arc::from(p.jid.to_non_ad_string())),
+        locked: meta.is_locked,
+        announce: meta.is_announcement,
+        approval: meta.membership_approval,
+        members_can_add: meta.member_add_mode == Some(MemberAddMode::AllMemberAdd),
+    }
+}
 
 impl BridgeContext {
     pub(super) async fn run_group(&self, command: GroupCommand) -> Result<(), AppError> {
@@ -14,10 +35,18 @@ impl BridgeContext {
                 }
                 Ok(())
             }
+            GroupCommand::AddMembers { chat_id, members } => {
+                self.add_members(chat_id, members).await
+            }
+            GroupCommand::ChangeMember {
+                chat_id,
+                member,
+                change,
+            } => self.change_member(chat_id, member, change).await,
         }
     }
 
-    fn emit_group(&self, event: GroupEvent) {
+    pub(super) fn emit_group(&self, event: GroupEvent) {
         self.emit_feature(FeatureEvent::Group(event));
     }
 
@@ -46,4 +75,70 @@ impl BridgeContext {
         });
         Ok(())
     }
+
+    async fn add_members(&self, chat_id: ChatId, members: Vec<ChatId>) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let group = parse_jid(&chat_id)?;
+        let members = members
+            .iter()
+            .map(parse_jid)
+            .collect::<Result<Vec<_>, _>>()?;
+        let responses = client
+            .groups()
+            .add_participants(&group, &members)
+            .await
+            .map_err(protocol_failed);
+        self.refresh_group(&group, &chat_id).await;
+        all_applied(responses?, "Couldn't add some members")
+    }
+
+    async fn change_member(
+        &self,
+        chat_id: ChatId,
+        member: ChatId,
+        change: MemberChange,
+    ) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let group = parse_jid(&chat_id)?;
+        let member = [parse_jid(&member)?];
+        let groups = client.groups();
+        let (responses, failure) = match change {
+            MemberChange::Promote => (
+                groups.promote_participants(&group, &member).await,
+                "Couldn't make group admin",
+            ),
+            MemberChange::Demote => (
+                groups.demote_participants(&group, &member).await,
+                "Couldn't dismiss as admin",
+            ),
+            MemberChange::Remove => (
+                groups.remove_participants(&group, &member).await,
+                "Couldn't remove member",
+            ),
+        };
+        self.refresh_group(&group, &chat_id).await;
+        all_applied(responses.map_err(protocol_failed)?, failure)
+    }
+
+    /// Re-reads the group from the server and republishes its row and info drawer.
+    pub(super) async fn refresh_group(&self, group: &Jid, chat_id: &ChatId) {
+        self.refresh_group_metadata(group, chat_id).await;
+        let cid = chat_id.clone();
+        match self
+            .with_store(move |store| store.load_chat_details(&cid))
+            .await
+        {
+            Ok(Some(details)) => self.emit(BackendEvent::ChatDetailsLoaded(Box::new(details))),
+            Ok(None) => {}
+            Err(err) => log::warn!("reload group details: {err}"),
+        }
+        self.emit_chat_upserted(chat_id).await;
+    }
+}
+
+fn all_applied(responses: Vec<ParticipantChangeResponse>, failure: &str) -> Result<(), AppError> {
+    if responses.iter().any(|response| response.error.is_some()) {
+        return Err(AppError::Protocol(failure.to_string()));
+    }
+    Ok(())
 }

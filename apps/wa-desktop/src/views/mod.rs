@@ -14,6 +14,7 @@ mod emoji_panel;
 mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
+mod group_admin;
 pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
@@ -87,6 +88,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         conversation_dialogs::view(state).map(|layer| scrimmed(state, layer)),
         conversation::attach_preview_prompt(state),
         dialogs::view(state).map(|layer| scrimmed(state, layer)),
+        group_admin::dialog(state).map(|layer| scrimmed(state, layer)),
         status_compose::view(state).map(|layer| scrimmed(state, layer)),
         state
             .confirm

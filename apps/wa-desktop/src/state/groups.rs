@@ -1,9 +1,11 @@
 //! Creating groups and managing their members and settings, following WhatsApp Web's group drawers.
 
+use super::demo_seed::DEMO_SELF_JID;
 use super::{AppState, Message};
-use crate::backend::api::GroupEvent;
-use crate::model::{ChatId, MessageContent, ReceiptStatus, UiMessage};
+use crate::backend::api::{GroupControls, GroupEvent, MemberChange};
+use crate::model::{ChatDetails, ChatId, MessageContent, ReceiptStatus, UiMessage};
 use iced::Task;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,9 +48,33 @@ pub struct NewGroup {
     pub creating: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddMembers {
+    pub chat_id: ChatId,
+    pub picker: MemberPicker,
+}
+
+/// A change WhatsApp Web asks about before applying it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupConfirm {
+    Add {
+        chat_id: ChatId,
+        members: Vec<PickedMember>,
+    },
+    Change {
+        chat_id: ChatId,
+        member: Arc<str>,
+        name: Arc<str>,
+        change: MemberChange,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct Groups {
     pub new_group: Option<NewGroup>,
+    pub add_members: Option<AddMembers>,
+    pub confirm: Option<GroupConfirm>,
+    controls: HashMap<ChatId, GroupControls>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +86,12 @@ pub enum GroupAction {
     Back,
     SubjectChanged(String),
     Create,
+    OpenAddMembers,
+    CloseAddMembers,
+    SubmitAddMembers,
+    ChangeMember(Arc<str>, MemberChange),
+    Confirm,
+    CancelConfirm,
 }
 
 impl AppState {
@@ -84,6 +116,12 @@ impl AppState {
                 }
             }
             GroupAction::Create => return self.create_group(),
+            GroupAction::OpenAddMembers => self.open_add_members(),
+            GroupAction::CloseAddMembers => self.groups.add_members = None,
+            GroupAction::SubmitAddMembers => self.submit_add_members(),
+            GroupAction::ChangeMember(member, change) => self.change_member(member, change),
+            GroupAction::Confirm => self.confirm_group_change(),
+            GroupAction::CancelConfirm => self.groups.confirm = None,
         }
         Task::none()
     }
@@ -98,10 +136,43 @@ impl AppState {
                 self.toast_error = Some(error);
                 Task::none()
             }
+            GroupEvent::Controls { chat_id, controls } => {
+                self.groups.controls.insert(chat_id, controls);
+                Task::none()
+            }
         }
     }
 
+    /// Demo groups have no server, so what this account may do follows its row in the details.
+    pub fn group_controls(&self, details: &ChatDetails) -> GroupControls {
+        let known = self.groups.controls.get(&details.chat_id).cloned();
+        if self.demo_store.is_none() {
+            return known.unwrap_or_default();
+        }
+        GroupControls {
+            i_am_admin: details
+                .participants
+                .iter()
+                .any(|member| member.jid.as_ref() == DEMO_SELF_JID && member.is_admin),
+            me: Some(Arc::from(DEMO_SELF_JID)),
+            ..known.unwrap_or_default()
+        }
+    }
+
+    /// Escape closes a group confirmation before the Add member list under it.
+    pub(super) fn dismiss_group_layer(&mut self) -> bool {
+        self.groups.confirm.take().is_some() || self.groups.add_members.take().is_some()
+    }
+
+    pub(super) fn close_group_layers(&mut self) {
+        self.groups.confirm = None;
+        self.groups.add_members = None;
+    }
+
     fn active_picker(&mut self) -> Option<&mut MemberPicker> {
+        if let Some(adding) = &mut self.groups.add_members {
+            return Some(&mut adding.picker);
+        }
         self.groups
             .new_group
             .as_mut()
@@ -146,4 +217,4 @@ impl AppState {
 
 #[cfg(test)]
 #[path = "groups_tests.rs"]
-mod tests;
+pub(super) mod tests;

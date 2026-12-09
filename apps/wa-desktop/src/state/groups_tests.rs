@@ -7,7 +7,7 @@ use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state_with;
 use std::sync::Arc;
 
-pub(super) fn press(state: &mut AppState, label: &str) {
+pub(crate) fn press(state: &mut AppState, label: &str) {
     let messages: Vec<_> = {
         let mut ui = iced_test::simulator(crate::views::root(state));
         ui.click(label).expect(label);
@@ -18,13 +18,13 @@ pub(super) fn press(state: &mut AppState, label: &str) {
     }
 }
 
-pub(super) fn shows(state: &AppState, label: &str) -> bool {
+pub(crate) fn shows(state: &AppState, label: &str) -> bool {
     iced_test::simulator(crate::views::root(state))
         .find(label)
         .is_ok()
 }
 
-pub(super) fn group_commands(
+pub(crate) fn group_commands(
     commands: &async_channel::Receiver<BackendCommand>,
 ) -> Vec<GroupCommand> {
     std::iter::from_fn(|| commands.try_recv().ok())
@@ -38,7 +38,7 @@ pub(super) fn group_commands(
         .collect()
 }
 
-pub(super) fn live(state: &mut AppState, label: &str) -> async_channel::Receiver<BackendCommand> {
+pub(crate) fn live(state: &mut AppState, label: &str) -> async_channel::Receiver<BackendCommand> {
     let (backend, commands) =
         BackendHandle::with_command_receiver(&temp_dir(label)).expect("backend");
     state.backend = Some(backend);
@@ -46,7 +46,7 @@ pub(super) fn live(state: &mut AppState, label: &str) -> async_channel::Receiver
     commands
 }
 
-pub(super) fn group_event(state: &mut AppState, event: GroupEvent) {
+pub(crate) fn group_event(state: &mut AppState, event: GroupEvent) {
     let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
         Box::new(FeatureEvent::Group(event)),
     ))));

@@ -802,6 +802,9 @@ fn participants_section<'a>(
     ]
     .spacing(spacing::XS)
     .width(Length::Fill);
+    if let Some(details) = details {
+        col = col.push(super::group_admin::member_actions(state, details));
+    }
 
     if participants.is_empty() {
         col = col.push(
@@ -814,7 +817,11 @@ fn participants_section<'a>(
         );
     } else {
         for member in participants {
-            col = col.push(participant_row(mode, member, state.photo_of(&member.jid)));
+            let row = participant_row(mode, member, state.photo_of(&member.jid));
+            col = col.push(match details {
+                Some(details) => super::group_admin::member_row(state, details, member, row),
+                None => row,
+            });
         }
     }
 
@@ -861,7 +868,7 @@ fn participant_row<'a>(
 
     if member.is_admin || member.is_super_admin {
         let badge = container(
-            text("Group Admin")
+            text("Group admin")
                 .size(11.0)
                 .font(medium_font())
                 .color(p.filter_active_fg),

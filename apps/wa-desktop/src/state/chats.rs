@@ -224,6 +224,7 @@ impl AppState {
             Popup::None
             | Popup::ListMenu
             | Popup::ListChipMenu(_)
+            | Popup::ParticipantMenu(_)
             | Popup::AttachMenu
             | Popup::EmojiPanel
             | Popup::CaptionEmoji

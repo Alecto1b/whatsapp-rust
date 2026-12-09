@@ -295,12 +295,47 @@ pub enum GroupCommand {
         subject: String,
         members: Vec<ChatId>,
     },
+    AddMembers {
+        chat_id: ChatId,
+        members: Vec<ChatId>,
+    },
+    ChangeMember {
+        chat_id: ChatId,
+        member: ChatId,
+        change: MemberChange,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberChange {
+    Promote,
+    Demote,
+    Remove,
+}
+
+/// What this account may do in a group, from its latest metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupControls {
+    pub i_am_admin: bool,
+    /// This account's entry in the participant list.
+    pub me: Option<Arc<str>>,
+    pub locked: bool,
+    pub announce: bool,
+    pub approval: bool,
+    pub members_can_add: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupEvent {
-    Created { chat_id: ChatId, subject: Arc<str> },
+    Created {
+        chat_id: ChatId,
+        subject: Arc<str>,
+    },
     CreateFailed(String),
+    Controls {
+        chat_id: ChatId,
+        controls: GroupControls,
+    },
 }
 
 /// Which of WhatsApp's two security code conventions a code follows.

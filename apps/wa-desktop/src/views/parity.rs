@@ -718,6 +718,7 @@ fn render_new_chat_snapshots() {
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_group_snapshots() {
+    use crate::model::Popup;
     use crate::state::groups::GroupAction;
     let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
         eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
@@ -747,5 +748,27 @@ fn render_group_snapshots() {
             "Trail Crew".to_string(),
         )));
         shot(&state, "group_new_subject", theme_name);
+
+        let mut state = sized_demo_state("parity_group_admin", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        let owen = Arc::from("15550100102@s.whatsapp.net");
+        let _ = state.update(Message::TogglePopup(Popup::ParticipantMenu(Arc::clone(
+            &owen,
+        ))));
+        shot(&state, "group_member_menu", theme_name);
+        let _ = state.update(Message::ClosePopup);
+        let _ = state.update(Message::Groups(GroupAction::ChangeMember(
+            owen,
+            crate::backend::api::MemberChange::Promote,
+        )));
+        shot(&state, "group_promote_confirm", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelConfirm));
+        let _ = state.update(Message::Groups(GroupAction::OpenAddMembers));
+        let _ = state.update(Message::Groups(GroupAction::TogglePick(
+            ChatId::from(CHAT_CLARA),
+            Arc::from("Clara Reyes"),
+        )));
+        shot(&state, "group_add_member", theme_name);
     }
 }

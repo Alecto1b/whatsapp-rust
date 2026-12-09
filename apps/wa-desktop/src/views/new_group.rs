@@ -13,10 +13,13 @@ pub(super) fn view<'a>(state: &'a AppState, draft: &'a NewGroup) -> Element<'a, 
         NewGroupStep::Members => member_picker::view(
             state,
             PickerScreen {
-                title: "Add group members",
-                back: Message::Groups(GroupAction::Back),
+                header: back_header(
+                    state.theme_mode,
+                    Message::Groups(GroupAction::Back),
+                    "Add group members",
+                ),
                 picker: &draft.picker,
-                already_in: &[],
+                people: state.people_matching(&draft.picker.query),
                 next: (Icon::ArrowForward, Message::Groups(GroupAction::Next)),
             },
         ),

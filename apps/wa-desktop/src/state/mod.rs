@@ -12,6 +12,7 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod group_members;
 pub mod groups;
 pub(crate) mod media_send;
 pub mod media_viewer;
@@ -1349,6 +1350,7 @@ impl AppState {
             self.popup = Popup::None;
         } else if self.confirm.is_some() {
             self.confirm = None;
+        } else if self.dismiss_group_layer() {
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
             selection.confirm_delete = false;
         } else if self.library.dialog.is_some() {
@@ -1397,6 +1399,7 @@ impl AppState {
         self.edit_draft = None;
         self.drafts = Drafts::default();
         self.library.media_index = None;
+        self.close_group_layers();
         if matches!(
             self.right_drawer,
             RightDrawerMode::Media | RightDrawerMode::Encryption | RightDrawerMode::Disappearing

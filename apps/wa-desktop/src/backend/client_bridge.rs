@@ -1061,12 +1061,12 @@ impl BridgeContext {
         let subject = meta.subject.as_ref().map(|s| s.as_str().to_string());
         let description = meta.description.clone();
         let ephemeral_secs = meta.ephemeral.as_ref().and_then(|e| e.expiration);
-        let own = [client.pn(), client.lid()];
-        let is_me = |jid: &Jid| own.iter().flatten().any(|me| me.user == jid.user);
-        let can_change_settings = !meta.is_locked
-            || meta.participants.iter().any(|p| {
-                p.is_admin() && (is_me(&p.jid) || p.phone_number.as_ref().is_some_and(is_me))
-            });
+        let controls = groups::group_controls(&meta, &[client.pn(), client.lid()]);
+        let can_change_settings = !controls.locked || controls.i_am_admin;
+        self.emit_group(crate::backend::api::GroupEvent::Controls {
+            chat_id: chat_id.clone(),
+            controls,
+        });
 
         let store = self.store.clone();
         let cid = chat_id.clone();
