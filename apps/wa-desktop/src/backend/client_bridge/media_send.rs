@@ -89,6 +89,7 @@ pub(crate) fn local_attachment(
         media_key: None,
         file_sha256: None,
         file_enc_sha256: None,
+        album_parent: None,
     }
 }
 

@@ -450,8 +450,9 @@ const ALBUMS_ON: AlbumRules = AlbumRules {
     min_items_with_caption: 2,
 };
 
-/// Sends four photos as one batch and returns what reached the uploader.
-fn send_four_photos(label: &str, uploader: GatedUploader) -> Vec<Sent> {
+/// Sends four photos as one batch and returns what reached the uploader and
+/// the album each stored bubble belongs to.
+fn send_four_photos(label: &str, uploader: GatedUploader) -> (Vec<Sent>, Vec<Option<Arc<str>>>) {
     let mut account = linked_account(label);
     let uploader = Arc::new(uploader);
     let jobs: Vec<MediaSendJob> = (1..=4)
@@ -466,7 +467,7 @@ fn send_four_photos(label: &str, uploader: GatedUploader) -> Vec<Sent> {
         })
         .collect();
 
-    run(async {
+    let seen = run(async {
         account
             .ctx
             .spawn_media_files(jobs, deps(&account, &uploader));
@@ -475,8 +476,18 @@ fn send_four_photos(label: &str, uploader: GatedUploader) -> Vec<Sent> {
             (1..=4).all(|n| confirmed(e, &optimistic_id(n)).is_some_and(|id| sent(e, &id)))
         })
         .await;
+        seen
     });
-    uploader.sent()
+    let parents = (1..=4)
+        .map(|n| {
+            let id = confirmed(&seen, &optimistic_id(n)).expect("confirmed");
+            match stored(&account, &id).content {
+                MessageContent::Media { attachment, .. } => attachment.album_parent,
+                _ => None,
+            }
+        })
+        .collect();
+    (uploader.sent(), parents)
 }
 
 fn album_keys(sent: &[Sent]) -> Vec<Option<String>> {
@@ -490,7 +501,7 @@ fn album_keys(sent: &[Sent]) -> Vec<Option<String>> {
 
 #[test]
 fn four_photos_go_out_as_an_album_announced_before_its_photos() {
-    let sent = send_four_photos(
+    let (sent, parents) = send_four_photos(
         "media-album",
         GatedUploader {
             rules: Some(ALBUMS_ON),
@@ -505,6 +516,7 @@ fn four_photos_go_out_as_an_album_announced_before_its_photos() {
     assert_eq!(album.expected_image_count, Some(4));
     assert_eq!(album.expected_video_count, Some(0));
     assert_eq!(album_keys(&sent), vec![Some("srv-1".to_string()); 4]);
+    assert_eq!(parents, vec![Some(Arc::from("srv-1")); 4]);
 }
 
 #[test]
@@ -519,11 +531,12 @@ fn photos_go_out_on_their_own_when_albums_are_off_or_the_parent_fails() {
         },
     );
 
-    for sent in [off, refused] {
+    for (sent, parents) in [off, refused] {
         assert!(
             sent.iter()
                 .all(|entry| matches!(entry, Sent::Upload { .. }))
         );
         assert_eq!(album_keys(&sent), vec![None; 4]);
+        assert_eq!(parents, vec![None; 4]);
     }
 }

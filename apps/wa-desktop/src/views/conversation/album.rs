@@ -19,6 +19,8 @@ const GRID_COLUMNS: usize = 2;
 const TILES: usize = 4;
 const GAP: f32 = 3.0;
 const OVERFLOW_TEXT_SIZE: f32 = 26.0;
+const TILE_RADIUS: f32 = 6.0;
+pub(super) const OVERFLOW_ID: &str = "album-overflow";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AlbumSlot {
@@ -79,15 +81,25 @@ fn is_album_item(msg: &UiMessage) -> bool {
         && msg.quoted.is_none()
 }
 
+/// Children of a known album stay with that album; only media without a
+/// parent falls back to sender and time, as in WA Web's `canBeGroupedAsAlbum`.
 fn joins(previous: &UiMessage, next: &UiMessage, breaks_before: Option<&str>) -> bool {
     is_album_item(next)
         && breaks_before != Some(next.id.as_ref())
+        && album_parent(next) == album_parent(previous)
         && next.sender_jid == previous.sender_jid
         && next.from_me == previous.from_me
         && next.is_forwarded == previous.is_forwarded
         && next.timestamp - previous.timestamp <= GROUPING_WINDOW_SECS
         && timefmt::wall_clock(next.timestamp).date()
             == timefmt::wall_clock(previous.timestamp).date()
+}
+
+fn album_parent(msg: &UiMessage) -> Option<&str> {
+    match &msg.content {
+        MessageContent::Media { attachment, .. } => attachment.album_parent.as_deref(),
+        _ => None,
+    }
 }
 
 fn tile_size() -> FrameSize {
@@ -110,7 +122,7 @@ pub(super) fn body<'a>(
     let mut tiles = items.iter().take(TILES).enumerate().map(|(index, msg)| {
         let tile = tile(mode, msg, size, spinner_frame);
         if index == TILES - 1 && items.len() > TILES {
-            stack![tile, overflow(hidden, size)].into()
+            stack![tile, overflow(hidden)].into()
         } else {
             tile
         }
@@ -143,17 +155,20 @@ fn tile<'a>(
     upload_state::over_card(msg, attachment.kind, spinner_frame, frame)
 }
 
-fn overflow<'a>(hidden: usize, size: FrameSize) -> Element<'a, Message> {
+/// Lies over the fourth tile and takes exactly its bounds, so the scrim
+/// cannot drift from the picture under it. Clicks pass through to the tile.
+fn overflow<'a>(hidden: usize) -> Element<'a, Message> {
     container(
         text(format!("+{hidden}"))
             .size(OVERFLOW_TEXT_SIZE)
             .color(Color::WHITE),
     )
-    .center_x(Length::Fixed(size.width))
-    .center_y(Length::Fixed(size.height))
+    .id(OVERFLOW_ID)
+    .center(Length::Fill)
+    .clip(true)
     .style(|_theme| container::Style {
         background: Some(Background::Color(SHADE)),
-        border: iced::border::rounded(6.0),
+        border: iced::border::rounded(TILE_RADIUS),
         ..Default::default()
     })
     .into()
@@ -163,7 +178,9 @@ fn overflow<'a>(hidden: usize, size: FrameSize) -> Element<'a, Message> {
 mod tests {
     use super::*;
     use crate::backend::client_bridge::local_attachment;
-    use crate::model::{ChatId, ReceiptStatus, SendAs};
+    use crate::model::{ChatId, MediaAttachment, ReceiptStatus, SendAs};
+    use crate::state::media_viewer::{ViewerAction, ViewerSource};
+    use crate::state::video::VideoAction;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -211,6 +228,156 @@ mod tests {
                 caption: Some("the ridge".to_owned()),
             },
             ..msg
+        }
+    }
+
+    fn in_album(msg: UiMessage, parent: &str) -> UiMessage {
+        let MessageContent::Media { attachment, .. } = msg.content else {
+            return msg;
+        };
+        UiMessage {
+            content: MessageContent::Media {
+                attachment: Box::new(MediaAttachment {
+                    album_parent: Some(Arc::from(parent)),
+                    ..*attachment
+                }),
+                caption: None,
+            },
+            ..msg
+        }
+    }
+
+    #[test]
+    fn photos_of_different_albums_never_share_a_grid() {
+        use AlbumSlot::{Inside, Single, Starts};
+        let two_albums: Vec<UiMessage> = photos(8)
+            .into_iter()
+            .enumerate()
+            .map(|(n, msg)| in_album(msg, if n < 4 { "album-a" } else { "album-b" }))
+            .collect();
+        assert_eq!(
+            slots(&two_albums, None),
+            vec![
+                Starts(4),
+                Inside,
+                Inside,
+                Inside,
+                Starts(4),
+                Inside,
+                Inside,
+                Inside
+            ]
+        );
+
+        let split: Vec<UiMessage> = photos(6)
+            .into_iter()
+            .enumerate()
+            .map(|(n, msg)| in_album(msg, if n < 3 { "album-a" } else { "album-b" }))
+            .collect();
+        assert_eq!(slots(&split, None), vec![Single; 6]);
+
+        let album_then_loose: Vec<UiMessage> = photos(8)
+            .into_iter()
+            .enumerate()
+            .map(|(n, msg)| if n < 4 { in_album(msg, "album-a") } else { msg })
+            .collect();
+        assert_eq!(
+            slots(&album_then_loose, None),
+            vec![
+                Starts(4),
+                Inside,
+                Inside,
+                Inside,
+                Starts(4),
+                Inside,
+                Inside,
+                Inside
+            ]
+        );
+
+        let loose_then_album: Vec<UiMessage> = photos(6)
+            .into_iter()
+            .enumerate()
+            .map(|(n, msg)| if n < 2 { msg } else { in_album(msg, "album-a") })
+            .collect();
+        assert_eq!(
+            slots(&loose_then_album, None),
+            vec![Single, Single, Starts(4), Inside, Inside, Inside]
+        );
+    }
+
+    /// An album whose files exist, so every tile can be opened.
+    fn album_on_disk(label: &str, names: &[&str]) -> Vec<UiMessage> {
+        let dir = crate::backend::test_support::temp_dir(label);
+        names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                let path = dir.join(name);
+                std::fs::write(&path, b"media").expect("media file");
+                UiMessage {
+                    content: MessageContent::Media {
+                        attachment: Box::new(local_attachment(&path, SendAs::Detect, None)),
+                        caption: None,
+                    },
+                    ..photo(&format!("m{n}"), START + n as i64)
+                }
+            })
+            .collect()
+    }
+
+    fn grid(items: &[UiMessage]) -> iced_test::Simulator<'_, Message> {
+        iced_test::simulator(body(ThemeMode::Dark, items, 0))
+    }
+
+    #[test]
+    fn the_count_covers_exactly_the_fourth_tile_and_opens_it() {
+        let photos = album_on_disk(
+            "album_overflow_photos",
+            &["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg", "6.jpg"],
+        );
+        let mixed = album_on_disk(
+            "album_overflow_mixed",
+            &["1.jpg", "2.mp4", "3.jpg", "4.mp4", "5.jpg"],
+        );
+        let side = tile_size().width;
+        let fourth = iced::Rectangle {
+            x: side + GAP,
+            y: side + GAP,
+            width: side,
+            height: side,
+        };
+        for (items, count, opens) in [
+            (
+                &photos,
+                "+3",
+                Message::MediaViewer(ViewerAction::Open {
+                    message_id: Arc::from("m3"),
+                    source: ViewerSource::Chat,
+                }),
+            ),
+            (
+                &mixed,
+                "+2",
+                Message::Video(VideoAction::Open(Arc::from("m3"))),
+            ),
+        ] {
+            let mut ui = grid(items);
+            let scrim = ui
+                .find(iced::widget::Id::new(OVERFLOW_ID))
+                .expect("the count over the fourth tile")
+                .bounds();
+            assert_eq!(scrim, fourth, "{count}");
+
+            let _ = ui.click(count).expect("the count");
+            let messages: Vec<Message> = ui.into_messages().collect();
+            assert_eq!(
+                messages
+                    .iter()
+                    .map(|m| format!("{m:?}"))
+                    .collect::<Vec<_>>(),
+                vec![format!("{opens:?}")]
+            );
         }
     }
 

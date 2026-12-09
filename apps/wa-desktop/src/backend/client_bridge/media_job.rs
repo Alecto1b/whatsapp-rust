@@ -312,7 +312,14 @@ fn own_message(
         from_me: true,
         timestamp,
         content: MessageContent::Media {
-            attachment: Box::new(attachment),
+            attachment: Box::new(MediaAttachment {
+                album_parent: job
+                    .album
+                    .as_ref()
+                    .and_then(|parent| parent.id.as_deref())
+                    .map(Arc::from),
+                ..attachment
+            }),
             caption: job.caption.clone(),
         },
         receipt,

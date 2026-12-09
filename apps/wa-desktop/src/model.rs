@@ -391,6 +391,9 @@ pub struct MediaAttachment {
     pub media_key: Option<Vec<u8>>,
     pub file_sha256: Option<Vec<u8>>,
     pub file_enc_sha256: Option<Vec<u8>>,
+    /// Id of the `albumMessage` this photo or video belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_parent: Option<Arc<str>>,
 }
 
 /// Who a one-to-one chat is with, as far as this device knows.

@@ -180,6 +180,7 @@ fn local_sticker(cache_dir: &Path, source: &Path) -> Result<StickerItem, AppErro
             media_key: None,
             file_sha256: None,
             file_enc_sha256: None,
+            album_parent: None,
         },
         is_animated: prepared.is_animated,
         is_favorite: false,

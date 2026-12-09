@@ -54,6 +54,7 @@ fn document_attachment(name: &str, mime: &str, bytes: u64) -> MediaAttachment {
         media_key: None,
         file_sha256: None,
         file_enc_sha256: None,
+        album_parent: None,
     }
 }
 

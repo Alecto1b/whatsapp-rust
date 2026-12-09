@@ -687,7 +687,10 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             TimelineRow::Message(msg.id.clone()),
             jump_target(
                 mode,
-                state.quote_jump_row(&msg.id),
+                album_items
+                    .unwrap_or(std::slice::from_ref(msg))
+                    .iter()
+                    .find_map(|item| state.quote_jump_row(&item.id)),
                 container(row_widget)
                     .width(Length::Fill)
                     .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
@@ -1762,6 +1765,7 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                album_parent: None,
             }),
             caption: None,
         };
@@ -1868,6 +1872,7 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                album_parent: None,
             }),
             caption: None,
         };
