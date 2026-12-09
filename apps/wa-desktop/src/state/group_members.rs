@@ -93,65 +93,72 @@ impl AppState {
     }
 
     fn apply_group_confirm(&mut self, confirm: GroupConfirm) {
-        if self.demo_store.is_none() {
-            self.send_feature(FeatureCommand::Group(match confirm {
-                GroupConfirm::Add { chat_id, members } => GroupCommand::AddMembers {
-                    chat_id,
-                    members: members.into_iter().map(|member| member.id).collect(),
-                },
-                GroupConfirm::Change {
-                    chat_id,
-                    member,
-                    change,
-                    ..
-                } => GroupCommand::ChangeMember {
-                    chat_id,
-                    member: ChatId::new(member.to_string()),
-                    change,
-                },
-            }));
-            return;
-        }
         match confirm {
-            GroupConfirm::Add { chat_id, members } => {
-                let names = members
-                    .iter()
-                    .map(|member| member.name.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.edit_demo_group(&chat_id, |details| {
-                    details
-                        .participants
-                        .extend(members.iter().map(new_participant));
-                });
-                self.push_demo_notice(&chat_id, format!("You added {names}"));
-            }
+            GroupConfirm::Add { chat_id, members } => self.add_group_members(chat_id, members),
             GroupConfirm::Change {
                 chat_id,
                 member,
                 name,
                 change,
-            } => {
-                self.edit_demo_group(&chat_id, |details| match change {
-                    MemberChange::Remove => {
-                        details
-                            .participants
-                            .retain(|participant| participant.jid != member);
-                    }
-                    MemberChange::Promote | MemberChange::Demote => {
-                        if let Some(participant) = details
-                            .participants
-                            .iter_mut()
-                            .find(|participant| participant.jid == member)
-                        {
-                            participant.is_admin = change == MemberChange::Promote;
-                        }
-                    }
-                });
-                if change == MemberChange::Remove {
-                    self.push_demo_notice(&chat_id, format!("You removed {name}"));
+            } => self.apply_member_change(chat_id, member, &name, change),
+            GroupConfirm::ResetInvite { chat_id } => self.reset_invite_link(chat_id),
+        }
+    }
+
+    fn add_group_members(&mut self, chat_id: ChatId, members: Vec<PickedMember>) {
+        if self.demo_store.is_none() {
+            self.send_feature(FeatureCommand::Group(GroupCommand::AddMembers {
+                chat_id,
+                members: members.into_iter().map(|member| member.id).collect(),
+            }));
+            return;
+        }
+        let names = members
+            .iter()
+            .map(|member| member.name.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.edit_demo_group(&chat_id, |details| {
+            details
+                .participants
+                .extend(members.iter().map(new_participant));
+        });
+        self.push_demo_notice(&chat_id, format!("You added {names}"));
+    }
+
+    fn apply_member_change(
+        &mut self,
+        chat_id: ChatId,
+        member: Arc<str>,
+        name: &str,
+        change: MemberChange,
+    ) {
+        if self.demo_store.is_none() {
+            self.send_feature(FeatureCommand::Group(GroupCommand::ChangeMember {
+                chat_id,
+                member: ChatId::new(member.to_string()),
+                change,
+            }));
+            return;
+        }
+        self.edit_demo_group(&chat_id, |details| match change {
+            MemberChange::Remove => {
+                details
+                    .participants
+                    .retain(|participant| participant.jid != member);
+            }
+            MemberChange::Promote | MemberChange::Demote => {
+                if let Some(participant) = details
+                    .participants
+                    .iter_mut()
+                    .find(|participant| participant.jid == member)
+                {
+                    participant.is_admin = change == MemberChange::Promote;
                 }
             }
+        });
+        if change == MemberChange::Remove {
+            self.push_demo_notice(&chat_id, format!("You removed {name}"));
         }
     }
 

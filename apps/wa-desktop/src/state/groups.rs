@@ -1,6 +1,7 @@
 //! Creating groups and managing their members and settings, following WhatsApp Web's group drawers.
 
 use super::demo_seed::DEMO_SELF_JID;
+use super::group_info::{InfoEdit, InfoField, InviteLink};
 use super::{AppState, Message};
 use crate::backend::api::{GroupControls, GroupEvent, MemberChange};
 use crate::model::{ChatDetails, ChatId, MessageContent, ReceiptStatus, UiMessage};
@@ -67,6 +68,9 @@ pub enum GroupConfirm {
         name: Arc<str>,
         change: MemberChange,
     },
+    ResetInvite {
+        chat_id: ChatId,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -74,6 +78,8 @@ pub struct Groups {
     pub new_group: Option<NewGroup>,
     pub add_members: Option<AddMembers>,
     pub confirm: Option<GroupConfirm>,
+    pub editing: Option<InfoEdit>,
+    pub invite: Option<InviteLink>,
     controls: HashMap<ChatId, GroupControls>,
 }
 
@@ -92,6 +98,13 @@ pub enum GroupAction {
     ChangeMember(Arc<str>, MemberChange),
     Confirm,
     CancelConfirm,
+    EditInfo(InfoField),
+    InfoDraft(String),
+    SaveInfo,
+    CancelInfoEdit,
+    OpenInvite,
+    CopyInviteLink,
+    ResetInviteLink,
 }
 
 impl AppState {
@@ -122,6 +135,17 @@ impl AppState {
             GroupAction::ChangeMember(member, change) => self.change_member(member, change),
             GroupAction::Confirm => self.confirm_group_change(),
             GroupAction::CancelConfirm => self.groups.confirm = None,
+            GroupAction::EditInfo(field) => return self.edit_group_info(field),
+            GroupAction::InfoDraft(draft) => {
+                if let Some(edit) = &mut self.groups.editing {
+                    edit.draft = draft;
+                }
+            }
+            GroupAction::SaveInfo => self.save_group_info(),
+            GroupAction::CancelInfoEdit => self.groups.editing = None,
+            GroupAction::OpenInvite => self.open_invite_link(),
+            GroupAction::CopyInviteLink => return self.copy_invite_link(),
+            GroupAction::ResetInviteLink => self.ask_reset_invite_link(),
         }
         Task::none()
     }
@@ -138,6 +162,14 @@ impl AppState {
             }
             GroupEvent::Controls { chat_id, controls } => {
                 self.groups.controls.insert(chat_id, controls);
+                Task::none()
+            }
+            GroupEvent::InviteLink {
+                chat_id,
+                link,
+                reset,
+            } => {
+                self.invite_link_loaded(&chat_id, link, reset);
                 Task::none()
             }
         }
@@ -159,14 +191,17 @@ impl AppState {
         }
     }
 
-    /// Escape closes a group confirmation before the Add member list under it.
+    /// Escape closes a group confirmation before the Add member list or field edit under it.
     pub(super) fn dismiss_group_layer(&mut self) -> bool {
-        self.groups.confirm.take().is_some() || self.groups.add_members.take().is_some()
+        self.groups.confirm.take().is_some()
+            || self.groups.add_members.take().is_some()
+            || self.groups.editing.take().is_some()
     }
 
     pub(super) fn close_group_layers(&mut self) {
         self.groups.confirm = None;
         self.groups.add_members = None;
+        self.groups.editing = None;
     }
 
     fn active_picker(&mut self) -> Option<&mut MemberPicker> {

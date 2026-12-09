@@ -770,5 +770,17 @@ fn render_group_snapshots() {
             Arc::from("Clara Reyes"),
         )));
         shot(&state, "group_add_member", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CloseAddMembers));
+
+        shot(&state, "group_info_editable", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::EditInfo(
+            crate::state::group_info::InfoField::Subject,
+        )));
+        shot(&state, "group_edit_subject", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelInfoEdit));
+        let _ = state.update(Message::Groups(GroupAction::OpenInvite));
+        shot(&state, "group_invite_link", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::ResetInviteLink));
+        shot(&state, "group_reset_invite_confirm", theme_name);
     }
 }

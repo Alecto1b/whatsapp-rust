@@ -304,6 +304,19 @@ pub enum GroupCommand {
         member: ChatId,
         change: MemberChange,
     },
+    SetSubject {
+        chat_id: ChatId,
+        subject: String,
+    },
+    /// `None` deletes the description.
+    SetDescription {
+        chat_id: ChatId,
+        description: Option<String>,
+    },
+    InviteLink {
+        chat_id: ChatId,
+        reset: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,6 +348,11 @@ pub enum GroupEvent {
     Controls {
         chat_id: ChatId,
         controls: GroupControls,
+    },
+    InviteLink {
+        chat_id: ChatId,
+        link: Arc<str>,
+        reset: bool,
     },
 }
 

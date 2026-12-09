@@ -5,8 +5,8 @@ use crate::model::{AppError, BackendEvent, ChatId};
 use std::sync::Arc;
 use wacore_binary::Jid;
 use whatsapp_rust::{
-    GroupCreateOptions, GroupMetadata, GroupParticipantOptions, MemberAddMode,
-    ParticipantChangeResponse,
+    GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions, GroupSubject,
+    MemberAddMode, ParticipantChangeResponse, PreviousDescription,
 };
 
 /// `own` holds this account's phone and hidden addresses, either of which a participant entry may use.
@@ -43,6 +43,14 @@ impl BridgeContext {
                 member,
                 change,
             } => self.change_member(chat_id, member, change).await,
+            GroupCommand::SetSubject { chat_id, subject } => {
+                self.set_subject(chat_id, subject).await
+            }
+            GroupCommand::SetDescription {
+                chat_id,
+                description,
+            } => self.set_description(chat_id, description).await,
+            GroupCommand::InviteLink { chat_id, reset } => self.invite_link(chat_id, reset).await,
         }
     }
 
@@ -118,6 +126,51 @@ impl BridgeContext {
         };
         self.refresh_group(&group, &chat_id).await;
         all_applied(responses.map_err(protocol_failed)?, failure)
+    }
+
+    async fn set_subject(&self, chat_id: ChatId, subject: String) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let group = parse_jid(&chat_id)?;
+        let subject =
+            GroupSubject::new(subject).map_err(|err| AppError::Protocol(err.to_string()))?;
+        let result = client.groups().set_subject(&group, subject).await;
+        self.refresh_group(&group, &chat_id).await;
+        result.map_err(protocol_failed)
+    }
+
+    async fn set_description(
+        &self,
+        chat_id: ChatId,
+        description: Option<String>,
+    ) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let group = parse_jid(&chat_id)?;
+        let description = description
+            .map(GroupDescription::new)
+            .transpose()
+            .map_err(|err| AppError::Protocol(err.to_string()))?;
+        let result = client
+            .groups()
+            .set_description(&group, description, PreviousDescription::Resolve)
+            .await;
+        self.refresh_group(&group, &chat_id).await;
+        result.map_err(protocol_failed)
+    }
+
+    async fn invite_link(&self, chat_id: ChatId, reset: bool) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let group = parse_jid(&chat_id)?;
+        let link = client
+            .groups()
+            .get_invite_link(&group, reset)
+            .await
+            .map_err(protocol_failed)?;
+        self.emit_group(GroupEvent::InviteLink {
+            chat_id,
+            link: Arc::from(link),
+            reset,
+        });
+        Ok(())
     }
 
     /// Re-reads the group from the server and republishes its row and info drawer.

@@ -165,6 +165,7 @@ pub enum RightDrawerMode {
     Media,
     Disappearing,
     Encryption,
+    GroupInvite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

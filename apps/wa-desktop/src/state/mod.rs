@@ -12,6 +12,7 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod group_info;
 pub mod group_members;
 pub mod groups;
 pub(crate) mod media_send;
@@ -1402,7 +1403,10 @@ impl AppState {
         self.close_group_layers();
         if matches!(
             self.right_drawer,
-            RightDrawerMode::Media | RightDrawerMode::Encryption | RightDrawerMode::Disappearing
+            RightDrawerMode::Media
+                | RightDrawerMode::Encryption
+                | RightDrawerMode::Disappearing
+                | RightDrawerMode::GroupInvite
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }

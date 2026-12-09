@@ -51,20 +51,30 @@ fn drawer_action<'a>(
     .into()
 }
 
-/// The rows WhatsApp Web lists above the members when this account may add people.
+/// The rows WhatsApp Web lists above the members when this account may add or invite people.
 pub(super) fn member_actions<'a>(
     state: &'a AppState,
     details: &'a ChatDetails,
 ) -> Option<Element<'a, Message>> {
+    let mode = state.theme_mode;
     let controls = state.group_controls(details);
-    can_add_members(&controls).then(|| {
+    let add = can_add_members(&controls).then(|| {
         drawer_action(
-            state.theme_mode,
+            mode,
             Icon::Plus,
             "Add member",
             Message::Groups(GroupAction::OpenAddMembers),
         )
-    })
+    });
+    let invite = controls.i_am_admin.then(|| {
+        drawer_action(
+            mode,
+            Icon::Link,
+            "Invite to group via link",
+            Message::Groups(GroupAction::OpenInvite),
+        )
+    });
+    (add.is_some() || invite.is_some()).then(|| column![].push(add).push(invite).into())
 }
 
 /// A member row that opens WhatsApp Web's participant menu, offering only what this account may do.
@@ -174,7 +184,7 @@ fn group_subject(state: &AppState, chat_id: &ChatId) -> Arc<str> {
 fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
-    let (question, action) = match confirm {
+    let (question, detail, action) = match confirm {
         GroupConfirm::Add { chat_id, members } => {
             let names = members
                 .iter()
@@ -191,6 +201,7 @@ fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, M
                     "Add {names} to \"{}\" group?",
                     group_subject(state, chat_id)
                 ),
+                None,
                 label,
             )
         }
@@ -202,15 +213,26 @@ fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, M
         } => {
             let subject = group_subject(state, chat_id);
             match change {
-                MemberChange::Remove => {
-                    (format!("Remove {name} from \"{subject}\" group?"), "Remove")
-                }
+                MemberChange::Remove => (
+                    format!("Remove {name} from \"{subject}\" group?"),
+                    None,
+                    "Remove",
+                ),
                 MemberChange::Promote | MemberChange::Demote => (
                     format!("Make {name} an admin for \"{subject}\" group?"),
+                    None,
                     "Make group admin",
                 ),
             }
         }
+        GroupConfirm::ResetInvite { chat_id } => (
+            format!(
+                "Reset invite link for \"{}\"?",
+                group_subject(state, chat_id)
+            ),
+            Some("No one will be able to use the current link to join this group."),
+            "Reset link",
+        ),
     };
     let buttons = row![
         space::horizontal(),
@@ -231,8 +253,13 @@ fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, M
                 .size(typography::MESSAGE_BODY)
                 .color(p.text_primary)
                 .shaping(text::Shaping::Advanced),
-            buttons,
         ]
+        .push(detail.map(|detail| {
+            text(detail)
+                .size(typography::CHAT_PREVIEW)
+                .color(p.text_secondary)
+        }))
+        .push(buttons)
         .spacing(spacing::XL),
     )
 }
