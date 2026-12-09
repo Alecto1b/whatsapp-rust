@@ -1,5 +1,6 @@
-//! Full-screen photo viewer, after WhatsApp Web's media viewer: it steps through the
-//! photos it was opened from, zooms twice on a click and saves the shown file.
+//! Full-screen media viewer, after WhatsApp Web's: it steps through the photos and videos it
+//! was opened from, zooms twice on a photo click, plays a video in the player and saves the
+//! shown file.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,9 +33,32 @@ pub enum ViewerAction {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Shown {
+    Photo(PathBuf),
+    /// Played in the video player; `poster` is its frame on disk once there is one.
+    Video {
+        poster: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ViewerItem {
     pub message: Option<UiMessage>,
-    pub path: PathBuf,
+    pub shown: Shown,
+}
+
+impl ViewerItem {
+    /// The file a Download copies: the photo, or the video once it is on disk.
+    pub fn saved_file(&self) -> Option<&Path> {
+        match &self.shown {
+            Shown::Photo(path) => Some(path),
+            Shown::Video { .. } => self
+                .message
+                .as_ref()
+                .and_then(local_media)
+                .filter(|path| path.is_file()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,26 +82,41 @@ impl MediaViewer {
     }
 }
 
-fn shown_file(message: &UiMessage) -> Option<&Path> {
+fn local_media(message: &UiMessage) -> Option<&Path> {
+    match &message.content {
+        MessageContent::Media { attachment, .. } => attachment.local_path.as_deref(),
+        _ => None,
+    }
+}
+
+fn on_disk(path: Option<&Path>) -> Option<&Path> {
+    path.filter(|path| path.is_file())
+}
+
+/// Every video stays in, file or not, so stepping through an album reaches all of it; a photo
+/// needs its file or preview on disk.
+fn shown(message: &UiMessage) -> Option<Shown> {
     let MessageContent::Media { attachment, .. } = &message.content else {
         return None;
     };
-    if attachment.kind != MediaKind::Image {
-        return None;
+    match attachment.kind {
+        MediaKind::Image => on_disk(attachment.local_path.as_deref())
+            .or_else(|| on_disk(attachment.thumb_path.as_deref()))
+            .map(|path| Shown::Photo(path.to_path_buf())),
+        MediaKind::Video => Some(Shown::Video {
+            poster: on_disk(attachment.thumb_path.as_deref()).map(Path::to_path_buf),
+        }),
+        _ => None,
     }
-    [&attachment.local_path, &attachment.thumb_path]
-        .into_iter()
-        .filter_map(|path| path.as_deref())
-        .find(|path| path.is_file())
 }
 
 fn viewable(messages: &[UiMessage]) -> Vec<ViewerItem> {
     messages
         .iter()
         .filter_map(|message| {
-            shown_file(message).map(|path| ViewerItem {
+            shown(message).map(|shown| ViewerItem {
                 message: Some(message.clone()),
-                path: path.to_path_buf(),
+                shown,
             })
         })
         .collect()
@@ -108,7 +147,7 @@ impl AppState {
         self.media_viewer = Some(MediaViewer {
             items: vec![ViewerItem {
                 message: None,
-                path,
+                shown: Shown::Photo(path),
             }],
             index: 0,
             zoomed: false,
@@ -158,13 +197,22 @@ impl AppState {
                 }
             }
             ViewerAction::ToggleZoom => {
-                if let Some(viewer) = &mut self.media_viewer {
+                if let Some(viewer) = &mut self.media_viewer
+                    && viewer
+                        .current()
+                        .is_some_and(|item| matches!(item.shown, Shown::Photo(_)))
+                {
                     viewer.zoomed = !viewer.zoomed;
                 }
             }
             ViewerAction::Save => {
-                if let Some(item) = self.media_viewer.as_ref().and_then(MediaViewer::current) {
-                    let from = item.path.clone();
+                if let Some(from) = self
+                    .media_viewer
+                    .as_ref()
+                    .and_then(MediaViewer::current)
+                    .and_then(ViewerItem::saved_file)
+                {
+                    let from = from.to_path_buf();
                     return Task::perform(save_copy(from), |result| {
                         Message::MediaViewer(ViewerAction::Saved(result))
                     });

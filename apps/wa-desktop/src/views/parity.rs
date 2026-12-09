@@ -473,6 +473,12 @@ fn render_media_frame_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+        let _ = state.update(Message::MediaViewer(ViewerAction::Step(2)));
+        let path = dir.join(format!(
+            "viewer_video_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
     }
     album_snapshots(&dir, &files, size);
 }

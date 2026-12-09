@@ -5,10 +5,12 @@ use super::upload_state;
 use super::visual_media::{FrameSize, SHADE, photo_frame, shaded_meta, video_frame};
 use crate::model::{MediaKind, MessageContent, ThemeMode, UiMessage};
 use crate::state::Message;
+use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::theme::layout::MEDIA_FRAME_WIDTH;
 use crate::timefmt;
-use iced::widget::{column, container, row, space, stack, text};
-use iced::{Background, Color, Element, Length};
+use iced::widget::{column, container, mouse_area, row, space, stack, text};
+use iced::{Background, Color, Element, Length, mouse};
+use std::sync::Arc;
 
 /// WA Web only draws a run as an album from this many items.
 pub(super) const ALBUM_MIN_SIZE: usize = 4;
@@ -122,7 +124,7 @@ pub(super) fn body<'a>(
     let mut tiles = items.iter().take(TILES).enumerate().map(|(index, msg)| {
         let tile = tile(mode, msg, size, spinner_frame);
         if index == TILES - 1 && items.len() > TILES {
-            stack![tile, overflow(hidden)].into()
+            stack![tile, overflow(hidden, &items[0])].into()
         } else {
             tile
         }
@@ -155,10 +157,11 @@ fn tile<'a>(
     upload_state::over_card(msg, attachment.kind, spinner_frame, frame)
 }
 
-/// Lies over the fourth tile and takes exactly its bounds, so the scrim
-/// cannot drift from the picture under it. Clicks pass through to the tile.
-fn overflow<'a>(hidden: usize) -> Element<'a, Message> {
-    container(
+/// Lies over the fourth tile and takes exactly its bounds, so the scrim cannot drift from the
+/// picture under it. As WA Web's `zoomMsg`, it opens the viewer at the album's first item, from
+/// where every photo and video of the album can be stepped through.
+fn overflow<'a>(hidden: usize, first: &UiMessage) -> Element<'a, Message> {
+    let scrim = container(
         text(format!("+{hidden}"))
             .size(OVERFLOW_TEXT_SIZE)
             .color(Color::WHITE),
@@ -170,8 +173,14 @@ fn overflow<'a>(hidden: usize) -> Element<'a, Message> {
         background: Some(Background::Color(SHADE)),
         border: iced::border::rounded(TILE_RADIUS),
         ..Default::default()
-    })
-    .into()
+    });
+    mouse_area(scrim)
+        .on_press(Message::MediaViewer(ViewerAction::Open {
+            message_id: Arc::clone(&first.id),
+            source: ViewerSource::Chat,
+        }))
+        .interaction(mouse::Interaction::Pointer)
+        .into()
 }
 
 #[cfg(test)]
@@ -179,10 +188,7 @@ mod tests {
     use super::*;
     use crate::backend::client_bridge::local_attachment;
     use crate::model::{ChatId, MediaAttachment, ReceiptStatus, SendAs};
-    use crate::state::media_viewer::{ViewerAction, ViewerSource};
-    use crate::state::video::VideoAction;
     use std::path::Path;
-    use std::sync::Arc;
 
     const START: i64 = 1_765_000_000;
 
@@ -331,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn the_count_covers_exactly_the_fourth_tile_and_opens_it() {
+    fn the_count_covers_exactly_the_fourth_tile_and_opens_the_viewer_at_the_first_item() {
         let photos = album_on_disk(
             "album_overflow_photos",
             &["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg", "6.jpg"],
@@ -347,21 +353,11 @@ mod tests {
             width: side,
             height: side,
         };
-        for (items, count, opens) in [
-            (
-                &photos,
-                "+3",
-                Message::MediaViewer(ViewerAction::Open {
-                    message_id: Arc::from("m3"),
-                    source: ViewerSource::Chat,
-                }),
-            ),
-            (
-                &mixed,
-                "+2",
-                Message::Video(VideoAction::Open(Arc::from("m3"))),
-            ),
-        ] {
+        let at_first = Message::MediaViewer(ViewerAction::Open {
+            message_id: Arc::from("m0"),
+            source: ViewerSource::Chat,
+        });
+        for (items, count, opens) in [(&photos, "+3", at_first.clone()), (&mixed, "+2", at_first)] {
             let mut ui = grid(items);
             let scrim = ui
                 .find(iced::widget::Id::new(OVERFLOW_ID))

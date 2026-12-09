@@ -1,12 +1,13 @@
-//! Full-screen photo viewer. Sizes follow WhatsApp Web's media viewer styles: a 60 px
-//! header, previous and next buttons 74 px clear of the photo, a centred caption and
-//! a 100 px strip of the other photos at the bottom.
+//! Full-screen media viewer. Sizes follow WhatsApp Web's media viewer styles: a 60 px
+//! header, previous and next buttons 74 px clear of the media, a centred caption and
+//! a 100 px strip of the other photos and videos at the bottom.
 
 use super::avatar::{AvatarSubject, avatar};
 use super::secondary::sender_photo;
-use crate::model::{MessageContent, ThemeMode, UiMessage};
-use crate::state::media_viewer::{MediaViewer, ViewerAction, ViewerItem};
+use crate::model::{MediaAttachment, MessageContent, ThemeMode, UiMessage};
+use crate::state::media_viewer::{MediaViewer, Shown, ViewerAction, ViewerItem};
 use crate::state::selection::ForwardAction;
+use crate::state::video::VideoAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -31,6 +32,7 @@ const SIDE_INSET: f32 = 20.0;
 const THUMB_SIZE: f32 = 60.0;
 const CAPTION_MAX_HEIGHT: f32 = 95.0;
 const ZOOM_FACTOR: f32 = 2.0;
+const PLAY_SIZE: f32 = 64.0;
 
 pub fn view<'a>(state: &'a AppState, viewer: &'a MediaViewer) -> Element<'a, Message> {
     let mode = state.theme_mode;
@@ -80,10 +82,13 @@ fn stage_column<'a>(
     zoomed: bool,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let photo = Element::new(ZoomStage {
-        handle: image::Handle::from_path(&item.path),
-        zoomed,
-    });
+    let photo = match &item.shown {
+        Shown::Photo(path) => Element::new(ZoomStage {
+            handle: image::Handle::from_path(path),
+            zoomed,
+        }),
+        Shown::Video { poster } => video_stage(live, poster.as_deref()),
+    };
     let caption = live.and_then(|message| match &message.content {
         MessageContent::Media {
             caption: Some(caption),
@@ -114,6 +119,72 @@ fn stage_column<'a>(
     .spacing(spacing::MD)
     .align_x(Alignment::Center)
     .into()
+}
+
+fn attachment_of(message: &UiMessage) -> Option<&MediaAttachment> {
+    match &message.content {
+        MessageContent::Media { attachment, .. } => Some(attachment),
+        _ => None,
+    }
+}
+
+/// A video's frame on disk, else the blurred preview its sender embedded.
+fn video_picture(
+    poster: Option<&std::path::Path>,
+    message: Option<&UiMessage>,
+) -> Option<image::Handle> {
+    poster.map(image::Handle::from_path).or_else(|| {
+        message
+            .and_then(attachment_of)
+            .and_then(|attachment| attachment.thumbnail.as_ref())
+            .map(|thumbnail| thumbnail.blurred().clone())
+    })
+}
+
+fn thumbnail(item: &ViewerItem) -> Option<image::Handle> {
+    match &item.shown {
+        Shown::Photo(path) => Some(image::Handle::from_path(path)),
+        Shown::Video { poster } => video_picture(poster.as_deref(), item.message.as_ref()),
+    }
+}
+
+/// A video is shown by its frame with a play button that hands it to the video player.
+fn video_stage<'a>(
+    live: Option<&'a UiMessage>,
+    poster: Option<&std::path::Path>,
+) -> Element<'a, Message> {
+    let picture: Element<'a, Message> = match video_picture(poster, live) {
+        Some(handle) => image(handle)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Contain)
+            .into(),
+        None => space().width(Length::Fill).height(Length::Fill).into(),
+    };
+    let play = live.map(|message| {
+        button(
+            container(icon(Icon::Play, 32.0, iced::Color::WHITE)).center(Length::Fixed(PLAY_SIZE)),
+        )
+        .padding(0)
+        .style(move |_theme, _status| button::Style {
+            background: Some(Background::Color(iced::Color::from_rgba(
+                0.0, 0.0, 0.0, 0.5,
+            ))),
+            border: iced::border::rounded(PLAY_SIZE / 2.0),
+            ..Default::default()
+        })
+        .on_press(Message::MediaViewer(ViewerAction::Then(Box::new(
+            Message::Video(VideoAction::Open(Arc::clone(&message.id))),
+        ))))
+    });
+    let layers = match play {
+        Some(play) => vec![picture, container(play).center(Length::Fill).into()],
+        None => vec![picture],
+    };
+    iced::widget::Stack::with_children(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn header<'a>(
@@ -162,11 +233,12 @@ fn header<'a>(
             .into()
         }
         None => text(
-            item.path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Photo")
-                .to_string(),
+            match &item.shown {
+                Shown::Photo(path) => path.file_name().and_then(|name| name.to_str()),
+                Shown::Video { .. } => None,
+            }
+            .unwrap_or("Photo")
+            .to_string(),
         )
         .size(typography::CHAT_TITLE)
         .color(p.text_primary)
@@ -205,6 +277,10 @@ fn header<'a>(
         mode,
         Icon::Download,
         Message::MediaViewer(ViewerAction::Save),
+    )
+    .on_press_maybe(
+        item.saved_file()
+            .map(|_| Message::MediaViewer(ViewerAction::Save)),
     );
 
     container(
@@ -279,12 +355,31 @@ fn strip(viewer: &MediaViewer) -> Element<'_, Message> {
     }
     let thumbs = viewer.items.iter().enumerate().map(|(index, item)| {
         let selected = index == viewer.index;
-        let picture = image(image::Handle::from_path(&item.path))
-            .width(Length::Fixed(THUMB_SIZE))
-            .height(Length::Fixed(THUMB_SIZE))
-            .content_fit(ContentFit::Cover)
-            .opacity(if selected { 1.0_f32 } else { 0.6 })
-            .border_radius(radius::BUBBLE);
+        let thumb = thumbnail(item).map(|handle| {
+            image(handle)
+                .width(Length::Fixed(THUMB_SIZE))
+                .height(Length::Fixed(THUMB_SIZE))
+                .content_fit(ContentFit::Cover)
+                .opacity(if selected { 1.0_f32 } else { 0.6 })
+                .border_radius(radius::BUBBLE)
+        });
+        let picture: Element<'_, Message> = match (&item.shown, thumb) {
+            (Shown::Photo(_), Some(thumb)) => thumb.into(),
+            (Shown::Video { .. }, thumb) => iced::widget::stack![
+                container(thumb)
+                    .width(Length::Fixed(THUMB_SIZE))
+                    .height(Length::Fixed(THUMB_SIZE))
+                    .style(move |_theme| container::Style {
+                        background: Some(Background::Color(iced::Color::BLACK)),
+                        border: iced::border::rounded(radius::BUBBLE),
+                        ..Default::default()
+                    }),
+                container(icon(Icon::Play, 20.0, iced::Color::WHITE))
+                    .center(Length::Fixed(THUMB_SIZE)),
+            ]
+            .into(),
+            (Shown::Photo(_), None) => space().width(Length::Fixed(THUMB_SIZE)).into(),
+        };
         mouse_area(picture)
             .on_press(Message::MediaViewer(ViewerAction::Show(index)))
             .interaction(mouse::Interaction::Pointer)
