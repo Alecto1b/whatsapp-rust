@@ -573,9 +573,8 @@ pub(in crate::views) fn prompt(state: &AppState) -> Option<Element<'_, Message>>
             PreviewPrompt::ViewOnceIntro => (
                 "View once messages give you more privacy",
                 Some(
-                    "When you send a photo, video or voice message, it disappears from the chat \
-                     after it is opened.\n\nFor added privacy, the recipient can't share, \
-                     forward, copy, save, or take a screenshot of it.",
+                    "When you send a photo or video as view once, it can be opened one time and \
+                     then disappears from the chat.",
                 ),
                 vec![prompt_ok(mode)],
             ),

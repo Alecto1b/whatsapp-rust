@@ -434,6 +434,28 @@ mod tests {
     }
 
     #[test]
+    fn a_view_once_video_is_wrapped_flagged_and_sent_without_its_preview() {
+        let mut clip = wa::message::VideoMessage::default();
+        clip.jpeg_thumbnail = Some(THUMB.to_vec());
+        clip.seconds = Some(12);
+        let mut message = wa::Message::default();
+        message.video_message = MessageField::some(clip);
+
+        let sent = as_view_once(message);
+
+        assert!(sent.video_message.as_option().is_none());
+        let inner = sent
+            .view_once_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .and_then(|inner| inner.video_message.as_option())
+            .expect("wrapped video");
+        assert_eq!(inner.view_once, Some(true));
+        assert_eq!(inner.jpeg_thumbnail, None);
+        assert_eq!(inner.seconds, Some(12));
+    }
+
+    #[test]
     fn an_undecodable_image_is_sent_without_meta() {
         let meta = MediaMeta::read(MediaKind::Image, Path::new("broken.png"), b"not an image");
 
