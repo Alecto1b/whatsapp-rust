@@ -31,6 +31,11 @@ pub fn played_bars(position_ms: u64, duration_ms: u64, bar_count: usize) -> usiz
     usize::try_from(played).unwrap_or(bar_count)
 }
 
+fn seek_position(duration_ms: u64, fraction: f32) -> u64 {
+    let fraction = f64::from(fraction.clamp(0.0, 1.0));
+    (duration_ms as f64 * fraction).round() as u64
+}
+
 impl AppState {
     pub fn set_playback_engine(&mut self, engine: PlaybackEngine) {
         self.playback_engine = engine;
@@ -123,6 +128,23 @@ impl AppState {
             return;
         };
         playback.speed = playback.speed.next();
+        if !playback.playing {
+            return;
+        }
+        let (path, position_ms, speed) =
+            (playback.path.clone(), playback.position_ms, playback.speed);
+        self.start_playback(&path, position_ms, speed);
+    }
+
+    pub(super) fn seek_playback(&mut self, message_id: &str, fraction: f32) {
+        let Some(playback) = self
+            .playback
+            .as_mut()
+            .filter(|playback| playback.message_id.as_ref() == message_id)
+        else {
+            return;
+        };
+        playback.position_ms = seek_position(playback.duration_ms, fraction);
         if !playback.playing {
             return;
         }
@@ -249,6 +271,14 @@ mod tests {
         assert_eq!(played_bars(5_000, 10_000, 40), 20);
         assert_eq!(played_bars(10_000, 10_000, 40), 40);
         assert_eq!(played_bars(25_000, 10_000, 40), 40);
+    }
+
+    #[test]
+    fn a_seek_position_is_the_fraction_of_the_duration_clamped_to_it() {
+        assert_eq!(seek_position(10_000, 0.25), 2_500);
+        assert_eq!(seek_position(10_000, -0.5), 0);
+        assert_eq!(seek_position(10_000, 1.5), 10_000);
+        assert_eq!(seek_position(0, 0.5), 0);
     }
 
     #[test]

@@ -1,15 +1,18 @@
 use super::super::avatar::{AvatarSubject, avatar};
+use super::seek_area::SeekArea;
 use super::{format_duration, medium_font};
 use crate::model::{MediaAttachment, MediaDownloadState, MediaKind, ThemeMode, UiMessage};
 use crate::state::Message;
 use crate::state::playback::{NotePlayback, PlaybackState, played_bars};
+use crate::state::recording::{CaptureAction, VOICE_DRAFT_ID};
 use crate::theme::{Icon, WaPalette, icon, layout, palette, styles, typography};
 use iced::widget::{button, column, container, row, space, stack, text};
 use iced::{Alignment, Color, Element, Length, Padding};
 
-const BAR_STRIDE: f32 = layout::PTT_BAR_WIDTH + layout::PTT_BAR_GAP;
-const BAR_COUNT: usize = ((layout::PTT_WAVEFORM_WIDTH - layout::PTT_THUMB) / BAR_STRIDE) as usize;
-const FIRST_BAR_CENTER: f32 =
+pub(super) const BAR_STRIDE: f32 = layout::PTT_BAR_WIDTH + layout::PTT_BAR_GAP;
+pub(super) const BAR_COUNT: usize =
+    ((layout::PTT_WAVEFORM_WIDTH - layout::PTT_THUMB) / BAR_STRIDE) as usize;
+pub(super) const FIRST_BAR_CENTER: f32 =
     (layout::PTT_WAVEFORM_WIDTH - BAR_STRIDE * (BAR_COUNT as f32 - 1.0)) / 2.0;
 
 pub(super) fn note_accent(p: &WaPalette, from_me: bool, note: NotePlayback<'_>) -> Color {
@@ -108,6 +111,7 @@ fn play_button<'a>(
 }
 
 /// The waveform of a paused recording, filled as far as its preview has played.
+/// Pressing or dragging on it moves the playhead.
 pub(in crate::views) fn draft_waveform<'a>(
     mode: ThemeMode,
     raw: &[u8],
@@ -116,13 +120,22 @@ pub(in crate::views) fn draft_waveform<'a>(
     let played = playback.map_or(0, |playback| {
         played_bars(playback.position_ms, playback.duration_ms, BAR_COUNT)
     });
-    waveform(
+    let wave = waveform(
         mode,
         raw,
-        crate::state::recording::VOICE_DRAFT_ID,
+        VOICE_DRAFT_ID,
         played,
         palette(mode).text_secondary,
-    )
+    );
+    SeekArea::new(wave, |x| {
+        Message::Capture(CaptureAction::SeekDraft(seek_fraction(x)))
+    })
+    .into()
+}
+
+/// The fraction whose played bars put the thumb on the bar under `x`.
+pub(super) fn seek_fraction(x: f32) -> f32 {
+    ((x - FIRST_BAR_CENTER + BAR_STRIDE / 2.0) / (BAR_STRIDE * BAR_COUNT as f32)).clamp(0.0, 1.0)
 }
 
 fn waveform<'a>(

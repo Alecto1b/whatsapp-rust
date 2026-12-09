@@ -68,6 +68,8 @@ pub enum CaptureAction {
     ResumeVoice,
     VoicePaused(ChatId, Result<(RawVoice, VoiceClip), CaptureError>),
     ToggleDraftPlayback,
+    /// Moves the draft's playhead to this fraction of its length.
+    SeekDraft(f32),
     VoiceEncoded(ChatId, Result<VoiceClip, CaptureError>),
     /// Redraws the elapsed time while recording.
     Tick,
@@ -140,6 +142,7 @@ impl AppState {
             CaptureAction::ResumeVoice => self.resume_voice(),
             CaptureAction::VoicePaused(chat_id, result) => self.hold_voice_draft(chat_id, result),
             CaptureAction::ToggleDraftPlayback => self.toggle_draft_playback(),
+            CaptureAction::SeekDraft(fraction) => self.seek_draft(fraction),
             CaptureAction::Tick => {}
             CaptureAction::TakePhoto => return self.take_photo(),
             CaptureAction::PhotoTaken(chat_id, result) => {
@@ -291,12 +294,24 @@ impl AppState {
     }
 
     fn toggle_draft_playback(&mut self) {
-        if self.playback_of(VOICE_DRAFT_ID).is_some() {
+        if self.hold_draft_playback() {
             self.handle_toggle_playback(Arc::from(VOICE_DRAFT_ID));
-            return;
+        }
+    }
+
+    fn seek_draft(&mut self, fraction: f32) {
+        if self.hold_draft_playback() {
+            self.seek_playback(VOICE_DRAFT_ID, fraction);
+        }
+    }
+
+    /// Makes the paused draft the current playback, not yet playing.
+    fn hold_draft_playback(&mut self) -> bool {
+        if self.playback_of(VOICE_DRAFT_ID).is_some() {
+            return true;
         }
         let VoiceState::Paused { chat_id, draft, .. } = &self.voice else {
-            return;
+            return false;
         };
         let speed = self
             .playback
@@ -313,7 +328,7 @@ impl AppState {
             speed,
             playing: false,
         });
-        self.handle_toggle_playback(Arc::from(VOICE_DRAFT_ID));
+        true
     }
 
     fn stop_draft_playback(&mut self) {

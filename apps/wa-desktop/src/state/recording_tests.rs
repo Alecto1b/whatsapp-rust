@@ -2,6 +2,7 @@ use super::{CaptureAction, VOICE_DRAFT_ID, VoiceState};
 use crate::backend::api::VoiceClip;
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::capture::{ProcessLauncher, RawVoice, VoiceRecording, encode_draft};
+use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
 use crate::backend::test_support::temp_dir;
 use crate::model::{ChatId, MediaKind, MessageContent};
@@ -159,4 +160,54 @@ fn the_paused_draft_plays_back_and_stops_when_recording_resumes() {
 
     assert!(live.state.playback_of(VOICE_DRAFT_ID).is_none());
     assert!(wait_until(|| live.decoder.live_paths().is_empty()));
+}
+
+#[test]
+fn seeking_the_playing_draft_keeps_playing_from_the_new_position() {
+    let dir = temp_dir("voice_draft_seek_playing");
+    let mut live = recorder("voice_draft_seek_playing");
+    live.capture(CaptureAction::StartVoice);
+    let (_, draft) = live.pause(&dir);
+    live.capture(CaptureAction::ToggleDraftPlayback);
+    assert!(wait_until(|| live.decoder.opened().len() == 1));
+
+    live.capture(CaptureAction::SeekDraft(0.5));
+
+    assert!(wait_until(|| live.decoder.opened().len() == 2));
+    assert_eq!(
+        live.decoder.opened()[1],
+        (draft.path.clone(), 500, PlaybackSpeed::X1)
+    );
+    let playback = live
+        .state
+        .playback_of(VOICE_DRAFT_ID)
+        .expect("draft playback");
+    assert!(playback.playing);
+    assert_eq!(playback.position_ms, 500);
+}
+
+#[test]
+fn seeking_a_draft_that_is_not_playing_starts_the_next_play_there() {
+    let dir = temp_dir("voice_draft_seek_paused");
+    let mut live = recorder("voice_draft_seek_paused");
+    live.capture(CaptureAction::StartVoice);
+    let (_, draft) = live.pause(&dir);
+
+    live.capture(CaptureAction::SeekDraft(0.25));
+
+    let playback = live
+        .state
+        .playback_of(VOICE_DRAFT_ID)
+        .expect("draft playback");
+    assert!(!playback.playing);
+    assert_eq!(playback.position_ms, 250);
+    assert!(live.decoder.opened().is_empty());
+
+    live.capture(CaptureAction::ToggleDraftPlayback);
+
+    assert!(wait_until(|| live.decoder.opened().len() == 1));
+    assert_eq!(
+        live.decoder.opened()[0],
+        (draft.path.clone(), 250, PlaybackSpeed::X1)
+    );
 }

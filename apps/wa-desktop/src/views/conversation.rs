@@ -2,6 +2,7 @@ mod attach_preview;
 mod message_menu;
 mod poll;
 mod reactors;
+mod seek_area;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
