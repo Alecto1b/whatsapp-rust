@@ -21,6 +21,7 @@ mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod notification_settings;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]

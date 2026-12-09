@@ -1,4 +1,4 @@
-//! Account, privacy, blocked contacts, notification and shortcut settings.
+//! Account, privacy, blocked contacts and shortcut settings.
 
 use super::avatar::{AvatarSubject, avatar};
 use super::ellipsis::ellipsis;
@@ -9,13 +9,12 @@ use crate::backend::api::{
 use crate::model::ThemeMode;
 use crate::state::account::AccountAction;
 use crate::state::desktop::WindowShortcut;
-use crate::state::preferences::NotificationPrefs;
 use crate::state::shortcuts::Shortcut;
 use crate::state::{AppState, Message};
 use crate::theme::{layout, palette, spacing, styles, typography};
 use iced::keyboard::Modifiers;
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, row, text, toggler};
+use iced::widget::{button, column, row, text};
 use iced::{Alignment, Element, Length, Padding};
 
 const PRIVACY_CATEGORIES: [(PrivacyCategory, &str); 6] = [
@@ -353,75 +352,6 @@ pub(super) fn blocked_page(state: &AppState) -> Element<'_, Message> {
             .map(|contact| blocked_contact(mode, contact))
             .collect(),
     )
-}
-
-fn switch<'a>(
-    mode: ThemeMode,
-    label: &'a str,
-    on: bool,
-    changed: NotificationPrefs,
-) -> Element<'a, Message> {
-    row![
-        container(
-            text(label)
-                .size(typography::SECTION_TITLE)
-                .color(palette(mode).text_primary)
-        )
-        .width(Length::Fill),
-        toggler(on)
-            .size(20.0)
-            .style(styles::toggler(mode))
-            .on_toggle(move |_| Message::Account(AccountAction::SetNotifications(changed))),
-    ]
-    .align_y(Alignment::Center)
-    .into()
-}
-
-pub(super) fn notifications_page<'a>(state: &AppState) -> Element<'a, Message> {
-    let mode = state.theme_mode;
-    let prefs = state.account.notifications;
-    page(vec![
-        note(
-            mode,
-            "Notifications are shown by your desktop. Choices are saved on this computer.",
-        ),
-        switch(
-            mode,
-            "Messages",
-            prefs.messages,
-            NotificationPrefs {
-                messages: !prefs.messages,
-                ..prefs
-            },
-        ),
-        switch(
-            mode,
-            "Groups",
-            prefs.groups,
-            NotificationPrefs {
-                groups: !prefs.groups,
-                ..prefs
-            },
-        ),
-        switch(
-            mode,
-            "Show previews",
-            prefs.show_previews,
-            NotificationPrefs {
-                show_previews: !prefs.show_previews,
-                ..prefs
-            },
-        ),
-        switch(
-            mode,
-            "Sounds",
-            prefs.sounds,
-            NotificationPrefs {
-                sounds: !prefs.sounds,
-                ..prefs
-            },
-        ),
-    ])
 }
 
 pub(super) fn shortcuts_page<'a>(mode: ThemeMode) -> Element<'a, Message> {

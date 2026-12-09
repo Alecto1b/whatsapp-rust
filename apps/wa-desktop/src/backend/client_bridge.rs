@@ -40,6 +40,7 @@ mod mute;
 mod names;
 mod older_history;
 mod own_photo;
+mod reaction_alert;
 mod read_receipts;
 mod send;
 mod session_end;
@@ -705,6 +706,8 @@ impl BridgeContext {
                             let store = self.store.clone();
                             let cid = chat_id.clone();
                             let tid = Arc::clone(&target_id);
+                            let alert = (inbound::alerts_user(&inbound.info) && !emoji.is_empty())
+                                .then(|| (chat_id.clone(), Arc::clone(&target_id), emoji.clone()));
                             if let Ok(Ok(reactions)) = tokio::task::spawn_blocking(move || {
                                 store.upsert_reaction(
                                     &cid,
@@ -722,6 +725,15 @@ impl BridgeContext {
                                     message_id: target_id,
                                     reactions,
                                 });
+                                if let Some((chat_id, target_id, emoji)) = alert {
+                                    self.alert_reaction(
+                                        chat_id,
+                                        target_id,
+                                        Arc::clone(&sender_name),
+                                        emoji,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         ExtractedProtoAction::Ignore => {}
