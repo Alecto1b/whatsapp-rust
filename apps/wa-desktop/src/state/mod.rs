@@ -324,6 +324,8 @@ pub struct AppState {
     pub active_details: Option<ChatDetails>,
     people_photos: people_photos::PeoplePhotos,
     person_chats: person_chats::PersonChats,
+    /// The account's synced `setting_unarchiveChats`, `None` until the phone sends it.
+    pub unarchive_chats: Option<bool>,
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
@@ -559,6 +561,7 @@ impl AppState {
             active_details: None,
             people_photos: Default::default(),
             person_chats: Default::default(),
+            unarchive_chats: None,
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),

@@ -41,6 +41,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if !is_archived_view {
         top_items.push(filter_chips_row(state));
     }
+    if is_archived_view && let Some(unarchive_chats) = state.unarchive_chats {
+        top_items.push(archive_note(mode, unarchive_chats));
+    }
 
     if !is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty() {
         top_items.push(archived_banner_row(mode, state.archived_count));
@@ -605,6 +608,28 @@ fn encryption_footer<'a>(mode: ThemeMode) -> Element<'a, Message> {
     .center_x(Length::Fill)
     .padding(spacing::LG)
     .into()
+}
+
+/// The sentence WA Web puts over the archived chats once the phone has synced the setting.
+fn archive_note<'a>(mode: ThemeMode, unarchive_chats: bool) -> Element<'a, Message> {
+    let p = palette(mode);
+    let lead = if unarchive_chats {
+        "These chats are unarchived when new messages are received. To change this experience, go to "
+    } else {
+        "These chats stay archived when new messages are received. To change this experience, go to "
+    };
+    let note = rich_text![
+        span(lead),
+        span("Settings > Chats").font(FONT_MEDIUM),
+        span(" on your phone."),
+    ]
+    .on_link_click(iced::never)
+    .size(typography::CHAT_PREVIEW)
+    .color(p.text_secondary);
+    container(note)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, layout::SIDE_PANEL_INSET]).bottom(spacing::SM))
+        .into()
 }
 
 fn chat_preview_segment<'a>(

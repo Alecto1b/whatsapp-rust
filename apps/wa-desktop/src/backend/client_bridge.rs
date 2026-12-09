@@ -29,6 +29,7 @@ use whatsapp_rust::{
 };
 
 mod account;
+mod archive_setting;
 mod avatars;
 mod dispatch;
 mod inbound;
@@ -87,6 +88,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::PinUpdate,
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
+    EventKind::UnarchiveChatsSettingUpdate,
     EventKind::LockChatUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
@@ -269,6 +271,7 @@ impl BridgeContext {
             Ok(Ok(page)) => {
                 // A pending phone link can open as soon as the first chat page arrives.
                 self.emit_person_chats().await;
+                self.emit_archive_setting().await;
                 self.queue_avatars(&page.chats);
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
@@ -629,6 +632,7 @@ impl BridgeContext {
                                 if let Some((jid, pn)) = push_name_update {
                                     let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                 }
+                                store.unarchive_for_new_message(&msg_clone.chat_id)?;
                                 let summary =
                                     store.upsert_message(&msg_clone, !msg_clone.from_me)?;
                                 store.save_payload(&msg_clone.chat_id, &msg_clone.id, &payload)?;
@@ -809,6 +813,7 @@ impl BridgeContext {
                 };
                 self.emit(BackendEvent::PresenceUpdated { chat_id, presence });
             }
+            Event::UnarchiveChatsSettingUpdate(upd) => self.apply_unarchive_setting(upd).await,
             Event::ArchiveUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let archived = upd.action.archived.unwrap_or(false);
