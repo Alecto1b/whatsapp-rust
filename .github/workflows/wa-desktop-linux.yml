@@ -40,3 +40,8 @@ jobs:
         run: cargo clippy --locked -p wa-desktop --all-targets -- -D warnings
       - name: Run desktop tests
         run: xvfb-run -a cargo test --locked -p wa-desktop
+      - name: Test list rename and recovery
+        run: |
+          cargo test --locked -p whatsapp-rust --lib features::labels::tests
+          cargo test --locked -p whatsapp-rust --lib polls_and_events_carry_the_timer_they_are_sent_with
+          cargo test --locked -p whatsapp-rust-sqlite-storage --test chat_labels_recovery
