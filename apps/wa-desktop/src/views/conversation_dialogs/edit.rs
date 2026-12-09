@@ -43,6 +43,7 @@ pub fn view<'a>(state: &'a AppState, draft: &'a EditDraft) -> Element<'a, Messag
         ..Default::default()
     });
 
+    let enter_is_send = state.account.chats.enter_is_send;
     let input = message_editor(
         mode,
         &draft.input,
@@ -50,7 +51,9 @@ pub fn view<'a>(state: &'a AppState, draft: &'a EditDraft) -> Element<'a, Messag
         "Edit message",
         |action| Message::Edit(EditAction::Input(action)),
     )
-    .key_binding(|press| editor_binding(press, Message::Edit(EditAction::Save)));
+    .key_binding(move |press| {
+        editor_binding(press, Message::Edit(EditAction::Save), enter_is_send)
+    });
 
     let input_row = row![
         container(input)
