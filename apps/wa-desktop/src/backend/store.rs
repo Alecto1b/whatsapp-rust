@@ -559,17 +559,11 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(archive_setting::ARCHIVE_SETTING_SCHEMA_SQL))
-            .and_then(|()| {
-                [
-                    ADD_STATUS_MEDIA_COLUMN_SQL,
-                    archive_setting::ADD_ARCHIVE_RANGE_COLUMN_SQL,
-                ]
-                .iter()
-                .try_for_each(|sql| match conn.batch_execute(sql) {
-                    Err(err) if err.to_string().contains("duplicate column") => Ok(()),
-                    other => other,
-                })
+            .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
+                Err(err) if err.to_string().contains("duplicate column") => Ok(()),
+                other => other,
             })
+            .and_then(|()| archive_setting::add_archive_range_column(&mut conn))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 

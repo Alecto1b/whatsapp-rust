@@ -1,5 +1,6 @@
 use super::UiCacheStore;
 use crate::model::{AppError, ChatId};
+use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Integer, Text};
@@ -11,8 +12,25 @@ CREATE TABLE IF NOT EXISTS archive_setting (
     unarchive_chats INTEGER NOT NULL
 );";
 
-pub(super) const ADD_ARCHIVE_RANGE_COLUMN_SQL: &str =
-    "ALTER TABLE chats ADD COLUMN archive_range_end_ts INTEGER";
+/// Chats archived before the column existed keep their newest stored message as the cutoff, so a
+/// late pre-archive message cannot unarchive them. It runs once, with the column it fills.
+const ADD_ARCHIVE_RANGE_COLUMN_SQL: &str = "
+ALTER TABLE chats ADD COLUMN archive_range_end_ts INTEGER;
+UPDATE chats SET archive_range_end_ts = COALESCE(
+    (SELECT MAX(timestamp) FROM messages WHERE messages.chat_jid = chats.jid),
+    last_message_ts
+) WHERE is_archived = 1;";
+
+pub(super) fn add_archive_range_column(conn: &mut SqliteConnection) -> QueryResult<()> {
+    conn.transaction(|conn| conn.batch_execute(ADD_ARCHIVE_RANGE_COLUMN_SQL))
+        .or_else(|err| {
+            if err.to_string().contains("duplicate column") {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        })
+}
 
 #[derive(QueryableByName)]
 struct SettingRow {
@@ -170,6 +188,50 @@ mod tests {
         assert_eq!(store.unarchive_chats().expect("setting"), Some(true));
         assert!(!store.unarchive_for_new_message(&chat, 50).expect("kept"));
         assert!(store.unarchive_for_new_message(&chat, 101).expect("newer"));
+    }
+
+    #[test]
+    fn chats_archived_before_the_upgrade_keep_their_newest_message_as_the_cutoff() {
+        use diesel::connection::SimpleConnection;
+        use diesel::{Connection, SqliteConnection};
+
+        const NO_MESSAGES: &str = "15550100044@s.whatsapp.net";
+        let path =
+            crate::backend::test_support::temp_dir("archive_setting_upgrade").join("ui_cache.db");
+        {
+            let mut conn =
+                SqliteConnection::establish(&path.to_string_lossy()).expect("pre-upgrade db");
+            conn.batch_execute(super::super::SCHEMA_SQL)
+                .expect("pre-upgrade schema");
+            conn.batch_execute(&format!(
+                "INSERT INTO chats (jid, title, is_archived, last_message_ts)
+                     VALUES ('{CHAT}', 'Maya', 1, 15), ('{NO_MESSAGES}', 'Owen', 1, 30);
+                 INSERT INTO messages (chat_jid, id, sender_jid, sender_name, timestamp, content_kind)
+                     VALUES ('{CHAT}', 'a', '{CHAT}', 'Maya', 10, 'text'),
+                            ('{CHAT}', 'b', '{CHAT}', 'Maya', 20, 'text');"
+            ))
+            .expect("pre-upgrade rows");
+        }
+        drop(UiCacheStore::open(&path).expect("upgrade"));
+        let store = UiCacheStore::open(&path).expect("reopen");
+        let chat = ChatId::from(CHAT);
+        let no_messages = ChatId::from(NO_MESSAGES);
+
+        assert!(!store.unarchive_for_new_message(&chat, 18).expect("late"));
+        assert!(is_archived(&store, &chat));
+        assert!(store.unarchive_for_new_message(&chat, 21).expect("newer"));
+        assert!(!is_archived(&store, &chat));
+
+        assert!(
+            !store
+                .unarchive_for_new_message(&no_messages, 25)
+                .expect("late")
+        );
+        assert!(
+            store
+                .unarchive_for_new_message(&no_messages, 31)
+                .expect("newer")
+        );
     }
 
     #[test]
