@@ -4,7 +4,7 @@ use crate::backend::api::FeatureEvent;
 use crate::backend::pins::{KeepUpdate, PinChange, PinState, PinTarget, PinUpdate};
 use crate::model::{AppError, ChatId};
 use std::sync::Arc;
-use wacore_binary::Jid;
+use wacore_binary::{Jid, JidExt};
 use whatsapp_rust::{MessageId, MessageRef};
 
 impl BridgeContext {
