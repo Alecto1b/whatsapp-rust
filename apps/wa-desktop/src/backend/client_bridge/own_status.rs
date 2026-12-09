@@ -7,6 +7,8 @@ use wacore_binary::Jid;
 use waproto::whatsapp as wa;
 use whatsapp_rust::{Client, MessageId, StatusPrivacySetting, StatusSendOptions};
 
+const UNKNOWN_AUDIENCE: &str = "This status update was posted from another device. Delete it there, because this computer doesn't know who received it.";
+
 fn send_options(
     audience: Option<&wa::sync_action_value::StatusPrivacyAction>,
 ) -> StatusSendOptions {
@@ -40,27 +42,23 @@ impl BridgeContext {
         Ok((recipients, send_options(audience.as_deref())))
     }
 
-    /// A status posted from this device is revoked for the people it went to. One posted
-    /// from the phone goes to today's audience, the only one known here.
+    /// The revoke must reach the people the status went to, which only this device knows for
+    /// a status it posted. One posted from another device stays, rather than vanishing here
+    /// while a viewer the privacy setting has since excluded keeps it.
     pub(super) async fn delete_own_status(&self, status_id: Arc<str>) -> Result<(), AppError> {
+        let id = Arc::clone(&status_id);
+        let recipients: Vec<Jid> = self
+            .with_store(move |store| store.status_audience(&id))
+            .await?
+            .ok_or_else(|| AppError::Backend(UNKNOWN_AUDIENCE.to_string()))?
+            .iter()
+            .filter_map(|jid| jid.parse::<Jid>().ok())
+            .collect();
         let client = self.connected()?;
         let own = self
             .own_jid_string()
             .ok_or_else(|| AppError::Backend("Not connected".to_string()))?;
-        let id = Arc::clone(&status_id);
-        let stored = self
-            .with_store(move |store| store.status_audience(&id))
-            .await?;
-        let (recipients, options) = match stored {
-            Some(recipients) => (
-                recipients
-                    .iter()
-                    .filter_map(|jid| jid.parse::<Jid>().ok())
-                    .collect(),
-                send_options(client.status().audience().as_deref()),
-            ),
-            None => self.status_audience_now(&client).await?,
-        };
+        let options = send_options(client.status().audience().as_deref());
         let message_id = MessageId::new(status_id.as_ref()).map_err(send_failed)?;
         client
             .status()
@@ -75,5 +73,35 @@ impl BridgeContext {
             self.emit(BackendEvent::StatusRemoved(status_id));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::session_end::tests::{linked_account, run};
+    use super::UNKNOWN_AUDIENCE;
+    use crate::model::BackendEvent;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_status_posted_elsewhere_is_kept_because_its_audience_is_unknown_here() {
+        let account = linked_account("status_unknown_audience");
+
+        let result = run(account.ctx.delete_own_status(Arc::from("s-1")));
+
+        assert!(
+            matches!(&result, Err(error) if error.to_string().contains(UNKNOWN_AUDIENCE)),
+            "{result:?}"
+        );
+        assert_eq!(
+            account.ctx.store.load_statuses(0).expect("statuses").len(),
+            1
+        );
+        assert!(
+            !account
+                .drain()
+                .iter()
+                .any(|event| matches!(event, BackendEvent::StatusRemoved(_)))
+        );
     }
 }
