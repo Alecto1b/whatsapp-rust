@@ -712,5 +712,24 @@ fn render_new_chat_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+
+        for (chat, name) in [(CHAT_MAYA, "contact"), (CHAT_RUST_CORE, "group")] {
+            let mut info = sized_demo_state("parity_message_info", theme, false, size);
+            let _ = info.update(Message::SelectChat(ChatId::from(chat)));
+            let sent = info
+                .messages
+                .iter()
+                .rev()
+                .find(|message| crate::state::message_info::can_open_info(message))
+                .map(|message| Arc::clone(&message.id));
+            if let Some(id) = sent {
+                let _ = info.update(Message::OpenMessageInfo(id));
+            }
+            let path = dir.join(format!(
+                "message_info_{name}_{}x{}_{theme_name}.png",
+                size.0, size.1
+            ));
+            render_png(&info, size, &path).expect("render");
+        }
     }
 }

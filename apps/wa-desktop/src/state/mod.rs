@@ -14,6 +14,7 @@ mod feature_events;
 pub mod floating_date;
 pub(crate) mod media_send;
 pub mod media_viewer;
+pub mod message_info;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
@@ -229,6 +230,7 @@ pub enum Message {
     MediaViewer(media_viewer::ViewerAction),
     ToggleRightDrawer(RightDrawerMode),
     SwitchSecurityCode,
+    OpenMessageInfo(Arc<str>),
     SetChatTimer(ChatId, crate::backend::api::DisappearingTimer),
     SearchInChatChanged(String),
     SubmitSearchInChat,
@@ -319,6 +321,7 @@ pub struct AppState {
     pub new_chat_query: String,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
+    message_info: Option<message_info::OpenMessageInfo>,
     pending_chat_timers: HashMap<ChatId, crate::backend::api::DisappearingTimer>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
@@ -554,6 +557,7 @@ impl AppState {
             new_chat_query: String::new(),
             number_lookup: None,
             security_code: None,
+            message_info: None,
             pending_chat_timers: HashMap::new(),
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
@@ -999,6 +1003,7 @@ impl AppState {
             Message::Video(action) => self.handle_video(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
             Message::SwitchSecurityCode => self.switch_security_code(),
+            Message::OpenMessageInfo(message_id) => self.show_message_info(message_id),
             Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
@@ -1393,7 +1398,10 @@ impl AppState {
         self.library.media_index = None;
         if matches!(
             self.right_drawer,
-            RightDrawerMode::Media | RightDrawerMode::Encryption | RightDrawerMode::Disappearing
+            RightDrawerMode::Media
+                | RightDrawerMode::Encryption
+                | RightDrawerMode::Disappearing
+                | RightDrawerMode::MessageInfo
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }

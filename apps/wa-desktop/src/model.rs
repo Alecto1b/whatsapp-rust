@@ -163,6 +163,7 @@ pub enum RightDrawerMode {
     Media,
     Disappearing,
     Encryption,
+    MessageInfo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -281,6 +282,30 @@ pub enum ReceiptStatus {
     Read,
     Played,
     Failed,
+}
+
+/// When one recipient got, read and played one of our messages, in unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipientReceipt {
+    pub recipient: ChatId,
+    pub delivered_at: Option<i64>,
+    pub read_at: Option<i64>,
+    pub played_at: Option<i64>,
+}
+
+impl RecipientReceipt {
+    /// Reading implies delivery and playing implies reading, even when the
+    /// earlier receipt never arrived.
+    pub fn reached(&self, status: ReceiptStatus) -> bool {
+        let played = self.played_at.is_some();
+        let read = played || self.read_at.is_some();
+        match status {
+            ReceiptStatus::Played => played,
+            ReceiptStatus::Read => read,
+            ReceiptStatus::Delivered => read || self.delivered_at.is_some(),
+            ReceiptStatus::Pending | ReceiptStatus::Sent | ReceiptStatus::Failed => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,266 @@
+use super::UiCacheStore;
+use crate::model::{AppError, ChatId, ReceiptStatus, RecipientReceipt};
+use diesel::prelude::*;
+use diesel::sql_query;
+use diesel::sql_types::{BigInt, Nullable, Text};
+
+/// When each recipient got, read and played one of our messages, for Message info.
+pub(super) const RECEIPTS_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS message_receipts (
+    chat_jid TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    delivered_at INTEGER,
+    read_at INTEGER,
+    played_at INTEGER,
+    PRIMARY KEY (chat_jid, message_id, recipient)
+) WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_receipts_gone AFTER DELETE ON messages
+BEGIN
+    DELETE FROM message_receipts WHERE chat_jid = OLD.chat_jid AND message_id = OLD.id;
+END;";
+
+#[derive(QueryableByName)]
+struct ReceiptRow {
+    #[diesel(sql_type = Text)]
+    recipient: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    delivered_at: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    read_at: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    played_at: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct CountRow {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
+}
+
+/// One recipient's receipt, counted only for our own messages.
+#[derive(Debug, Clone, Copy)]
+pub struct ReceiptFrom<'a> {
+    pub chat_id: &'a ChatId,
+    pub message_id: &'a str,
+    pub recipient: &'a str,
+    pub status: ReceiptStatus,
+    pub at: i64,
+}
+
+fn column_of(status: ReceiptStatus) -> Option<&'static str> {
+    match status {
+        ReceiptStatus::Delivered => Some("delivered_at"),
+        ReceiptStatus::Read => Some("read_at"),
+        ReceiptStatus::Played => Some("played_at"),
+        ReceiptStatus::Pending | ReceiptStatus::Sent | ReceiptStatus::Failed => None,
+    }
+}
+
+impl UiCacheStore {
+    /// Keeps the first time of each kind, so a repeated receipt changes nothing.
+    /// Returns whether the recipient's row changed.
+    pub fn record_receipt(&self, receipt: ReceiptFrom<'_>) -> Result<bool, AppError> {
+        let Some(column) = column_of(receipt.status) else {
+            return Ok(false);
+        };
+        let mut conn = self.conn()?;
+        let changed = sql_query(format!(
+            "INSERT INTO message_receipts (chat_jid, message_id, recipient, {column})
+             SELECT chat_jid, id, ?3, ?4 FROM messages
+             WHERE chat_jid = ?1 AND id = ?2 AND from_me = 1
+             ON CONFLICT(chat_jid, message_id, recipient)
+             DO UPDATE SET {column} = excluded.{column} WHERE {column} IS NULL"
+        ))
+        .bind::<Text, _>(receipt.chat_id.as_str())
+        .bind::<Text, _>(receipt.message_id)
+        .bind::<Text, _>(receipt.recipient)
+        .bind::<BigInt, _>(receipt.at)
+        .execute(&mut conn)
+        .map_err(|e| AppError::Database(format!("record_receipt: {e}")))?;
+        Ok(changed > 0)
+    }
+
+    pub fn message_receipts(
+        &self,
+        chat_id: &ChatId,
+        message_id: &str,
+    ) -> Result<Vec<RecipientReceipt>, AppError> {
+        let mut conn = self.conn()?;
+        let rows: Vec<ReceiptRow> = sql_query(
+            "SELECT recipient, delivered_at, read_at, played_at FROM message_receipts
+             WHERE chat_jid = ?1 AND message_id = ?2 ORDER BY recipient",
+        )
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Text, _>(message_id)
+        .load(&mut conn)
+        .map_err(|e| AppError::Database(format!("message_receipts: {e}")))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| RecipientReceipt {
+                recipient: ChatId::new(row.recipient),
+                delivered_at: row.delivered_at,
+                read_at: row.read_at,
+                played_at: row.played_at,
+            })
+            .collect())
+    }
+
+    /// Group members other than us; `None` while the member list is unknown.
+    pub fn other_member_count(
+        &self,
+        chat_id: &ChatId,
+        own_users: &[String],
+    ) -> Result<Option<u32>, AppError> {
+        let mut conn = self.conn()?;
+        let own = |index: usize| own_users.get(index).map_or("", String::as_str);
+        let rows: CountRow = sql_query(
+            "SELECT COUNT(*) AS count FROM group_participants
+             WHERE group_jid = ?1
+               AND substr(participant_jid, 1, instr(participant_jid, '@') - 1) NOT IN (?2, ?3)",
+        )
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Text, _>(own(0))
+        .bind::<Text, _>(own(1))
+        .get_result(&mut conn)
+        .map_err(|e| AppError::Database(format!("other_member_count: {e}")))?;
+        let known: CountRow =
+            sql_query("SELECT COUNT(*) AS count FROM group_participants WHERE group_jid = ?1")
+                .bind::<Text, _>(chat_id.as_str())
+                .get_result(&mut conn)
+                .map_err(|e| AppError::Database(format!("other_member_count: {e}")))?;
+        if known.count == 0 {
+            return Ok(None);
+        }
+        Ok(u32::try_from(rows.count).ok())
+    }
+}
+
+/// WA Web turns a group message's ticks blue only once every member read it.
+pub fn group_receipt(receipts: &[RecipientReceipt], members: u32) -> ReceiptStatus {
+    let reached = |status: ReceiptStatus| {
+        let count = receipts
+            .iter()
+            .filter(|receipt| receipt.reached(status))
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX) >= members
+    };
+    if reached(ReceiptStatus::Read) {
+        ReceiptStatus::Read
+    } else if reached(ReceiptStatus::Delivered) {
+        ReceiptStatus::Delivered
+    } else {
+        ReceiptStatus::Sent
+    }
+}
+
+#[cfg(test)]
+#[derive(QueryableByName)]
+struct IntRow {
+    #[diesel(sql_type = diesel::sql_types::Integer)]
+    value: i32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::store::tests::sample_msg;
+
+    const CHAT: &str = "15550100001@s.whatsapp.net";
+
+    fn store_with_own_message(id: &str) -> UiCacheStore {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        store
+            .upsert_message(&sample_msg(CHAT, id, 100, true, "hello"), false)
+            .expect("message");
+        store
+    }
+
+    fn receipt<'a>(
+        chat_id: &'a ChatId,
+        recipient: &'a str,
+        status: ReceiptStatus,
+        at: i64,
+    ) -> ReceiptFrom<'a> {
+        ReceiptFrom {
+            chat_id,
+            message_id: "m1",
+            recipient,
+            status,
+            at,
+        }
+    }
+
+    #[test]
+    fn each_kind_of_receipt_keeps_the_first_time_it_arrived() {
+        let store = store_with_own_message("m1");
+        let chat = ChatId::from(CHAT);
+        assert!(
+            store
+                .record_receipt(receipt(&chat, CHAT, ReceiptStatus::Delivered, 110))
+                .expect("delivered")
+        );
+        assert!(
+            !store
+                .record_receipt(receipt(&chat, CHAT, ReceiptStatus::Delivered, 120))
+                .expect("again")
+        );
+        assert!(
+            store
+                .record_receipt(receipt(&chat, CHAT, ReceiptStatus::Read, 130))
+                .expect("read")
+        );
+
+        let receipts = store.message_receipts(&chat, "m1").expect("receipts");
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].delivered_at, Some(110));
+        assert_eq!(receipts[0].read_at, Some(130));
+        assert_eq!(receipts[0].played_at, None);
+    }
+
+    #[test]
+    fn receipts_for_messages_we_did_not_send_or_deleted_are_not_kept() {
+        let store = store_with_own_message("m1");
+        let chat = ChatId::from(CHAT);
+        store
+            .upsert_message(&sample_msg(CHAT, "theirs", 100, false, "hi"), false)
+            .expect("incoming");
+        let theirs = ReceiptFrom {
+            message_id: "theirs",
+            ..receipt(&chat, CHAT, ReceiptStatus::Read, 110)
+        };
+        assert!(!store.record_receipt(theirs).expect("incoming read"));
+
+        store
+            .record_receipt(receipt(&chat, CHAT, ReceiptStatus::Read, 110))
+            .expect("read");
+        store.delete_message(&chat, "m1").expect("delete");
+        let mut conn = store.conn().expect("conn");
+        let left: IntRow = sql_query("SELECT COUNT(*) AS value FROM message_receipts")
+            .get_result(&mut conn)
+            .expect("count");
+        assert_eq!(left.value, 0);
+    }
+
+    #[test]
+    fn a_group_message_turns_read_only_once_every_member_read_it() {
+        let read = |recipient: &str, read_at: Option<i64>| RecipientReceipt {
+            recipient: ChatId::from(recipient),
+            delivered_at: Some(1),
+            read_at,
+            played_at: None,
+        };
+        let one_read = [
+            read("15550100002@s.whatsapp.net", Some(5)),
+            read("15550100003@s.whatsapp.net", None),
+        ];
+        assert_eq!(group_receipt(&one_read, 2), ReceiptStatus::Delivered);
+        assert_eq!(group_receipt(&one_read[..1], 2), ReceiptStatus::Sent);
+        let both = [
+            read("15550100002@s.whatsapp.net", Some(5)),
+            read("15550100003@s.whatsapp.net", Some(6)),
+        ];
+        assert_eq!(group_receipt(&both, 2), ReceiptStatus::Read);
+    }
+}
