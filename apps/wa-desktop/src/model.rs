@@ -1,6 +1,6 @@
 use crate::backend::api::{FeatureCommand, FeatureEvent};
 use crate::backend::calls::{CallCommand, CallEvent};
-use crate::backend::inline_thumbnail::InlineThumbnail;
+use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -68,6 +68,7 @@ pub enum Popup {
     ChatMenu,
     AttachMenu,
     EmojiPanel,
+    CaptionEmoji,
     MessageMenu(Arc<str>),
     ReactionPicker(Arc<str>),
     Reactions(Arc<str>),
@@ -486,8 +487,47 @@ pub struct PollOptionView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::backend::inline_thumbnail::deserialize_link_thumbnail"
+    )]
+    pub thumbnail: Option<LinkThumbnail>,
+}
+
+impl LinkPreview {
+    /// Only web links open from a card: the sender chooses the URL.
+    fn web_url(&self) -> Option<url::Url> {
+        let raw = self.url.trim();
+        let parsed = if raw.starts_with("www.") {
+            url::Url::parse(&format!("https://{raw}"))
+        } else {
+            url::Url::parse(raw)
+        }
+        .ok()?;
+        matches!(parsed.scheme(), "http" | "https").then_some(parsed)
+    }
+
+    pub fn open_url(&self) -> Option<String> {
+        self.web_url().map(String::from)
+    }
+
+    pub fn site(&self) -> Option<String> {
+        self.web_url()?.host_str().map(ToOwned::to_owned)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MessageContent {
     Text(String),
+    Link {
+        text: String,
+        preview: Box<LinkPreview>,
+    },
     Media {
         attachment: Box<MediaAttachment>,
         caption: Option<String>,
@@ -562,6 +602,8 @@ pub struct ChatDetails {
     pub participants: Vec<GroupParticipantInfo>,
     pub shared_media_thumbs: Vec<MediaThumbItem>,
     pub shared_media_count: u32,
+    /// False in a group whose settings only admins may change when the user is not one.
+    pub can_change_settings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

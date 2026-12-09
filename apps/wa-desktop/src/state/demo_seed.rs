@@ -1726,6 +1726,7 @@ fn populate_demo_details(
             ],
             shared_media_thumbs: rc_thumbs,
             shared_media_count: rc_media_count,
+            can_change_settings: true,
         },
     );
 
@@ -1778,6 +1779,7 @@ fn populate_demo_details(
             ],
             shared_media_thumbs: cy_thumbs,
             shared_media_count: cy_media_count,
+            can_change_settings: true,
         },
     );
 
@@ -1830,6 +1832,7 @@ fn populate_demo_details(
             ],
             shared_media_thumbs: dg_thumbs,
             shared_media_count: dg_media_count,
+            can_change_settings: true,
         },
     );
 
@@ -1875,6 +1878,7 @@ fn populate_demo_details(
             ],
             shared_media_thumbs: hl_thumbs,
             shared_media_count: hl_media_count,
+            can_change_settings: true,
         },
     );
 
@@ -1920,6 +1924,7 @@ fn populate_demo_details(
             ],
             shared_media_thumbs: bc_thumbs,
             shared_media_count: bc_media_count,
+            can_change_settings: true,
         },
     );
 
@@ -1956,6 +1961,7 @@ fn populate_demo_details(
             ],
             shared_media_thumbs: oa_thumbs,
             shared_media_count: oa_media_count,
+            can_change_settings: true,
         },
     );
 
@@ -2045,6 +2051,7 @@ fn populate_demo_details(
                 participants: Vec::new(),
                 shared_media_thumbs: thumbs,
                 shared_media_count: media_count,
+                can_change_settings: true,
             },
         );
     }
@@ -2153,7 +2160,9 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
         return true;
     }
     match &msg.content {
-        MessageContent::Text(body) => body.to_lowercase().contains(needle_lower),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            body.to_lowercase().contains(needle_lower)
+        }
         MessageContent::Media {
             attachment,
             caption,

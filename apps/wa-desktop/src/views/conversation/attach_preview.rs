@@ -2,17 +2,23 @@
 //! measured against WA Web at 1440 x 900.
 
 use super::{document_extension, file_badge, format_file_size, medium_font};
-use crate::model::{MediaQuality, ThemeMode};
+use crate::model::{MediaQuality, Popup, ThemeMode};
 use crate::state::attach_preview::{AttachPreview, PreviewAction, PreviewItem, PreviewPrompt};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
+use crate::views::emoji_panel;
 use crate::views::popover::{Anchor, popover};
 use iced::border::{self, Border};
 use iced::widget::{
     button, column, container, hover, image, opaque, row, scrollable, space, stack, svg, text,
     text_input, tooltip,
 };
-use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, color};
+use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Size, color};
+
+/// WA Web's emoji icon sits 16 px inside the caption field's right edge.
+const CAPTION_EMOJI_ICON: f32 = 24.0;
+const CAPTION_EMOJI_INSET: f32 = 16.0;
+const CAPTION_EMOJI_CLEARANCE: f32 = CAPTION_EMOJI_INSET + CAPTION_EMOJI_ICON + 8.0;
 
 const PHOTO_TOOLBAR_HEIGHT: f32 = 70.0;
 const DOCUMENT_TOOLBAR_HEIGHT: f32 = 60.0;
@@ -94,9 +100,10 @@ fn colors(mode: ThemeMode) -> Colors {
 }
 
 pub(in crate::views) fn view<'a>(
-    mode: ThemeMode,
+    state: &'a AppState,
     preview: &'a AttachPreview,
 ) -> Element<'a, Message> {
+    let mode = state.theme_mode;
     let c = colors(mode);
     let Some(item) = preview.current() else {
         return space().into();
@@ -109,7 +116,7 @@ pub(in crate::views) fn view<'a>(
     container(column![
         toolbar(mode, preview, item),
         body(mode, item),
-        caption_row(mode, item),
+        caption_row(state, item),
         divider,
         footer(mode, preview),
     ])
@@ -304,14 +311,15 @@ fn no_preview_card<'a>(mode: ThemeMode, item: &'a PreviewItem) -> Element<'a, Me
     .into()
 }
 
-fn caption_row<'a>(mode: ThemeMode, item: &'a PreviewItem) -> Element<'a, Message> {
+fn caption_row<'a>(state: &'a AppState, item: &'a PreviewItem) -> Element<'a, Message> {
+    let mode = state.theme_mode;
     let p = palette(mode);
     let c = colors(mode);
     let input = text_input("Add a caption", &item.caption)
         .on_input(|value| act(PreviewAction::CaptionChanged(value)))
         .on_submit(act(PreviewAction::Send))
         .size(CAPTION_TEXT)
-        .padding(Padding::from([11.0, 16.0]))
+        .padding(Padding::from([11.0, 16.0]).right(CAPTION_EMOJI_CLEARANCE))
         .style(move |_theme, _status| text_input::Style {
             background: Background::Color(c.caption),
             border: border::rounded(CAPTION_RADIUS),
@@ -325,7 +333,16 @@ fn caption_row<'a>(mode: ThemeMode, item: &'a PreviewItem) -> Element<'a, Messag
     } else {
         DOCUMENT_CAPTION_WIDTH
     };
-    let field = container(input).width(Length::Fixed(width));
+    let field = container(stack![
+        input,
+        container(caption_emoji(state))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Center)
+            .padding(Padding::ZERO.right(CAPTION_EMOJI_INSET)),
+    ])
+    .width(Length::Fixed(width));
     let content: Element<'a, Message> = if item.can_view_once() {
         row![
             field,
@@ -363,6 +380,28 @@ fn view_once_button<'a>(mode: ThemeMode, on: bool) -> Element<'a, Message> {
         tooltip::Position::Top,
     )
     .gap(8.0)
+    .into()
+}
+
+fn caption_emoji(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let open = state.popup == Popup::CaptionEmoji;
+    let glyph = button(icon(
+        Icon::Emoji,
+        CAPTION_EMOJI_ICON,
+        palette(mode).text_secondary,
+    ))
+    .padding(0)
+    .style(styles::icon_button(mode))
+    .on_press(Message::TogglePopup(Popup::CaptionEmoji));
+    let window = Size::new(state.window_width, state.window_height);
+    popover(
+        glyph,
+        open.then(|| emoji_panel::caption_view(state, window)),
+        Anchor::Above,
+        emoji_panel::panel_size(window).width,
+    )
+    .reveal(state.motion.menu())
     .into()
 }
 

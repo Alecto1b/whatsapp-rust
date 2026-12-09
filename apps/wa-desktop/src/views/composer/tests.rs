@@ -125,7 +125,7 @@ fn a_recording_replaces_the_input_with_a_timer() {
 #[test]
 fn the_attach_menu_opens_the_chosen_dialog() {
     fn menu(state: &AppState) -> Element<'_, Message> {
-        attach_menu::view(state.theme_mode)
+        attach_menu::view(state.theme_mode, 1.0)
     }
     let mut state = demo_state("composer_attach");
     state.popup = Popup::AttachMenu;

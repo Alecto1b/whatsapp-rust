@@ -8,7 +8,7 @@ mod connection_banner;
 pub mod conversation;
 mod conversation_dialogs;
 mod dialogs;
-mod disappearing_drawer;
+pub(crate) mod disappearing_drawer;
 mod ellipsis;
 mod emoji_panel;
 mod empty_shortcuts;
@@ -28,6 +28,7 @@ mod parity;
 #[cfg(test)]
 mod parity_motion;
 mod popover;
+mod press;
 mod rich_text;
 pub mod secondary;
 pub mod settings;
@@ -377,7 +378,7 @@ pub(super) fn single_line(raw: &str) -> String {
 
 pub(super) fn message_preview_text(content: &MessageContent) -> String {
     match content {
-        MessageContent::Text(body) => body.clone(),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => body.clone(),
         MessageContent::Media {
             attachment,
             caption,

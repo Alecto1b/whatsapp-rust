@@ -6,6 +6,19 @@ It is built on [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) by [ox
 
 ## Run
 
+### Linux build prerequisite
+
+Building or testing the desktop app requires the ALSA development files. On Debian and Ubuntu, install them before running Cargo:
+
+```bash
+sudo apt install pkg-config libasound2-dev
+pkg-config --modversion alsa
+```
+
+If Cargo reports `Package 'alsa' was not found`, make sure the `pkg-config` command prints an ALSA version. The runtime library alone does not provide `alsa.pc`.
+
+### Launch
+
 ```bash
 cargo run --release -p wa-desktop
 ```
