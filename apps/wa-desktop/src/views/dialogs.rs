@@ -29,6 +29,7 @@ pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
         LibraryDialog::EditList(list_id) => edit_list(mode, list_id, &state.library.new_list_name),
         LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
         LibraryDialog::Mute(dialog) => mute_dialog(mode, dialog),
+        LibraryDialog::MessageAdmin => admin_picker(state),
     })
 }
 
@@ -360,6 +361,45 @@ fn picker_row(mode: ThemeMode, chat: &ChatSummary) -> Element<'_, Message> {
     .into()
 }
 
+/// WA Web's "Message admin" contacts modal, offered when a group has several admins.
+fn admin_picker(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let rows = state.group_admins().into_iter().map(|(admin, name)| {
+        let photo = state
+            .photo_of(admin.as_str())
+            .map(std::path::Path::to_path_buf);
+        button(
+            row![
+                avatar(
+                    mode,
+                    AvatarSubject::Person,
+                    photo.as_deref(),
+                    layout::AVATAR_HEADER,
+                ),
+                ellipsis(&name, typography::CHAT_TITLE, palette(mode).text_primary),
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(spacing::SM)
+        .style(styles::chat_row(mode, false))
+        .on_press(Message::MessageAdminPicked(admin, Arc::clone(&name)))
+        .into()
+    });
+    modal(
+        mode,
+        "Message admin",
+        column![
+            scrollable(column(rows))
+                .height(Length::Shrink)
+                .style(styles::scrollbar(mode)),
+            close_row(mode, "Cancel"),
+        ]
+        .spacing(spacing::MD),
+    )
+}
+
 fn chat_picker<'a>(
     state: &'a AppState,
     purpose: PickPurpose,
@@ -522,5 +562,26 @@ mod tests {
             state.calls.state().info().map(|info| &info.peer),
             Some(&target)
         );
+    }
+
+    #[test]
+    fn clicking_an_admin_in_the_message_admin_picker_picks_that_admin() {
+        let (mut state, _) = test_state("admin_picker");
+        let _ = state.update(Message::SelectChat(ChatId::from(
+            crate::state::demo_seed::CHAT_CYCLING,
+        )));
+        state.library.dialog = Some(LibraryDialog::MessageAdmin);
+        let picker = view(&state).expect("message admin picker");
+        let mut ui = iced_test::simulator(picker);
+        assert!(ui.find("Message admin").is_ok());
+
+        ui.click("Clara Reyes").expect("Clara Reyes");
+
+        let picked: Vec<_> = ui.into_messages().collect();
+        assert!(matches!(
+            picked.as_slice(),
+            [Message::MessageAdminPicked(admin, _)]
+                if admin.as_str() == crate::state::demo_seed::CHAT_CLARA
+        ));
     }
 }

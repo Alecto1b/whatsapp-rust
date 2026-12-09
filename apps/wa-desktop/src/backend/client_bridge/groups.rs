@@ -6,10 +6,21 @@ use crate::backend::api::{
 use crate::model::{AppError, BackendEvent, ChatId};
 use std::sync::Arc;
 use wacore_binary::Jid;
+use whatsapp_rust::features::GroupError;
 use whatsapp_rust::{
-    GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions, GroupSubject,
-    MemberAddMode, MembershipApprovalMode, ParticipantChangeResponse, PreviousDescription,
+    ErrorChainExt, GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions,
+    GroupSubject, MemberAddMode, MembershipApprovalMode, ParticipantChangeResponse,
+    PreviousDescription,
 };
+
+/// The server answers a metadata query with 403 for a group the account is no longer in,
+/// which whatsmeow also reads as `ErrNotInGroup`.
+pub(super) fn refused_as_non_member(err: &GroupError) -> bool {
+    err.server_rejection()
+        .is_some_and(|rejection| rejection.code == NOT_A_MEMBER)
+}
+
+const NOT_A_MEMBER: u16 = 403;
 
 /// `own` holds this account's phone and hidden addresses, either of which a participant entry may use.
 pub(super) fn group_controls(meta: &GroupMetadata, own: &[Option<Jid>]) -> GroupControls {

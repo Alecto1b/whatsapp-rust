@@ -1,4 +1,5 @@
 mod attach_menu;
+mod compose_notice;
 mod recording_bar;
 mod selection_bar;
 #[cfg(test)]
@@ -31,6 +32,9 @@ const INPUT_PADDING_Y: f32 = (BUTTON_SIZE - INPUT_LINE_HEIGHT) / 2.0;
 pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(selection) = &state.selection {
         return selection_bar::view(state, selection);
+    }
+    if let Some(block) = state.compose_block() {
+        return compose_notice::view(state, block);
     }
     let mode = state.theme_mode;
     if let Some(bar) = recording_bar::view(state) {

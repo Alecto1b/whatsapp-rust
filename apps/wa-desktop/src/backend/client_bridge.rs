@@ -1029,8 +1029,17 @@ impl BridgeContext {
         let Some(ref client) = self.client else {
             return;
         };
-        let Ok(meta) = client.groups().fetch_metadata(group_jid).await else {
-            return;
+        let meta = match client.groups().fetch_metadata(group_jid).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                if groups::refused_as_non_member(&err) {
+                    self.emit_group(crate::backend::api::GroupEvent::Controls {
+                        chat_id: chat_id.clone(),
+                        controls: crate::backend::api::GroupControls::default(),
+                    });
+                }
+                return;
+            }
         };
         let participants: Vec<GroupParticipantInfo> = meta
             .participants

@@ -717,6 +717,54 @@ fn render_new_chat_snapshots() {
 
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_compose_block_snapshots() {
+    use crate::backend::api::{FeatureEvent, GroupControls, GroupEvent};
+    use crate::model::BackendEvent;
+    use crate::state::chats::LibraryDialog;
+    use crate::state::demo_seed::{CHAT_CYCLING, DEMO_SELF_JID};
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let controls = |state: &mut AppState, me: Option<Arc<str>>| {
+        let event = GroupEvent::Controls {
+            chat_id: ChatId::from(CHAT_CYCLING),
+            controls: GroupControls {
+                announce: true,
+                me,
+                ..GroupControls::default()
+            },
+        };
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
+            Box::new(FeatureEvent::Group(event)),
+        ))));
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let shot = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let mut state = sized_demo_state("parity_admins_only", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CYCLING)));
+        controls(&mut state, Some(Arc::from(DEMO_SELF_JID)));
+        shot(&state, "compose_admins_only");
+        state.library.dialog = Some(LibraryDialog::MessageAdmin);
+        shot(&state, "compose_message_admin");
+        state.library.dialog = None;
+        if let Some(details) = state.active_details.as_mut() {
+            details
+                .participants
+                .retain(|member| member.jid.as_ref() != DEMO_SELF_JID);
+        }
+        shot(&state, "compose_left_group");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_group_snapshots() {
     use crate::model::Popup;
     use crate::state::groups::GroupAction;

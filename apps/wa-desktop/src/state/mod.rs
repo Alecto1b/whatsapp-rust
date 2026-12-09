@@ -5,6 +5,7 @@ mod chat_timer;
 pub mod chat_window;
 pub mod chats;
 pub mod compose;
+pub mod compose_access;
 mod demo_actions;
 pub mod demo_seed;
 pub mod desktop;
@@ -220,6 +221,8 @@ pub enum Message {
     NewChatQueryChanged(String),
     NumberLookupDue(String),
     StartChat(ChatId, Arc<str>),
+    MessageAdmin,
+    MessageAdminPicked(ChatId, Arc<str>),
     SendReaction { message_id: Arc<str>, emoji: String },
     RevokeMessage(Arc<str>),
     DeleteMessageForMe(Arc<str>),
@@ -979,6 +982,11 @@ impl AppState {
             Message::NewChatQueryChanged(query) => return self.new_chat_query_changed(query),
             Message::NumberLookupDue(digits) => self.number_lookup_due(digits),
             Message::StartChat(chat_id, title) => return self.open_chat_with(chat_id, title),
+            Message::MessageAdmin => return self.message_admin(),
+            Message::MessageAdminPicked(admin, name) => {
+                self.library.dialog = None;
+                return self.open_chat_with(admin, name);
+            }
             Message::SendReaction { message_id, emoji } => {
                 self.handle_send_reaction(message_id, emoji);
             }

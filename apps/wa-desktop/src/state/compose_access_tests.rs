@@ -1,0 +1,116 @@
+use super::ComposeBlock;
+use crate::backend::api::{GroupControls, GroupEvent};
+use crate::model::{ChatId, ThemeMode};
+use crate::state::chats::LibraryDialog;
+use crate::state::demo_seed::{CHAT_CLARA, CHAT_CYCLING, CHAT_OWEN, CHAT_RUST_CORE, DEMO_SELF_JID};
+use crate::state::groups::tests::{group_event, live, press, shows};
+use crate::state::{AppState, Message};
+use crate::views::test_support::demo_state_with;
+use std::sync::Arc;
+
+fn open(label: &str, chat: &str) -> AppState {
+    let mut state = demo_state_with(label, ThemeMode::Dark, false);
+    let _ = state.update(Message::SelectChat(ChatId::from(chat)));
+    state
+}
+
+fn admins_only(state: &mut AppState, chat: &str, i_am_admin: bool) {
+    group_event(
+        state,
+        GroupEvent::Controls {
+            chat_id: ChatId::from(chat),
+            controls: GroupControls {
+                i_am_admin,
+                me: Some(Arc::from(DEMO_SELF_JID)),
+                announce: true,
+                ..GroupControls::default()
+            },
+        },
+    );
+}
+
+#[test]
+fn a_member_who_is_not_an_admin_gets_the_notice_instead_of_the_composer() {
+    let mut state = open("admins-only-member", CHAT_CYCLING);
+    let _ = live(&mut state, "admins-only-member-live");
+    assert!(state.compose_block().is_none());
+    assert!(!shows(&state, " can send messages"));
+
+    admins_only(&mut state, CHAT_CYCLING, false);
+
+    assert_eq!(state.compose_block(), Some(ComposeBlock::AdminsOnly));
+    assert!(shows(&state, " can send messages"));
+}
+
+#[test]
+fn an_admin_keeps_the_composer_in_a_group_only_admins_may_write_in() {
+    let mut state = open("admins-only-admin", CHAT_RUST_CORE);
+    let _ = live(&mut state, "admins-only-admin-live");
+
+    admins_only(&mut state, CHAT_RUST_CORE, true);
+
+    assert!(state.compose_block().is_none());
+    assert!(!shows(&state, " can send messages"));
+}
+
+#[test]
+fn several_admins_are_offered_in_a_picker_and_the_one_picked_opens() {
+    let mut state = open("admins-only-picker", CHAT_CYCLING);
+    admins_only(&mut state, CHAT_CYCLING, false);
+
+    press(&mut state, "admins");
+    assert_eq!(state.library.dialog, Some(LibraryDialog::MessageAdmin));
+    let offered: Vec<_> = state
+        .group_admins()
+        .into_iter()
+        .map(|(admin, _)| admin)
+        .collect();
+    assert_eq!(offered, [ChatId::from(CHAT_OWEN), ChatId::from(CHAT_CLARA)]);
+
+    let _ = state.update(Message::MessageAdminPicked(
+        ChatId::from(CHAT_CLARA),
+        Arc::from("Clara Reyes"),
+    ));
+    assert!(state.library.dialog.is_none());
+    assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_CLARA)));
+}
+
+#[test]
+fn a_lone_admin_opens_straight_away() {
+    let mut state = open("admins-only-lone", CHAT_CYCLING);
+    admins_only(&mut state, CHAT_CYCLING, false);
+    if let Some(details) = &mut state.active_details {
+        details
+            .participants
+            .retain(|member| member.jid.as_ref() != CHAT_CLARA);
+    }
+
+    let _ = state.update(Message::MessageAdmin);
+
+    assert!(state.library.dialog.is_none());
+    assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_OWEN)));
+}
+
+#[test]
+fn a_group_the_account_left_says_so_and_takes_no_files() {
+    let mut state = open("left-group", CHAT_CYCLING);
+    let _ = live(&mut state, "left-group-live");
+
+    group_event(
+        &mut state,
+        GroupEvent::Controls {
+            chat_id: ChatId::from(CHAT_CYCLING),
+            controls: GroupControls::default(),
+        },
+    );
+
+    assert_eq!(state.compose_block(), Some(ComposeBlock::NotAMember));
+    assert!(shows(
+        &state,
+        "You can't send messages to this group because you're no longer a member."
+    ));
+    let _ = state.update(Message::FileDropped(std::path::PathBuf::from(
+        "/tmp/photo.jpg",
+    )));
+    assert!(state.active_attach_preview().is_none());
+}

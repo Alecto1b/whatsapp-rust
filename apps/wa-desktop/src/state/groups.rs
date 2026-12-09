@@ -185,12 +185,13 @@ impl AppState {
         if self.demo_store.is_none() {
             return known.unwrap_or_default();
         }
+        let me = details
+            .participants
+            .iter()
+            .find(|member| member.jid.as_ref() == DEMO_SELF_JID);
         GroupControls {
-            i_am_admin: details
-                .participants
-                .iter()
-                .any(|member| member.jid.as_ref() == DEMO_SELF_JID && member.is_admin),
-            me: Some(Arc::from(DEMO_SELF_JID)),
+            i_am_admin: me.is_some_and(|member| member.is_admin),
+            me: me.map(|member| Arc::clone(&member.jid)),
             ..known.unwrap_or_default()
         }
     }

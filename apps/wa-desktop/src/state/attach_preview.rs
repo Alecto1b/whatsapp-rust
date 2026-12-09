@@ -169,7 +169,7 @@ impl AppState {
         send_as: SendAs,
         paths: Vec<PathBuf>,
     ) -> Task<Message> {
-        if paths.is_empty() {
+        if paths.is_empty() || self.compose_block().is_some() {
             return Task::none();
         }
         Task::perform(load_items(paths, send_as), move |items| {
