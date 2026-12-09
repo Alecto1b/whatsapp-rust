@@ -14,6 +14,7 @@ mod feature_events;
 pub mod floating_date;
 pub mod group_info;
 pub mod group_members;
+pub mod group_permissions;
 pub mod groups;
 pub(crate) mod media_send;
 pub mod media_viewer;
@@ -1407,6 +1408,7 @@ impl AppState {
                 | RightDrawerMode::Encryption
                 | RightDrawerMode::Disappearing
                 | RightDrawerMode::GroupInvite
+                | RightDrawerMode::GroupPermissions
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }

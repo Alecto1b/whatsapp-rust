@@ -317,6 +317,53 @@ pub enum GroupCommand {
         chat_id: ChatId,
         reset: bool,
     },
+    SetSetting {
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+    },
+}
+
+/// The switches of WhatsApp Web's Group permissions drawer. The first three grant members a
+/// right, so on means members may; Approve new members on means admins must approve joiners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSetting {
+    EditInfo,
+    SendMessages,
+    AddMembers,
+    ApproveMembers,
+}
+
+impl GroupSetting {
+    pub const fn is_on(self, controls: &GroupControls) -> bool {
+        match self {
+            Self::EditInfo => !controls.locked,
+            Self::SendMessages => !controls.announce,
+            Self::AddMembers => controls.members_can_add,
+            Self::ApproveMembers => controls.approval,
+        }
+    }
+
+    pub fn applied(self, controls: GroupControls, on: bool) -> GroupControls {
+        match self {
+            Self::EditInfo => GroupControls {
+                locked: !on,
+                ..controls
+            },
+            Self::SendMessages => GroupControls {
+                announce: !on,
+                ..controls
+            },
+            Self::AddMembers => GroupControls {
+                members_can_add: on,
+                ..controls
+            },
+            Self::ApproveMembers => GroupControls {
+                approval: on,
+                ..controls
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

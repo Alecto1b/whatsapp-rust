@@ -1,12 +1,14 @@
 use super::BridgeContext;
 use super::dispatch::{parse_jid, protocol_failed};
-use crate::backend::api::{FeatureEvent, GroupCommand, GroupControls, GroupEvent, MemberChange};
+use crate::backend::api::{
+    FeatureEvent, GroupCommand, GroupControls, GroupEvent, GroupSetting, MemberChange,
+};
 use crate::model::{AppError, BackendEvent, ChatId};
 use std::sync::Arc;
 use wacore_binary::Jid;
 use whatsapp_rust::{
     GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions, GroupSubject,
-    MemberAddMode, ParticipantChangeResponse, PreviousDescription,
+    MemberAddMode, MembershipApprovalMode, ParticipantChangeResponse, PreviousDescription,
 };
 
 /// `own` holds this account's phone and hidden addresses, either of which a participant entry may use.
@@ -51,7 +53,45 @@ impl BridgeContext {
                 description,
             } => self.set_description(chat_id, description).await,
             GroupCommand::InviteLink { chat_id, reset } => self.invite_link(chat_id, reset).await,
+            GroupCommand::SetSetting {
+                chat_id,
+                setting,
+                on,
+            } => self.set_setting(chat_id, setting, on).await,
         }
+    }
+
+    async fn set_setting(
+        &self,
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+    ) -> Result<(), AppError> {
+        let client = self.connected()?;
+        let group = parse_jid(&chat_id)?;
+        let groups = client.groups();
+        let result = match setting {
+            GroupSetting::EditInfo => groups.set_locked(&group, !on).await,
+            GroupSetting::SendMessages => groups.set_announce(&group, !on).await,
+            GroupSetting::AddMembers => {
+                let mode = if on {
+                    MemberAddMode::AllMemberAdd
+                } else {
+                    MemberAddMode::AdminAdd
+                };
+                groups.set_member_add_mode(&group, mode).await
+            }
+            GroupSetting::ApproveMembers => {
+                let mode = if on {
+                    MembershipApprovalMode::On
+                } else {
+                    MembershipApprovalMode::Off
+                };
+                groups.set_membership_approval(&group, mode).await
+            }
+        };
+        self.refresh_group(&group, &chat_id).await;
+        result.map_err(protocol_failed)
     }
 
     pub(super) fn emit_group(&self, event: GroupEvent) {

@@ -782,5 +782,12 @@ fn render_group_snapshots() {
         shot(&state, "group_invite_link", theme_name);
         let _ = state.update(Message::Groups(GroupAction::ResetInviteLink));
         shot(&state, "group_reset_invite_confirm", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelConfirm));
+        let _ = state.update(Message::Groups(GroupAction::OpenPermissions));
+        let _ = state.update(Message::Groups(GroupAction::SetSetting(
+            crate::backend::api::GroupSetting::ApproveMembers,
+            true,
+        )));
+        shot(&state, "group_permissions", theme_name);
     }
 }

@@ -16,6 +16,7 @@ mod encryption_drawer;
 pub mod geometry;
 mod group_admin;
 mod group_info;
+mod group_permissions;
 pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
@@ -633,6 +634,7 @@ mod tests {
                     RightDrawerMode::Disappearing,
                     RightDrawerMode::Encryption,
                     RightDrawerMode::GroupInvite,
+                    RightDrawerMode::GroupPermissions,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [

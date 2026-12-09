@@ -49,6 +49,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Disappearing => super::disappearing_drawer::view(state),
         RightDrawerMode::Encryption => super::encryption_drawer::view(state),
         RightDrawerMode::GroupInvite => super::group_info::invite_drawer(state),
+        RightDrawerMode::GroupPermissions => super::group_permissions::drawer(state),
     };
 
     container(body)
@@ -385,6 +386,12 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fill);
 
     if is_group {
+        if let Some(permissions) =
+            group_details.and_then(|d| super::group_permissions::entry_row(state, d))
+        {
+            sections = sections.push(section_gap(mode));
+            sections = sections.push(permissions);
+        }
         sections = sections.push(section_gap(mode));
         sections = sections.push(participants_section(state, mode, details));
     }

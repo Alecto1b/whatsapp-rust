@@ -3,7 +3,7 @@
 use super::demo_seed::DEMO_SELF_JID;
 use super::group_info::{InfoEdit, InfoField, InviteLink};
 use super::{AppState, Message};
-use crate::backend::api::{GroupControls, GroupEvent, MemberChange};
+use crate::backend::api::{GroupControls, GroupEvent, GroupSetting, MemberChange};
 use crate::model::{ChatDetails, ChatId, MessageContent, ReceiptStatus, UiMessage};
 use iced::Task;
 use std::collections::HashMap;
@@ -80,7 +80,7 @@ pub struct Groups {
     pub confirm: Option<GroupConfirm>,
     pub editing: Option<InfoEdit>,
     pub invite: Option<InviteLink>,
-    controls: HashMap<ChatId, GroupControls>,
+    pub(super) controls: HashMap<ChatId, GroupControls>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +105,8 @@ pub enum GroupAction {
     OpenInvite,
     CopyInviteLink,
     ResetInviteLink,
+    OpenPermissions,
+    SetSetting(GroupSetting, bool),
 }
 
 impl AppState {
@@ -146,6 +148,8 @@ impl AppState {
             GroupAction::OpenInvite => self.open_invite_link(),
             GroupAction::CopyInviteLink => return self.copy_invite_link(),
             GroupAction::ResetInviteLink => self.ask_reset_invite_link(),
+            GroupAction::OpenPermissions => self.open_group_permissions(),
+            GroupAction::SetSetting(setting, on) => self.set_group_setting(setting, on),
         }
         Task::none()
     }
