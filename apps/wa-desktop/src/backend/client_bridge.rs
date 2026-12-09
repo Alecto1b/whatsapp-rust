@@ -604,7 +604,7 @@ impl BridgeContext {
                     );
 
                     match action {
-                        ExtractedProtoAction::Message(ui_msg) => {
+                        ExtractedProtoAction::Message(mut ui_msg) => {
                             let store = self.store.clone();
                             let msg_clone = (*ui_msg).clone();
                             let payload = inbound.message.clone();
@@ -622,20 +622,33 @@ impl BridgeContext {
                                         && !inbound.info.source.is_group
                                 })
                                 .map(|name| (msg_clone.chat_id.as_str().to_string(), name));
-                            if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
-                                if let Some(pair) = business_name {
-                                    store.save_business_names(&[pair])?;
-                                }
-                                if let Some((jid, pn)) = push_name_update {
-                                    let _ = store.upsert_contact(&jid, None, None, Some(&pn));
-                                }
-                                let summary =
-                                    store.upsert_message(&msg_clone, !msg_clone.from_me)?;
-                                store.save_payload(&msg_clone.chat_id, &msg_clone.id, &payload)?;
-                                Ok::<_, AppError>(summary)
-                            })
-                            .await
+                            if let Ok(Ok((summary, cached_media))) =
+                                tokio::task::spawn_blocking(move || {
+                                    if let Some(pair) = business_name {
+                                        store.save_business_names(&[pair])?;
+                                    }
+                                    if let Some((jid, pn)) = push_name_update {
+                                        let _ = store.upsert_contact(&jid, None, None, Some(&pn));
+                                    }
+                                    let upserted = store.upsert_message_with_cached_media(
+                                        &msg_clone,
+                                        !msg_clone.from_me,
+                                        Some(&payload),
+                                    )?;
+                                    store.save_payload(
+                                        &msg_clone.chat_id,
+                                        &msg_clone.id,
+                                        &payload,
+                                    )?;
+                                    Ok::<_, AppError>(upserted)
+                                })
+                                .await
                             {
+                                if let (Some(cached), MessageContent::Media { attachment, .. }) =
+                                    (cached_media, &mut ui_msg.content)
+                                {
+                                    **attachment = cached;
+                                }
                                 let labelled = self.labelled(ui_msg).await;
                                 let alert =
                                     inbound::alerts_user(&inbound.info).then(|| labelled.clone());
