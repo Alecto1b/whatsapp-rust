@@ -24,6 +24,8 @@ mod chat_settings;
 mod extras;
 mod identity;
 mod link_preview;
+mod media_hub;
+mod message_limits;
 mod reactions;
 
 pub use extras::{
@@ -50,6 +52,7 @@ impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for PragmaCustom
              PRAGMA busy_timeout = 5000;\
              PRAGMA foreign_keys = ON;",
         )
+        .and_then(|()| media_hub::register_functions(conn))
         .map_err(diesel::r2d2::Error::QueryError)
     }
 }
@@ -159,6 +162,7 @@ CREATE TABLE IF NOT EXISTS communities (
 
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages (chat_jid, timestamp DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages (is_starred, timestamp DESC) WHERE is_starred = 1;
+CREATE INDEX IF NOT EXISTS idx_messages_timeline ON messages (timestamp DESC, chat_jid DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_order ON chats (is_archived, is_pinned DESC, last_message_ts DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_last_ts ON chats (last_message_ts DESC);
 CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions (chat_jid, message_id);
@@ -529,7 +533,6 @@ impl UiCacheStore {
         Ok(store)
     }
 
-    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, crate::model::AppError> {
         let manager = ConnectionManager::<SqliteConnection>::new(":memory:");
         let pool = Pool::builder()
@@ -561,6 +564,7 @@ impl UiCacheStore {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
             })
+            .and_then(|()| message_limits::init(&mut conn))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 
@@ -790,6 +794,14 @@ impl UiCacheStore {
                         upsert_message_row_tx(conn, &ui_msg)?;
                         if let Some(payload) = web_msg.message.as_option() {
                             extras::save_payload_tx(conn, chat_jid, &ui_msg.id, payload)?;
+                        }
+                        let kept = web_msg
+                            .keep_in_chat
+                            .as_option()
+                            .and_then(|keep| keep.keep_type)
+                            == Some(wa::KeepType::KEEP_FOR_ALL);
+                        if kept {
+                            message_limits::keep_tx(conn, chat_jid, &ui_msg.id)?;
                         }
                         for reaction in &web_msg.reactions {
                             if let Some(emoji) = reaction.text.as_deref() {
@@ -1185,6 +1197,10 @@ impl UiCacheStore {
             .bind::<Nullable<Text>, _>(badge.map(media_badge_to_str))
             .execute(conn)?;
 
+            if msg.from_me && !already_stored {
+                message_limits::note_sent_tx(conn, chat_jid, &msg.id)?;
+            }
+
             let row: ChatRow = sql_query(
                 "SELECT jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts,
                         is_favorite, is_locked, is_blocked, unread_count, last_message_preview,
@@ -1235,6 +1251,7 @@ impl UiCacheStore {
             .bind::<Text, _>(chat_id.as_str())
             .bind::<Text, _>(receipt_to_str(receipt))
             .execute(conn)?;
+            message_limits::rename_tx(conn, chat_id.as_str(), temp_id, server_id)?;
             Ok(())
         })
         .map_err(|e| crate::model::AppError::Database(format!("confirm_sent_message: {e}")))

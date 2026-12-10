@@ -2,6 +2,7 @@ use super::FONT_BOLD;
 use super::avatar::{AvatarSubject, avatar};
 use super::press::press;
 use crate::model::{NavTab, ThemeMode};
+use crate::state::media_hub::HubAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
@@ -106,10 +107,10 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
 
     let media_btn = rail_button(
         rail,
-        Icon::Image,
+        Icon::MediaLibrary,
         "Media",
-        state.nav_tab == NavTab::Media,
-        Message::SelectNavTab(NavTab::Media),
+        false,
+        Message::MediaHub(HubAction::Open),
     );
 
     let bottom_group = column![media_btn, settings_btn, profile_btn]

@@ -12,6 +12,7 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
@@ -110,6 +111,8 @@ pub struct Library {
     pub channel_feed: Option<ChannelFeed>,
     pub media_index: Option<ChatMediaIndex>,
     pub media_tab: MediaTab,
+    pub media_hub: Option<media_hub::MediaHub>,
+    media_hub_generation: u64,
     pub dialog: Option<LibraryDialog>,
 }
 
@@ -277,6 +280,7 @@ pub enum Message {
     Shortcut(Shortcut),
     Calls(CallsMessage),
     Video(VideoAction),
+    MediaHub(media_hub::HubAction),
     Desktop(desktop::DesktopAction),
     Motion(motion::MotionAction),
 }
@@ -997,6 +1001,7 @@ impl AppState {
             Message::OpenLightbox(path) => self.open_lightbox(path),
             Message::MediaViewer(action) => return self.handle_media_viewer(action),
             Message::Video(action) => self.handle_video(action),
+            Message::MediaHub(action) => return self.handle_media_hub(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
             Message::SwitchSecurityCode => self.switch_security_code(),
             Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
@@ -1336,11 +1341,17 @@ impl AppState {
             || self.media_viewer.is_some()
             || self.video.is_some()
             || self.active_status_id.is_some()
+            || self.library.media_hub.is_some()
     }
 
     fn dismiss_topmost(&mut self) {
         if self.popup != Popup::None {
             self.popup = Popup::None;
+        } else if self.media_viewer.is_none()
+            && self.video.is_none()
+            && self.library.media_hub.is_some()
+        {
+            self.dismiss_media_hub();
         } else if self.confirm.is_some() {
             self.confirm = None;
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
@@ -1464,16 +1475,12 @@ impl AppState {
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
             NavTab::NewChat => self.load_contacts(),
-            NavTab::Media => {
-                if let Some(chat_id) = self.active_chat_id.clone() {
-                    self.load_media_index(chat_id);
-                }
-            }
             NavTab::Calls | NavTab::Status => {}
         }
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        self.library.media_hub = None;
         self.notifier.close_chat(&chat_id);
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
@@ -2433,8 +2440,10 @@ impl AppState {
                 sort_chats(&mut self.chats);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
+                self.media_hub_outdated();
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                self.media_hub_outdated();
                 if self.active_chat_id.as_ref() == Some(&chat_id) {
                     self.handle_close_active_chat();
                 }
@@ -2470,6 +2479,8 @@ impl AppState {
                 }
                 if loaded && prepend {
                     self.continue_quote_jump();
+                } else if loaded {
+                    self.quote_jump_chat_opened();
                 }
                 if loaded {
                     self.ask_group_sender_photos(&chat_id);
@@ -2617,6 +2628,7 @@ impl AppState {
                 self.with_chat_window(|win| {
                     win.patch_revoke(&chat_id, message_id.as_ref());
                 });
+                self.media_hub_outdated();
             }
             BackendEvent::MessageStarred {
                 chat_id,
@@ -2687,6 +2699,12 @@ impl AppState {
                     &local_path,
                     thumb_path.as_deref(),
                 );
+                self.media_hub_downloaded(
+                    &chat_id,
+                    message_id.as_ref(),
+                    &local_path,
+                    thumb_path.as_deref(),
+                );
                 self.with_chat_window(|win| {
                     win.patch_media_ready(&chat_id, message_id.as_ref(), local_path, thumb_path);
                 });
@@ -2696,6 +2714,7 @@ impl AppState {
                 message_id,
                 error,
             } => {
+                self.media_hub_download_failed(&chat_id, message_id.as_ref(), &error);
                 self.with_chat_window(|win| {
                     win.patch_media_failed(&chat_id, message_id.as_ref(), error.clone());
                 });

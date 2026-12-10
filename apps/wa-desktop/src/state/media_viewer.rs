@@ -13,6 +13,7 @@ use crate::model::{MediaKind, MessageContent, UiMessage};
 pub enum ViewerSource {
     Chat,
     Library,
+    Hub,
 }
 
 #[derive(Debug, Clone)]
@@ -118,15 +119,16 @@ impl AppState {
     pub(super) fn handle_media_viewer(&mut self, action: ViewerAction) -> Task<Message> {
         match action {
             ViewerAction::Open { message_id, source } => {
-                let messages = match source {
-                    ViewerSource::Chat => self.messages.as_slice(),
-                    ViewerSource::Library => self
-                        .library
-                        .media_index
-                        .as_ref()
-                        .map_or(&[][..], |index| index.media.as_slice()),
+                let items = match source {
+                    ViewerSource::Chat => viewable(&self.messages),
+                    ViewerSource::Library => viewable(
+                        self.library
+                            .media_index
+                            .as_ref()
+                            .map_or(&[][..], |index| index.media.as_slice()),
+                    ),
+                    ViewerSource::Hub => viewable(&self.hub_media_messages()),
                 };
-                let items = viewable(messages);
                 let opened = items.iter().position(|item| {
                     item.message
                         .as_ref()

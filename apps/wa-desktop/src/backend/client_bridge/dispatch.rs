@@ -92,6 +92,15 @@ impl BridgeContext {
                 self.load_channel_messages(channel_id, before).await
             }
             FeatureCommand::LoadMediaIndex { chat_id } => self.load_media_index(chat_id).await,
+            FeatureCommand::LoadMediaHub { ticket, query } => {
+                let now = wacore::time::now_secs();
+                let page = self
+                    .with_store(move |store| store.query_media_hub(&query, now))
+                    .await
+                    .map_err(|err| err.to_string());
+                self.emit_feature(FeatureEvent::MediaHubLoaded { ticket, page });
+                Ok(())
+            }
             FeatureCommand::LoadPrivacy => self.emit_privacy().await,
             FeatureCommand::SetPrivacy { category, value } => {
                 self.set_privacy(category, value).await
