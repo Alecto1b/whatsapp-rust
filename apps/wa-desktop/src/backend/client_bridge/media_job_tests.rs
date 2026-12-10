@@ -432,3 +432,79 @@ fn logging_out_stops_uploads_in_flight() {
             | BackendEvent::ChatUpserted(_)
     )));
 }
+
+#[test]
+fn a_group_read_during_upload_is_published_when_the_send_completes() {
+    use wacore::types::events::Receipt;
+    use wacore::types::message::MessageSource;
+    use wacore::types::presence::ReceiptType;
+
+    const MEMBER: &str = "15550100002@s.whatsapp.net";
+    let mut account = linked_account("media-early-group-read");
+    let uploader = Arc::new(GatedUploader {
+        audience: vec![AudienceMember {
+            member: MEMBER.to_owned(),
+            alternate: None,
+        }],
+        ..GatedUploader::default()
+    });
+    let open = uploader.gate(b"shared");
+    let shared = file(&account, "shared.pdf", b"shared");
+    let temp = optimistic_id(1);
+    let group = ChatId::from("120363000000000077@g.us");
+
+    run(async {
+        let job = MediaSendJob {
+            chat_id: group.clone(),
+            ..job(shared, &temp)
+        };
+        account.ctx.spawn_media_send(job, deps(&account, &uploader));
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |events| {
+            confirmed(events, &temp).is_some()
+        })
+        .await;
+        let id = confirmed(&seen, &temp).expect("message id");
+        let receipt = Receipt::builder()
+            .message_ids(vec![id.as_ref().into()])
+            .source(MessageSource {
+                chat: group.as_str().parse().expect("group"),
+                sender: MEMBER.parse().expect("member"),
+                ..MessageSource::default()
+            })
+            .timestamp(wacore::time::now_utc())
+            .r#type(ReceiptType::Read)
+            .offline(false)
+            .build();
+        account.ctx.apply_receipt(&receipt).await;
+
+        let store = &account.ctx.store;
+        let stored = || store.get_message(&group, &id).expect("query").expect("row");
+        assert_eq!(stored().receipt, ReceiptStatus::Pending);
+        assert_eq!(
+            store.message_receipts(&group, &id).expect("receipts").len(),
+            1
+        );
+
+        open.send(()).expect("gate");
+        let completed = |event: &BackendEvent| match event {
+            BackendEvent::MessageUpserted(message)
+                if message.id == id && message.receipt != ReceiptStatus::Pending =>
+            {
+                Some(message.receipt)
+            }
+            _ => None,
+        };
+        events_until(&account, &mut seen, |events| {
+            events.iter().any(|event| completed(event).is_some())
+        })
+        .await;
+
+        assert_eq!(
+            store.group_ticks(&group, &id).expect("ticks"),
+            Some(ReceiptStatus::Read)
+        );
+        assert_eq!(stored().receipt, ReceiptStatus::Read);
+        assert_eq!(seen.iter().find_map(completed), Some(ReceiptStatus::Read));
+    });
+}

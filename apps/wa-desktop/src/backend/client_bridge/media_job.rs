@@ -211,14 +211,14 @@ async fn deliver(
         .await
         .map_err(|err| (err, Arc::clone(&message_id)))?;
 
-    let message = own_message(
+    let mut message = own_message(
         job,
         deps,
         (message_id, timestamp),
         sent.attachment,
         ReceiptStatus::Sent,
     );
-    record_sent(deps, message.clone(), sent.message, sent.audience).await;
+    message.receipt = record_sent(deps, message.clone(), sent.message, sent.audience).await;
     deps.emit(BackendEvent::MessageUpserted(Box::new(message)));
     Ok(())
 }
@@ -227,21 +227,36 @@ async fn deliver(
 /// logged: reporting it as a failed send would offer a Retry that sends twice.
 async fn record_sent(
     deps: &MediaSendDeps,
-    message: UiMessage,
+    mut message: UiMessage,
     payload: Arc<wa::Message>,
     audience: Vec<AudienceMember>,
-) {
+) -> ReceiptStatus {
     let store = deps.store.clone();
-    let summary = off_thread(move || {
-        store.update_receipt(&message.chat_id, &message.id, ReceiptStatus::Sent)?;
-        store.save_payload(&message.chat_id, &message.id, &payload)?;
-        store.save_audience(&message.chat_id, &message.id, &audience)?;
-        store.upsert_message(&message, false)
+    let saved = off_thread(move || {
+        let (chat, id) = (&message.chat_id, &message.id);
+        store.update_receipt(chat, id, message.receipt)?;
+        store.save_payload(chat, id, &payload)?;
+        store.save_audience(chat, id, &audience)?;
+        // Receipts received during the upload can now be counted against the audience.
+        if chat.is_group()
+            && let Some(receipt) = store.group_ticks(chat, id)?
+            && receipt != message.receipt
+        {
+            store.update_receipt(chat, id, receipt)?;
+            message.receipt = receipt;
+        }
+        Ok((store.upsert_message(&message, false)?, message.receipt))
     })
     .await;
-    match summary {
-        Ok(summary) => deps.emit(BackendEvent::ChatUpserted(Box::new(summary))),
-        Err(err) => log::warn!("record sent media: {err}"),
+    match saved {
+        Ok((summary, receipt)) => {
+            deps.emit(BackendEvent::ChatUpserted(Box::new(summary)));
+            receipt
+        }
+        Err(err) => {
+            log::warn!("record sent media: {err}");
+            ReceiptStatus::Sent
+        }
     }
 }
 
