@@ -184,6 +184,14 @@ fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
             body: "The chat and its messages will be removed. This can't be undone.",
             action: "Delete chat",
         },
+        Confirmation::DeleteChats(ids) => ConfirmCopy {
+            title: match ids.len() {
+                1 => "Delete this chat?".to_string(),
+                count => format!("Delete {count} chats?"),
+            },
+            body: "Messages will be removed from all devices.",
+            action: "Delete",
+        },
         Confirmation::BlockChat(id) => ConfirmCopy {
             title: format!("Block {}?", title_of(id)),
             body: "Blocked contacts can no longer send you messages.",

@@ -36,8 +36,14 @@ impl MuteDuration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MuteTarget {
+    Chat(ChatId),
+    Selection(Vec<ChatId>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MuteDialog {
-    pub chat_id: ChatId,
+    pub target: MuteTarget,
     pub duration: MuteDuration,
 }
 
@@ -58,7 +64,7 @@ impl AppState {
             return;
         }
         self.library.dialog = Some(LibraryDialog::Mute(MuteDialog {
-            chat_id,
+            target: MuteTarget::Chat(chat_id),
             duration: MuteDuration::EightHours,
         }));
     }
@@ -75,7 +81,10 @@ impl AppState {
                     return;
                 };
                 let mute = dialog.duration.mute_from(wacore::time::now_millis());
-                self.apply_mute(dialog.chat_id, mute);
+                match dialog.target {
+                    MuteTarget::Chat(chat_id) => self.apply_mute(chat_id, mute),
+                    MuteTarget::Selection(chat_ids) => self.mute_selection(chat_ids, mute),
+                }
             }
         }
     }
@@ -89,7 +98,7 @@ impl AppState {
             .find(|c| &c.id == chat_id)
     }
 
-    fn apply_mute(&mut self, chat_id: ChatId, mute: ChatMute) {
+    pub(super) fn apply_mute(&mut self, chat_id: ChatId, mute: ChatMute) {
         let Some(chat) = self.known_chat_mut(&chat_id) else {
             return;
         };

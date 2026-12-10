@@ -6,7 +6,7 @@ use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{ChatId, ChatSummary, Confirmation, ThemeMode};
 use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
-use crate::state::mute::{MuteAction, MuteDialog, MuteDuration};
+use crate::state::mute::{MuteAction, MuteDialog, MuteDuration, MuteTarget};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{
@@ -328,9 +328,14 @@ fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
         primary(mode, "Mute", Some(Message::Mute(MuteAction::Confirm))),
     ]
     .spacing(spacing::SM);
+    let title = match &dialog.target {
+        MuteTarget::Chat(_) => "Mute notifications",
+        MuteTarget::Selection(chats) if chats.len() == 1 => "Mute selected chat for...",
+        MuteTarget::Selection(_) => "Mute selected chats for...",
+    };
     modal(
         mode,
-        "Mute notifications",
+        title,
         column![column(choices), buttons].spacing(spacing::MD),
     )
 }
