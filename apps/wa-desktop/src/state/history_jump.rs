@@ -206,6 +206,13 @@ impl AppState {
         self.history_nav.reloading_latest = false;
     }
 
+    /// Nothing asked for or aimed at the open chat's messages may land once they are gone.
+    pub(super) fn abandon_history(&mut self) {
+        self.supersede_history();
+        self.forget_latest_reload();
+        self.quote_jump = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn history_ticket(&self) -> u64 {
         self.history_nav.ticket

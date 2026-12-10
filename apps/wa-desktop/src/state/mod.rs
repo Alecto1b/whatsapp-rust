@@ -2122,9 +2122,11 @@ impl AppState {
 
     fn handle_clear_chat(&mut self, chat_id: ChatId) {
         if self.active_chat_id.as_ref() == Some(&chat_id) {
+            self.abandon_history();
             self.with_chat_window(ChatWindow::clear);
             self.search_in_chat_results.clear();
         }
+        self.warm.remove(&chat_id);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview.clear();
             chat.last_message_media_tag = None;
@@ -2619,8 +2621,22 @@ impl AppState {
                 chat_id,
                 message_id,
             } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    kept.patch_revoke(&chat_id, message_id.as_ref());
+                }
                 self.with_chat_window(|win| {
                     win.patch_revoke(&chat_id, message_id.as_ref());
+                });
+            }
+            BackendEvent::MessageRemoved {
+                chat_id,
+                message_id,
+            } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    kept.remove_message(&chat_id, message_id.as_ref());
+                }
+                self.with_chat_window(|win| {
+                    win.remove_message(&chat_id, message_id.as_ref());
                 });
             }
             BackendEvent::MessageStarred {

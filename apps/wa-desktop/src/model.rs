@@ -887,6 +887,11 @@ pub enum BackendEvent {
         chat_id: ChatId,
         message_id: Arc<str>,
     },
+    /// The store no longer holds the message, so no page read before now may keep it on screen.
+    MessageRemoved {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    },
     MessageStarred {
         chat_id: ChatId,
         message_id: Arc<str>,

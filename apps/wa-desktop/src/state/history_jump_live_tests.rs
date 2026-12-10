@@ -448,6 +448,101 @@ fn a_late_older_page_is_not_put_in_front_of_a_window_that_replaced_its_own() {
 }
 
 #[test]
+fn a_page_asked_for_before_a_chat_was_emptied_does_not_bring_it_back() {
+    type Empty = fn(&mut AppState);
+    let ways: [(&str, Empty); 2] = [
+        ("clear", |state| {
+            let _ = state.update(Message::ClearChat(maya()));
+        }),
+        ("delete", |state| {
+            let _ = state.update(Message::DeleteChat(maya()));
+        }),
+    ];
+
+    for (name, empty) in ways {
+        let (mut state, commands) = live("jump_emptied");
+        pick(&mut state, 30);
+        let ticket = asked(&commands);
+        let old = old_stretch(&state);
+
+        empty(&mut state);
+        answer(&mut state, ticket, old, true);
+
+        assert!(state.messages.is_empty(), "{name}");
+        assert!(!state.has_newer_local_messages, "{name}");
+    }
+}
+
+#[test]
+fn clearing_a_chat_drops_the_jump_it_was_still_positioning() {
+    let (mut state, commands) = live("jump_clear_measuring");
+    detach(&mut state, &commands);
+    assert!(state.quote_jump_row("old-1").is_some());
+
+    let _ = state.update(Message::ClearChat(maya()));
+
+    assert!(state.quote_jump_row("old-1").is_none());
+}
+
+#[test]
+fn a_cleared_chat_does_not_show_its_old_messages_when_reopened() {
+    let (mut state, _commands) = live("jump_clear_reopen");
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+
+    let _ = state.update(Message::ClearChat(maya()));
+    let _ = state.update(Message::SelectChat(maya()));
+
+    assert!(state.messages.is_empty());
+}
+
+fn removed(message_id: &Arc<str>) -> BackendEvent {
+    BackendEvent::MessageRemoved {
+        chat_id: maya(),
+        message_id: Arc::clone(message_id),
+    }
+}
+
+#[test]
+fn a_message_deleted_while_its_page_was_on_the_way_does_not_stay() {
+    let (mut state, commands) = live("jump_delete_message");
+    let doomed = state.messages.last().cloned().expect("newest");
+    pick(&mut state, 30);
+    let ticket = asked(&commands);
+
+    let _ = state.update(Message::DeleteMessageForMe(Arc::clone(&doomed.id)));
+    let kept = old_stretch(&state);
+    let page = kept.into_iter().chain([doomed.clone()]).collect();
+    answer(&mut state, ticket, page, false);
+    deliver(&mut state, removed(&doomed.id));
+
+    assert_eq!(shown(&state), ["old-1".into(), "old-2".into()]);
+}
+
+#[test]
+fn what_left_the_store_leaves_the_kept_copy_of_a_closed_chat_too() {
+    let (mut state, _commands) = live("jump_delete_kept");
+    let [deleted, revoked] = [0, 1].map(|back| {
+        let at = state.messages.len() - 1 - back;
+        Arc::clone(&state.messages[at].id)
+    });
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+
+    deliver(&mut state, removed(&deleted));
+    deliver(
+        &mut state,
+        BackendEvent::MessageRevoked {
+            chat_id: maya(),
+            message_id: Arc::clone(&revoked),
+        },
+    );
+    let _ = state.update(Message::SelectChat(maya()));
+
+    assert!(!shown(&state).contains(&deleted));
+    let kept = state.messages.iter().find(|msg| msg.id == revoked);
+    assert_eq!(kept.map(|msg| &msg.content), Some(&MessageContent::Revoked));
+}
+
+#[test]
 fn a_reply_is_dropped_once_the_user_has_moved_on() {
     type MoveOn = fn(&mut AppState);
     let moves: [(&str, MoveOn); 5] = [

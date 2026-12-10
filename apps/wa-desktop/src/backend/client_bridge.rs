@@ -1607,7 +1607,13 @@ impl BridgeContext {
                 let store = self.store.clone();
                 let cid = chat_id.clone();
                 let mid = message_id.to_string();
-                let _ = tokio::task::spawn_blocking(move || store.delete_message(&cid, &mid)).await;
+                match dispatch::off_thread(move || store.delete_message(&cid, &mid)).await {
+                    Ok(_) => self.emit(BackendEvent::MessageRemoved {
+                        chat_id: chat_id.clone(),
+                        message_id,
+                    }),
+                    Err(err) => self.emit_error(err),
+                }
                 self.emit_chat_upserted(&chat_id).await;
             }
             BackendCommand::SendReaction {
@@ -2192,6 +2198,27 @@ mod tests {
             inbound_to_status(&inbound, Some("15550100099@s.whatsapp.net")).expect("status");
 
         assert_eq!(status.author_jid.as_ref(), "15550100099@s.whatsapp.net");
+    }
+
+    #[test]
+    fn deleting_for_me_says_the_message_is_gone_once_the_store_dropped_it() {
+        let mut account = linked_account("delete_for_me");
+        let chat_id = ChatId::from("15550100001@s.whatsapp.net");
+
+        run(account
+            .ctx
+            .handle_command(BackendCommand::DeleteMessageForMe {
+                chat_id: chat_id.clone(),
+                message_id: Arc::from("m-1"),
+                from_me: false,
+                sender_jid: Arc::from("15550100001@s.whatsapp.net"),
+            }));
+
+        assert!(account.drain().iter().any(|event| matches!(
+            event,
+            BackendEvent::MessageRemoved { chat_id: from, message_id }
+                if *from == chat_id && message_id.as_ref() == "m-1"
+        )));
     }
 
     #[test]
