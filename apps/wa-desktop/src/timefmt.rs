@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 
 pub fn wall_clock(unix_secs: i64) -> NaiveDateTime {
     wall_clock_in(&Local, unix_secs)
@@ -9,6 +9,19 @@ pub fn wall_clock_in<Tz: TimeZone>(tz: &Tz, unix_secs: i64) -> NaiveDateTime {
         .unwrap_or_default()
         .with_timezone(tz)
         .naive_local()
+}
+
+/// The instant `day` starts in the local zone.
+pub fn day_start(day: NaiveDate) -> i64 {
+    day_start_in(&Local, day)
+}
+
+pub fn day_start_in<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> i64 {
+    let midnight = day.and_time(NaiveTime::MIN);
+    // A zone that skips midnight for daylight saving has no instant to name.
+    tz.from_local_datetime(&midnight)
+        .earliest()
+        .map_or_else(|| midnight.and_utc().timestamp(), |start| start.timestamp())
 }
 
 pub fn hour_minute(at: NaiveDateTime) -> String {

@@ -31,6 +31,7 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod history_jump;
 mod inbound;
 mod media_job;
 #[cfg(test)]
@@ -2004,6 +2005,7 @@ impl BridgeContext {
                 return false;
             }
             BackendCommand::Feature(command) => self.handle_feature(*command).await,
+            BackendCommand::History(request) => self.handle_history(request).await,
             BackendCommand::Call(command) => match &self.calls {
                 Some(calls) => calls.command(*command),
                 None => log::warn!("call command ignored: no active session"),

@@ -73,6 +73,8 @@ pub enum Icon {
     Key,
     FileShape,
     Person,
+    CalendarSearch,
+    ChevronLeft,
 }
 
 impl Icon {
@@ -145,6 +147,8 @@ impl Icon {
         Self::Key,
         Self::FileShape,
         Self::Person,
+        Self::CalendarSearch,
+        Self::ChevronLeft,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -217,6 +221,8 @@ impl Icon {
             Self::Key => SVG_KEY,
             Self::FileShape => SVG_FILE_SHAPE,
             Self::Person => SVG_PERSON,
+            Self::CalendarSearch => SVG_CALENDAR_SEARCH,
+            Self::ChevronLeft => SVG_CHEVRON_LEFT,
         }
     }
 
@@ -347,7 +353,11 @@ const SVG_LOGOUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 
 const SVG_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>"##;
 
-const SVG_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
+const SVG_CHEVRON_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>"##;
+
+const SVG_CALENDAR_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 21H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4M3 10h18M8 3v4M16 3v4"/><circle cx="17" cy="17" r="3.5"/><path d="M19.5 19.5L22 22"/></svg>"##;
+
+const SVG_COPY: &[u8] =br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
 
 const SVG_BLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5.64 5.64l12.72 12.72"/></svg>"##;
 

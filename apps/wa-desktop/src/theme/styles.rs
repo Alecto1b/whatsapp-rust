@@ -879,6 +879,32 @@ pub fn primary_pill_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -
     send_button(mode)
 }
 
+/// A day in the jump-to-date calendar; days of the neighbouring months are dimmed.
+pub fn calendar_day(
+    mode: ThemeMode,
+    selected: bool,
+    in_month: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let p = palette(mode);
+        let (background, text_color) = match status {
+            button::Status::Disabled => (None, p.text_disabled),
+            _ if selected => (Some(p.accent), p.on_accent),
+            button::Status::Hovered | button::Status::Pressed => {
+                (Some(p.row_hover), p.text_primary)
+            }
+            button::Status::Active if in_month => (None, p.text_primary),
+            button::Status::Active => (None, p.text_muted),
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color,
+            border: border::rounded(radius::PILL),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn secondary_pill_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let p = palette(mode);

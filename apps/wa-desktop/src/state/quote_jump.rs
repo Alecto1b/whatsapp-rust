@@ -3,6 +3,7 @@
 //! for 580 ms (`WAWebMessageWrapper` keyframes `50% { background-color: rgba(accent, .35) }`).
 
 use super::{AppState, Message, TIMELINE_ID};
+use crate::backend::api::Arrival;
 use crate::theme::motion::cubic_bezier;
 use iced::time::{Duration, Instant};
 use iced::widget::operation::{self, AbsoluteOffset};
@@ -20,7 +21,7 @@ const SLIDE_FROM_EDGE: Curve = Curve((0.88, 0.64), (0.13, 0.99));
 /// Older pages loaded while looking for the quoted message before giving up.
 const MAX_PAGES: u8 = 25;
 const MEASURE_ATTEMPTS: u8 = 3;
-const NOT_FOUND: &str = "Couldn't find message";
+pub(super) const NOT_FOUND: &str = "Couldn't find message";
 
 #[derive(Debug, Clone)]
 pub enum QuoteJumpAction {
@@ -148,6 +149,7 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuoteJump {
     target: Arc<str>,
+    arrival: Arrival,
     measure_ticket: Option<QuoteMeasureTicket>,
     phase: Phase,
     now: Option<Instant>,
@@ -206,13 +208,7 @@ impl AppState {
     pub(super) fn handle_quote_jump(&mut self, action: QuoteJumpAction) -> Task<Message> {
         match action {
             QuoteJumpAction::Start(target) => {
-                self.quote_jump = Some(QuoteJump {
-                    target,
-                    measure_ticket: None,
-                    phase: Phase::Loading { pages: 0 },
-                    now: None,
-                });
-                self.continue_quote_jump();
+                self.jump_to(target, Arrival::Slide);
                 Task::none()
             }
             QuoteJumpAction::Measured {
@@ -222,6 +218,17 @@ impl AppState {
             } => self.quote_measured(&ticket, row, timeline),
             QuoteJumpAction::Frame(at) => self.quote_frame(at),
         }
+    }
+
+    pub(super) fn jump_to(&mut self, target: Arc<str>, arrival: Arrival) {
+        self.quote_jump = Some(QuoteJump {
+            target,
+            arrival,
+            measure_ticket: None,
+            phase: Phase::Loading { pages: 0 },
+            now: None,
+        });
+        self.continue_quote_jump();
     }
 
     /// Pages back through the chat until the quoted message is loaded, then asks for its place.
@@ -313,8 +320,12 @@ impl AppState {
             return Task::none();
         };
         let to = centred(row, timeline);
-        if self.motion.reduced() {
+        if self.motion.reduced() || jump.arrival == Arrival::Quiet {
             self.quote_jump = None;
+            return scroll_to(to);
+        }
+        if jump.arrival == Arrival::Highlight {
+            self.set_quote_phase(Phase::Flashing { started: None });
             return scroll_to(to);
         }
         let (from, curve) = slide_start(row, timeline);

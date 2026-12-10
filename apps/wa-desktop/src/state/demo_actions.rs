@@ -42,6 +42,7 @@ impl AppState {
             .or_default()
             .push(message.clone());
         if self.active_chat_id.as_ref() == Some(&chat_id) {
+            self.return_to_latest();
             self.with_chat_window(|win| {
                 win.upsert_message(message);
             });

@@ -12,6 +12,7 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod history_jump;
 pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
@@ -232,6 +233,7 @@ pub enum Message {
     SetChatTimer(ChatId, crate::backend::api::DisappearingTimer),
     SearchInChatChanged(String),
     SubmitSearchInChat,
+    HistoryJump(history_jump::HistoryJumpAction),
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
@@ -300,6 +302,9 @@ pub struct AppState {
     pub active_chat_id: Option<ChatId>,
     pub messages: Vec<UiMessage>,
     pub has_more_local_messages: bool,
+    /// The timeline stops short of the newest message, after opening an old one.
+    pub has_newer_local_messages: bool,
+    pub date_picker: history_jump::DatePicker,
     pub loading_older_messages: bool,
     older_history_deadline: Option<Instant>,
     pub spinner_frame: u8,
@@ -535,6 +540,8 @@ impl AppState {
             active_chat_id: None,
             messages: Vec::new(),
             has_more_local_messages: false,
+            has_newer_local_messages: false,
+            date_picker: history_jump::DatePicker::default(),
             loading_older_messages: false,
             older_history_deadline: None,
             spinner_frame: 0,
@@ -951,7 +958,9 @@ impl AppState {
             }
             Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
             Message::QuoteJump(action) => return self.handle_quote_jump(action),
+            Message::HistoryJump(action) => self.handle_history_jump(action),
             Message::JumpToBottom => {
+                self.return_to_latest();
                 self.scrolled_from_bottom = 0.0;
                 self.flush_pending_reads();
                 return iced::widget::operation::snap_to(
@@ -1195,8 +1204,10 @@ impl AppState {
             std::mem::take(&mut self.messages),
             self.has_more_local_messages,
             self.loading_older_messages,
-        );
+        )
+        .with_newer(self.has_newer_local_messages);
         let result = f(&mut window);
+        self.has_newer_local_messages = window.has_newer();
         let (chat_id, messages, has_more_local, loading_older) = window.into_parts();
         self.active_chat_id = chat_id;
         self.messages = messages;
@@ -1736,6 +1747,8 @@ impl AppState {
                 temp_id: msg_id,
             });
         }
+        // After the send is queued, so the reloaded page holds the new message.
+        self.return_to_latest();
     }
 
     fn handle_send_reaction(&mut self, message_id: Arc<str>, emoji: String) {
@@ -2487,6 +2500,10 @@ impl AppState {
                 let newly_held =
                     is_active && !incoming.from_me && self.hold_unseen(&chat_id, &incoming.id);
                 if is_active {
+                    // Sending from an old stretch of the chat goes back to where the message lands.
+                    if incoming.from_me && incoming.receipt == ReceiptStatus::Pending {
+                        self.return_to_latest();
+                    }
                     self.with_chat_window(|win| {
                         win.upsert_message(incoming.clone());
                     });
@@ -2641,6 +2658,7 @@ impl AppState {
                     self.search_in_chat_results = results;
                 }
             }
+            BackendEvent::History(reply) => self.handle_history_reply(*reply),
             BackendEvent::ChatDetailsLoaded(details) => {
                 let details = *details;
                 if self.active_chat_id.as_ref() == Some(&details.chat_id) {

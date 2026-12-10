@@ -10,6 +10,54 @@ pub const EDIT_WINDOW_SECS: i64 = 15 * 60;
 pub const MAX_POLL_OPTIONS: usize = 12;
 pub const CHANNEL_PAGE_SIZE: u32 = 30;
 
+/// How the timeline arrives at a message it was asked to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrival {
+    /// Slide to it, then flash it.
+    Slide,
+    /// Land on it at once, then flash it.
+    Highlight,
+    /// Land on it and nothing else.
+    Quiet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryAnchor {
+    Message(Arc<str>),
+    /// The first message at or after this instant, else the last one before it.
+    Since(i64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryRequest {
+    Earliest,
+    Around {
+        chat_id: ChatId,
+        anchor: HistoryAnchor,
+        arrival: Arrival,
+    },
+}
+
+/// A stretch of a chat holding `target`, which may end before the newest message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub target: Arc<str>,
+    pub messages: Vec<UiMessage>,
+    pub has_older: bool,
+    pub has_newer: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum HistoryReply {
+    Earliest(Option<i64>),
+    Around {
+        chat_id: ChatId,
+        anchor: HistoryAnchor,
+        arrival: Arrival,
+        page: Option<HistoryPage>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactEntry {
     pub jid: ChatId,

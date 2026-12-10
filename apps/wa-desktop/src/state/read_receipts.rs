@@ -116,7 +116,8 @@ impl AppState {
     }
 
     fn may_mark_read(&self) -> bool {
-        can_mark_read(self.window_focused, self.scrolled_from_bottom)
+        !self.has_newer_local_messages
+            && can_mark_read(self.window_focused, self.scrolled_from_bottom)
     }
 
     /// Reports `id` read if the user can see it. Returns whether it was newly

@@ -22,6 +22,7 @@ use waproto::whatsapp as wa;
 mod business;
 mod chat_settings;
 mod extras;
+mod history;
 mod identity;
 mod link_preview;
 mod reactions;
@@ -1035,15 +1036,7 @@ impl UiCacheStore {
         }
         rows.reverse();
 
-        let reactions_map = load_reactions_for_chat(&mut conn, chat_id.as_str())?;
-        let messages = rows
-            .into_iter()
-            .map(|row| {
-                identity::label_group_sender_tx(&mut conn, row_to_ui_message(row, &reactions_map))
-            })
-            .collect::<QueryResult<Vec<_>>>()
-            .map_err(|e| crate::model::AppError::Database(format!("label senders: {e}")))?;
-        Ok((messages, has_more))
+        Ok((hydrate_rows(&mut conn, chat_id, rows)?, has_more))
     }
 
     pub fn search_messages_in_chat(
@@ -2430,6 +2423,19 @@ fn load_reactions_for_message_tx(
         .collect();
     summaries.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.emoji.cmp(&b.emoji)));
     Ok(summaries)
+}
+
+/// Rows of one chat, oldest first, with their reactions and group sender names.
+fn hydrate_rows(
+    conn: &mut SqliteConnection,
+    chat_id: &ChatId,
+    rows: Vec<MessageRow>,
+) -> Result<Vec<UiMessage>, crate::model::AppError> {
+    let reactions_map = load_reactions_for_chat(conn, chat_id.as_str())?;
+    rows.into_iter()
+        .map(|row| identity::label_group_sender_tx(conn, row_to_ui_message(row, &reactions_map)))
+        .collect::<QueryResult<Vec<_>>>()
+        .map_err(|e| crate::model::AppError::Database(format!("label senders: {e}")))
 }
 
 fn row_to_ui_message(

@@ -43,6 +43,10 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
+        if self.has_newer_local_messages {
+            self.warm.remove(&chat_id);
+            return;
+        }
         self.keep_warm(chat_id, self.messages.clone(), self.has_more_local_messages);
     }
 

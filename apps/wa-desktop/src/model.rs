@@ -69,6 +69,7 @@ pub enum Popup {
     AttachMenu,
     EmojiPanel,
     CaptionEmoji,
+    DatePicker,
     MessageMenu(Arc<str>),
     ReactionPicker(Arc<str>),
     Reactions(Arc<str>),
@@ -820,6 +821,7 @@ pub enum BackendCommand {
     Logout,
     Shutdown,
     Feature(Box<FeatureCommand>),
+    History(crate::backend::api::HistoryRequest),
     Call(Box<CallCommand>),
 }
 
@@ -922,5 +924,6 @@ pub enum BackendEvent {
     MemoryStatsUpdated(MemoryStats),
     ToastError(AppError),
     Feature(Box<FeatureEvent>),
+    History(Box<crate::backend::api::HistoryReply>),
     Call(Box<CallEvent>),
 }

@@ -37,6 +37,7 @@ pub struct ChatWindow {
     messages: Vec<UiMessage>,
     has_more_local: bool,
     loading_older: bool,
+    has_newer: bool,
     limit: usize,
 }
 
@@ -53,8 +54,18 @@ impl ChatWindow {
             messages: Vec::new(),
             has_more_local: false,
             loading_older: false,
+            has_newer: false,
             limit: limit.max(1),
         }
+    }
+
+    pub fn with_newer(self, has_newer: bool) -> Self {
+        Self { has_newer, ..self }
+    }
+
+    /// Whether messages newer than the last one held exist outside the window.
+    pub const fn has_newer(&self) -> bool {
+        self.has_newer
     }
 
     pub fn from_parts(
@@ -68,6 +79,7 @@ impl ChatWindow {
             messages,
             has_more_local,
             loading_older,
+            has_newer: false,
             limit: ACTIVE_MESSAGE_WINDOW_LIMIT,
         }
     }
@@ -137,6 +149,7 @@ impl ChatWindow {
         self.messages.shrink_to_fit();
         self.has_more_local = false;
         self.loading_older = false;
+        self.has_newer = false;
     }
 
     /// Switches to `next_chat_id`, immediately releasing the previous chat's messages from RAM.
@@ -173,6 +186,7 @@ impl ChatWindow {
             merged.shrink_to_fit();
             self.messages = merged;
             self.has_more_local = more;
+            self.has_newer = false;
             return true;
         }
 
@@ -182,6 +196,7 @@ impl ChatWindow {
         let mut merged = deduplicate_sorted(combined);
         if merged.len() > self.limit {
             merged.truncate(self.limit);
+            self.has_newer = true;
         }
         merged.shrink_to_fit();
         self.messages = merged;
@@ -207,6 +222,9 @@ impl ChatWindow {
         let append_at_end = self.messages.last().is_none_or(|last| {
             (last.timestamp, last.id.as_ref()) <= (message.timestamp, message.id.as_ref())
         });
+        if append_at_end && self.has_newer {
+            return false;
+        }
         if append_at_end {
             self.messages.push(message);
         } else {
@@ -666,6 +684,29 @@ mod tests {
         assert!(!window.has_more_local());
         assert_eq!(window.oldest_message().map(|m| m.id.as_ref()), Some("m-05"));
         assert_eq!(window.newest_message().map(|m| m.id.as_ref()), Some("m-14"));
+    }
+
+    #[test]
+    fn paging_back_past_the_cap_stops_new_messages_landing_after_a_gap() {
+        let chat = ChatId::from("15550000107@s.whatsapp.net");
+        let message = |n: i64| {
+            sample_msg(
+                chat.as_str(),
+                &format!("m-{n:02}"),
+                1_000 + n,
+                "hi",
+                ReceiptStatus::Delivered,
+            )
+        };
+        let mut window = ChatWindow::new(4);
+        window.switch_chat(Some(chat.clone()));
+        window.load_page(&chat, (5..9).map(message).collect(), true, false);
+
+        window.load_page(&chat, (3..5).map(message).collect(), true, true);
+
+        assert!(window.has_newer());
+        assert!(!window.upsert_message(message(20)));
+        assert_eq!(window.newest_message().map(|m| m.id.as_ref()), Some("m-06"));
     }
 
     #[test]
