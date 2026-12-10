@@ -262,6 +262,7 @@ async fn received_context_and_own_result_references_borrow_metadata() {
         to: dm,
         message: Arc::new(wa::Message::text("own")),
         recipient_fanout: None,
+        group_audience: None,
     };
     let own_ref = own.message_ref().unwrap();
     assert!(own_ref.from_me());

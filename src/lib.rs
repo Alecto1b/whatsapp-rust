@@ -581,8 +581,8 @@ pub use wacore::{
 };
 pub mod send;
 pub use send::{
-    EditOptions, EditRequest, PinDuration, RevokeType, SendError, SendOptions, SendRequest,
-    SendResult,
+    EditOptions, EditRequest, GroupAudience, GroupAudienceMember, PinDuration, RevokeType,
+    SendError, SendOptions, SendRequest, SendResult,
 };
 pub use wacore::send::StanzaType;
 pub mod media;
