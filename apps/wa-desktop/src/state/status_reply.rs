@@ -20,6 +20,7 @@ impl AppState {
             return;
         }
         self.status_reply.clear();
+        let chat_id = self.chat_of_person(ChatId::new(Arc::clone(&status.author_jid)));
         let quoted = QuotedMessage {
             message_id: Arc::clone(&status.id),
             sender_name: Arc::clone(&status.author_name),
@@ -29,7 +30,7 @@ impl AppState {
             sender_jid: Some(Arc::clone(&status.author_jid)),
             origin_chat: Some(ChatId::from(STATUS_CHAT)),
         };
-        self.send_text_message(ChatId::new(status.author_jid), text, Some(quoted));
+        self.send_text_message(chat_id, text, Some(quoted));
     }
 }
 

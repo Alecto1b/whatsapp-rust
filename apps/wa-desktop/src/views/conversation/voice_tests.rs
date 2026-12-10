@@ -3,7 +3,7 @@ use super::view;
 use super::voice::{BAR_COUNT, BAR_STRIDE, FIRST_BAR_CENTER, note_accent, seek_fraction};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine};
-use crate::model::{ChatId, MessageContent, Popup, ThemeMode};
+use crate::model::{ChatId, MessageContent, Popup, ThemeMode, UiMessage};
 use crate::state::demo_seed::CHAT_RUST_CORE;
 use crate::state::playback::{NotePlayback, PlaybackState, played_bars};
 use crate::state::selection::SelectionAction;
@@ -21,6 +21,23 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
     let mut state = demo_state(label);
     state.set_playback_engine(engine(&FakeDecoder::default()));
     let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+    // The demo thread is dated from the clock, so shortly after midnight a day separator
+    // pushes the note out of view. Keeping it last keeps it on screen at any hour.
+    if let Some(index) = state
+        .messages
+        .iter()
+        .position(|msg| msg.id.as_ref() == VOICE)
+    {
+        let note = state.messages.remove(index);
+        let latest = state
+            .messages
+            .last()
+            .map_or(note.timestamp, |msg| msg.timestamp);
+        state.messages.push(UiMessage {
+            timestamp: latest,
+            ..note
+        });
+    }
     state.playback = Some(PlaybackState {
         message_id: Arc::from(VOICE),
         chat_id: ChatId::from(CHAT_RUST_CORE),

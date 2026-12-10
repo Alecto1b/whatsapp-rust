@@ -29,7 +29,8 @@ pub(crate) fn unlisted_chat(id: ChatId, title: Arc<str>) -> ChatSummary {
 }
 
 impl AppState {
-    pub(super) fn open_chat_with(&mut self, chat_id: ChatId, title: Arc<str>) -> Task<Message> {
+    pub(super) fn open_chat_with(&mut self, person: ChatId, title: Arc<str>) -> Task<Message> {
+        let chat_id = self.chat_of_person(person);
         self.unlisted_chat = (!self.chats.iter().any(|chat| chat.id == chat_id))
             .then(|| unlisted_chat(chat_id.clone(), title));
         self.update(Message::SelectChat(chat_id))

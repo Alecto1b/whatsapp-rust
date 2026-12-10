@@ -115,8 +115,11 @@ fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Ele
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(spacing::XS)
-            .style(styles::menu_panel(mode)),
-        menus::menu_panel(mode, entries(msg, wacore::time::now_secs())),
+            .style(styles::faded(
+                styles::menu_panel(mode),
+                crate::theme::motion::dropdown(motion.menu()).opacity,
+            )),
+        menus::menu_panel(mode, entries(msg, wacore::time::now_secs()), motion.menu()),
     ]
     .spacing(spacing::XS)
     .into()
@@ -199,7 +202,9 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
 
 pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
     let (preview, media_badge) = match &msg.content {
-        MessageContent::Text(body) => (truncate_preview(body, 96), None),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
+            (truncate_preview(body, 96), None)
+        }
         MessageContent::Media {
             attachment,
             caption,

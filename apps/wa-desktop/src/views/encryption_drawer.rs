@@ -1,10 +1,11 @@
 use super::{FONT_MEDIUM, header_button};
+use crate::backend::api::CodeSet;
 use crate::model::RightDrawerMode;
-use crate::state::security_code::{SecurityCode, digit_groups};
+use crate::state::security_code::{SecurityCode, ShownCode, digit_groups};
 use crate::state::{AppState, Message};
-use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use crate::theme::{Icon, WaPalette, icon, layout, palette, spacing, styles, typography};
 use iced::font::{Family, Font};
-use iced::widget::{column, container, row, scrollable, text};
+use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 
 const GROUPS_PER_ROW: usize = 4;
@@ -27,7 +28,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             header_button(Icon::Back, p.text_secondary)
                 .style(styles::icon_button(mode))
                 .on_press(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo)),
-            text("Encryption")
+            text("Verify security code")
                 .size(typography::CONV_HEADER_TITLE)
                 .font(FONT_MEDIUM)
                 .color(p.text_primary),
@@ -42,22 +43,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .style(styles::surface_header(mode));
 
     let code: Element<'_, Message> = match state.active_security_code() {
-        Some(SecurityCode::Ready(code)) => {
-            column(digit_groups(code).chunks(GROUPS_PER_ROW).map(|line| {
-                row(line.iter().map(|group| {
-                    text(*group)
-                        .size(CODE_SIZE)
-                        .font(CODE_FONT)
-                        .color(p.text_primary)
-                        .into()
-                }))
-                .spacing(spacing::XL)
-                .into()
-            }))
-            .spacing(spacing::MD)
-            .align_x(Alignment::Center)
-            .into()
-        }
+        Some(SecurityCode::Ready(shown)) => code_with_switch(mode, p, shown),
         Some(SecurityCode::Failed(error)) => {
             text(format!("Couldn't load the security code. {error}"))
                 .size(typography::CHAT_PREVIEW)
@@ -89,5 +75,44 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     column![header, scrollable(body).height(Length::Fill)]
         .width(Length::Fill)
         .height(Length::Fill)
+        .into()
+}
+
+fn code_with_switch<'a>(
+    mode: crate::model::ThemeMode,
+    p: &WaPalette,
+    shown: &'a ShownCode,
+) -> Element<'a, Message> {
+    let digits = column(
+        digit_groups(shown.code())
+            .chunks(GROUPS_PER_ROW)
+            .map(|line| {
+                row(line.iter().map(|group| {
+                    text(*group)
+                        .size(CODE_SIZE)
+                        .font(CODE_FONT)
+                        .color(p.text_primary)
+                        .into()
+                }))
+                .spacing(spacing::XL)
+                .into()
+            }),
+    )
+    .spacing(spacing::MD)
+    .align_x(Alignment::Center);
+    let Some(other) = shown.other_set() else {
+        return digits.into();
+    };
+    let label = match other {
+        CodeSet::Older => "Try an older set of numbers",
+        CodeSet::Newer => "Try a newer set of numbers",
+    };
+    let switch = button(text(label).size(typography::CHAT_PREVIEW).font(FONT_MEDIUM))
+        .padding(Padding::from([spacing::SM, spacing::LG]))
+        .style(styles::secondary_pill_button(mode))
+        .on_press(Message::SwitchSecurityCode);
+    column![digits, switch]
+        .spacing(spacing::XL)
+        .align_x(Alignment::Center)
         .into()
 }

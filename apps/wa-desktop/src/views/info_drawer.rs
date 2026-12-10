@@ -240,7 +240,7 @@ fn collect_search_matches<'a>(state: &'a AppState, query: &str) -> Vec<&'a UiMes
 
 fn searchable_text(content: &MessageContent) -> Option<&str> {
     match content {
-        MessageContent::Text(body) => Some(body.as_str()),
+        MessageContent::Text(body) | MessageContent::Link { text: body, .. } => Some(body.as_str()),
         MessageContent::Media {
             attachment,
             caption,
@@ -1140,6 +1140,7 @@ mod tests {
                 label: "WDS_Tokens.pdf".to_string(),
             }],
             shared_media_count: 14,
+            can_change_settings: true,
         });
         state.messages.push(UiMessage {
             id: Arc::from("m1"),

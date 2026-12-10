@@ -1,6 +1,7 @@
 use super::FONT_MEDIUM;
 use crate::backend::api::StickerItem;
 use crate::model::ThemeMode;
+use crate::state::attach_preview::PreviewAction;
 use crate::state::compose::{ComposeAction, ExpressionTab};
 use crate::state::{AppState, Message};
 use crate::theme::{EMOJI_FONT, Icon, icon, palette, spacing, styles, typography};
@@ -331,6 +332,19 @@ fn results_area<'a>(mode: ThemeMode, results: Element<'a, Message>) -> Element<'
     .style(styles::scrollbar(mode))
     .height(Length::Fill)
     .into()
+}
+
+/// The send preview's picker only offers emoji, and every pick lands in the caption.
+pub fn caption_view(state: &AppState, window: Size) -> Element<'_, Message> {
+    let size = panel_size(window);
+    let content = emoji_browser(state, columns_for(size.width), &|emoji| {
+        Message::AttachPreview(PreviewAction::AppendToCaption(emoji))
+    });
+    container(content.height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(size.height))
+        .style(styles::menu_panel(state.theme_mode))
+        .into()
 }
 
 pub fn view(state: &AppState, window: Size) -> Element<'_, Message> {
