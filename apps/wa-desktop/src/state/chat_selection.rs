@@ -4,7 +4,9 @@
 use super::AppState;
 use super::chats::LibraryDialog;
 use super::mute::{MuteDialog, MuteDuration, MuteTarget};
-use crate::model::{ChatId, ChatMute, ChatSummary, Confirmation, NavTab, Popup};
+use crate::model::{
+    BackendCommand, BulkChatAction, ChatId, ChatMute, ChatSummary, Confirmation, NavTab, Popup,
+};
 
 /// The ticked chats, in the order they were picked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,6 +69,22 @@ impl AppState {
             .collect()
     }
 
+    /// The rows while selecting: what the list shows, plus any ticked chat that has since
+    /// left it, so no action reaches a chat that is not on screen. Locked chats are left out.
+    pub fn selectable_chats(&self) -> Vec<&ChatSummary> {
+        let listed = self.visible_chats();
+        self.chats
+            .iter()
+            .filter(|chat| {
+                let ticked = self
+                    .chat_selection
+                    .as_ref()
+                    .is_some_and(|selection| selection.contains(&chat.id));
+                !chat.is_locked && (ticked || listed.iter().any(|shown| shown.id == chat.id))
+            })
+            .collect()
+    }
+
     fn selected_where(&self, keep: impl Fn(&ChatSummary) -> bool) -> Vec<ChatId> {
         self.selected_chats()
             .into_iter()
@@ -96,9 +114,11 @@ impl AppState {
             ChatSelectionAction::Toggle(chat_id) => self.toggle_chat_selected(chat_id),
             ChatSelectionAction::Cancel => self.end_chat_selection(),
             ChatSelectionAction::SetRead(read) => {
-                for chat_id in self.selected_where(|chat| (chat.unread_count > 0) == read) {
-                    self.handle_toggle_mark_unread(chat_id);
+                let chat_ids = self.selected_where(|chat| (chat.unread_count > 0) == read);
+                for chat_id in &chat_ids {
+                    self.apply_toggle_unread(chat_id);
                 }
+                self.send_bulk(chat_ids, BulkChatAction::SetRead(read));
                 self.end_chat_selection();
             }
             ChatSelectionAction::Mute => {
@@ -118,9 +138,11 @@ impl AppState {
                 self.end_chat_selection();
             }
             ChatSelectionAction::SetArchived(archived) => {
-                for chat_id in self.selected_where(|chat| chat.is_archived != archived) {
-                    self.handle_toggle_archive_chat(chat_id);
+                let chat_ids = self.selected_where(|chat| chat.is_archived != archived);
+                for chat_id in &chat_ids {
+                    self.apply_toggle_archive(chat_id);
                 }
+                self.send_bulk(chat_ids, BulkChatAction::SetArchived(archived));
                 self.end_chat_selection();
             }
             ChatSelectionAction::RequestDelete => {
@@ -129,11 +151,20 @@ impl AppState {
                 }
             }
             ChatSelectionAction::Delete(listed) => {
-                for chat_id in self.still_selected(listed) {
-                    self.handle_delete_chat(chat_id);
+                let chat_ids = self.still_selected(listed);
+                for chat_id in &chat_ids {
+                    self.apply_delete_chat(chat_id);
                 }
+                self.send_bulk(chat_ids, BulkChatAction::Delete);
                 self.end_chat_selection();
             }
+        }
+    }
+
+    /// One command for the whole selection, so the list is reloaded once.
+    fn send_bulk(&mut self, chat_ids: Vec<ChatId>, action: BulkChatAction) {
+        if !chat_ids.is_empty() && !self.is_demo_mode() {
+            self.send_backend(BackendCommand::BulkChats { chat_ids, action });
         }
     }
 
@@ -161,6 +192,7 @@ impl AppState {
 
     pub(super) fn end_chat_selection(&mut self) {
         self.chat_selection = None;
+        self.close_selection_menu();
         if matches!(self.confirm, Some(Confirmation::DeleteChats(_))) {
             self.confirm = None;
         }
@@ -190,6 +222,15 @@ impl AppState {
             selection
                 .ids
                 .retain(|id| chats.iter().any(|chat| &chat.id == id && !chat.is_locked));
+            if selection.ids.is_empty() {
+                self.close_selection_menu();
+            }
+        }
+    }
+
+    fn close_selection_menu(&mut self) {
+        if self.popup == Popup::SelectionMenu {
+            self.popup = Popup::None;
         }
     }
 

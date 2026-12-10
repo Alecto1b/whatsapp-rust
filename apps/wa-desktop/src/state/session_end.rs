@@ -7,6 +7,7 @@ impl super::AppState {
         self.drop_all_drafts();
         self.forget_people_photos();
         self.handle_close_active_chat();
+        self.end_chat_selection();
         for chat_id in self.alerted_chats.keys() {
             self.notifier.close_chat(chat_id);
         }

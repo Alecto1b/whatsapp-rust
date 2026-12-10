@@ -680,6 +680,14 @@ pub enum AppError {
     Protocol(String),
 }
 
+/// One change applied to several chats, reported once all of them were tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkChatAction {
+    Delete,
+    SetArchived(bool),
+    SetRead(bool),
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
@@ -808,6 +816,10 @@ pub enum BackendCommand {
     },
     DeleteChat {
         chat_id: ChatId,
+    },
+    BulkChats {
+        chat_ids: Vec<ChatId>,
+        action: BulkChatAction,
     },
     LeaveGroup {
         chat_id: ChatId,

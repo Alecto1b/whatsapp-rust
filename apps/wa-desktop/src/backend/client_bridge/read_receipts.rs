@@ -41,28 +41,36 @@ pub(super) fn receipt_batches(
 
 impl BridgeContext {
     pub(super) async fn mark_chat_read(&mut self, chat_id: ChatId, message_ids: Vec<Arc<str>>) {
-        if let Some(client) = self.client.clone()
+        if !message_ids.is_empty()
+            && let Some(client) = self.client.clone()
             && let Ok(jid) = chat_id.as_str().parse::<Jid>()
         {
-            if !message_ids.is_empty() {
-                self.send_read_receipts(&client, &jid, &chat_id, &message_ids)
-                    .await;
-            }
-            if let Err(err) = client
+            self.send_read_receipts(&client, &jid, &chat_id, &message_ids)
+                .await;
+        }
+        if let Err(err) = self.sync_chat_read(&chat_id).await {
+            log::warn!("mark chat read: {err}");
+        }
+        self.emit_chat_upserted(&chat_id).await;
+        self.emit_current_chats_page().await;
+    }
+
+    /// The chat is read here even when telling the other devices fails.
+    pub(super) async fn sync_chat_read(&self, chat_id: &ChatId) -> Result<(), String> {
+        let synced = match (&self.client, chat_id.as_str().parse::<Jid>()) {
+            (Some(client), Ok(jid)) => client
                 .chat_actions()
                 .mark_chat_as_read(&jid, true, None)
                 .await
-            {
-                log::warn!("mark chat read: {err}");
-            }
-        }
+                .map_err(|err| err.to_string()),
+            _ => Ok(()),
+        };
         let store = self.store.clone();
         let cid = chat_id.clone();
         if let Err(err) = off_thread(move || store.update_chat_read(&cid, true)).await {
             log::warn!("store chat read: {err}");
         }
-        self.emit_chat_upserted(&chat_id).await;
-        self.emit_current_chats_page().await;
+        synced
     }
 
     async fn send_read_receipts(

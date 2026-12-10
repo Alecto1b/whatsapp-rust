@@ -55,12 +55,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .collect()
     };
 
-    // WhatsApp Web keeps locked chats out of the list that can be selected.
-    let visible_chats: Vec<&ChatSummary> = state
-        .visible_chats()
-        .into_iter()
-        .filter(|chat| selection.is_none() || !chat.is_locked)
-        .collect();
+    let visible_chats = match selection {
+        Some(_) => state.selectable_chats(),
+        None => state.visible_chats(),
+    };
 
     let list_body: Element<'_, Message> = if visible_chats.is_empty() {
         let empty_text = if !state.search_query.trim().is_empty() {

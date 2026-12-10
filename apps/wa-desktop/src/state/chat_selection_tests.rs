@@ -2,7 +2,7 @@ use super::*;
 use crate::backend::BackendHandle;
 use crate::backend::api::FeatureCommand;
 use crate::backend::test_support::temp_dir;
-use crate::model::{BackendCommand, BackendEvent, DemoMode, ThemeMode};
+use crate::model::{BackendCommand, BackendEvent, BulkChatAction, ChatFilter, DemoMode, ThemeMode};
 use crate::state::Message;
 use crate::state::shortcuts::Shortcut;
 use crate::views::test_chat;
@@ -90,15 +90,34 @@ fn sent(commands: &async_channel::Receiver<BackendCommand>) -> Vec<BackendComman
     std::iter::from_fn(|| commands.try_recv().ok()).collect()
 }
 
-fn deleted(commands: &async_channel::Receiver<BackendCommand>) -> Vec<String> {
-    sorted(
-        sent(commands)
-            .into_iter()
-            .filter_map(|command| match command {
-                BackendCommand::DeleteChat { chat_id } => Some(chat_id.as_str().to_string()),
-                _ => None,
-            }),
-    )
+/// The batches sent. A command per chat would reload the list once for each.
+fn batches(
+    commands: &async_channel::Receiver<BackendCommand>,
+) -> Vec<(BulkChatAction, Vec<String>)> {
+    sent(commands)
+        .into_iter()
+        .filter_map(|command| match command {
+            BackendCommand::BulkChats { chat_ids, action } => Some((
+                action,
+                sorted(chat_ids.iter().map(|id| id.as_str().to_string())),
+            )),
+            BackendCommand::DeleteChat { .. }
+            | BackendCommand::ToggleArchive { .. }
+            | BackendCommand::MarkChatRead { .. } => panic!("one command per chat: {command:?}"),
+            BackendCommand::Feature(feature) => {
+                assert!(
+                    !matches!(*feature, FeatureCommand::MarkUnread { .. }),
+                    "one command per chat"
+                );
+                None
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn batch(action: BulkChatAction, ids: &[&str]) -> (BulkChatAction, Vec<String>) {
+    (action, ids.iter().map(ToString::to_string).collect())
 }
 
 fn sorted(ids: impl Iterator<Item = String>) -> Vec<String> {
@@ -157,10 +176,13 @@ fn delete_reaches_only_the_ticked_chats_after_the_list_moves_and_is_filtered() {
 
     choose(&mut state, "Delete selected chats");
     assert!(shows_label(&state, "Delete 2 chats?"));
-    assert!(deleted(&commands).is_empty());
+    assert!(batches(&commands).is_empty());
     click_label(&mut state, "Delete");
 
-    assert_eq!(deleted(&commands), [ADA, BO]);
+    assert_eq!(
+        batches(&commands),
+        [batch(BulkChatAction::Delete, &[ADA, BO])]
+    );
     assert!(state.chat_selection.is_none());
     assert!(state.chats.iter().any(|chat| chat.id.as_str() == EVE));
 }
@@ -183,7 +205,7 @@ fn a_chat_deleted_elsewhere_does_not_come_back_ticked() {
     let _ = sent(&commands);
     click_label(&mut state, "Delete");
 
-    assert_eq!(deleted(&commands), [ADA]);
+    assert_eq!(batches(&commands), [batch(BulkChatAction::Delete, &[ADA])]);
 }
 
 #[test]
@@ -199,7 +221,7 @@ fn cancelling_the_delete_keeps_the_ticks() {
     assert!(shows_label(&state, "Delete this chat?"));
     click_label(&mut state, "Cancel");
 
-    assert!(deleted(&commands).is_empty());
+    assert!(batches(&commands).is_empty());
     assert_eq!(ticked(&state), [ADA]);
 }
 
@@ -228,7 +250,7 @@ fn delete_is_withheld_while_a_group_or_channel_is_ticked() {
         assert_eq!(state.confirm, None, "{blocker}");
         click_label(&mut state, blocker);
     }
-    assert!(deleted(&commands).is_empty());
+    assert!(batches(&commands).is_empty());
 }
 
 #[test]
@@ -239,35 +261,21 @@ fn mark_as_read_touches_only_unread_ticks_and_then_turns_into_mark_as_unread() {
     } = three("select_read");
     state.chats[0].unread_count = 3;
     state.chats[2].unread_count = 1;
-    let marked = |commands: &async_channel::Receiver<BackendCommand>| {
-        sent(commands)
-            .into_iter()
-            .filter_map(|command| match command {
-                BackendCommand::MarkChatRead { chat_id, .. } => {
-                    Some(format!("read {}", chat_id.as_str()))
-                }
-                BackendCommand::Feature(feature) => match *feature {
-                    FeatureCommand::MarkUnread { chat_id } => {
-                        Some(format!("unread {}", chat_id.as_str()))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
 
     start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
     let _ = sent(&commands);
     choose(&mut state, "Mark as read");
-    assert_eq!(marked(&commands), [format!("read {ADA}")]);
+    assert_eq!(
+        batches(&commands),
+        [batch(BulkChatAction::SetRead(true), &[ADA])]
+    );
     assert!(state.chat_selection.is_none());
 
     start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
     choose(&mut state, "Mark as unread");
     assert_eq!(
-        marked(&commands),
-        [format!("unread {ADA}"), format!("unread {BO}")]
+        batches(&commands),
+        [batch(BulkChatAction::SetRead(false), &[ADA, BO])]
     );
     assert_eq!(state.chats[2].unread_count, 1, "never ticked");
 }
@@ -342,16 +350,10 @@ fn a_chat_archived_elsewhere_stays_ticked_and_is_not_toggled_back() {
     let _ = sent(&commands);
     choose(&mut state, "Archive chats");
 
-    let toggles: Vec<_> = sent(&commands)
-        .into_iter()
-        .filter_map(|command| match command {
-            BackendCommand::ToggleArchive { chat_id, archived } => {
-                Some((chat_id.as_str().to_string(), archived))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(toggles, [(ADA.to_string(), true)]);
+    assert_eq!(
+        batches(&commands),
+        [batch(BulkChatAction::SetArchived(true), &[ADA])]
+    );
     assert!(state.chat_selection.is_none());
 }
 
@@ -386,6 +388,57 @@ fn a_window_resize_ends_the_selection_unless_a_dialog_is_above_it() {
     let _ = state.update(Message::CancelConfirm);
     let _ = state.update(Message::WindowResized(1000.0, 800.0));
     assert!(state.chat_selection.is_none());
+}
+
+#[test]
+fn a_ticked_chat_stays_on_screen_after_it_leaves_the_view() {
+    let Live { mut state, .. } = three("select_left_view");
+    state.chats[0].unread_count = 1;
+    state.chats[1].unread_count = 1;
+    state.chat_filter = ChatFilter::Unread;
+    start_with(&mut state, &["Ada Quill"]);
+
+    event(
+        &mut state,
+        BackendEvent::ChatUpserted(Box::new(chat(ADA, "Ada Quill", 300))),
+    );
+    assert!(shows_label(&state, "Ada Quill"), "read elsewhere");
+    assert!(!shows_label(&state, "Cy Dune"), "never ticked");
+
+    state.chat_filter = ChatFilter::All;
+    state.search_query = "marsh".to_string();
+    assert!(shows_label(&state, "Ada Quill"), "outside the search");
+
+    state.search_query.clear();
+    let archived = ChatSummary {
+        is_archived: true,
+        ..chat(ADA, "Ada Quill", 300)
+    };
+    event(&mut state, BackendEvent::ChatUpserted(Box::new(archived)));
+    assert!(shows_label(&state, "Ada Quill"), "archived elsewhere");
+}
+
+#[test]
+fn removing_the_account_ends_the_selection() {
+    let Live { mut state, .. } = three("select_account_removed");
+    start_with(&mut state, &["Ada Quill"]);
+
+    event(&mut state, BackendEvent::AccountRemoved);
+
+    assert!(state.chat_selection.is_none());
+}
+
+#[test]
+fn the_menu_closes_when_the_last_ticked_chat_goes_away() {
+    let Live { mut state, .. } = three("select_menu_empty");
+    start_with(&mut state, &["Ada Quill"]);
+    let _ = state.update(Message::TogglePopup(Popup::SelectionMenu));
+
+    event(&mut state, BackendEvent::ChatRemoved(ChatId::from(ADA)));
+    assert_eq!(state.popup, Popup::None);
+
+    click_label(&mut state, "Bo Marsh");
+    assert!(!shows_label(&state, "Archive chat"));
 }
 
 #[test]
