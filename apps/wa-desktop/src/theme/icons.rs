@@ -73,6 +73,8 @@ pub enum Icon {
     Key,
     FileShape,
     Person,
+    Visibility,
+    VisibilityOff,
 }
 
 impl Icon {
@@ -145,6 +147,8 @@ impl Icon {
         Self::Key,
         Self::FileShape,
         Self::Person,
+        Self::Visibility,
+        Self::VisibilityOff,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -217,6 +221,8 @@ impl Icon {
             Self::Key => SVG_KEY,
             Self::FileShape => SVG_FILE_SHAPE,
             Self::Person => SVG_PERSON,
+            Self::Visibility => SVG_VISIBILITY,
+            Self::VisibilityOff => SVG_VISIBILITY_OFF,
         }
     }
 
@@ -324,6 +330,10 @@ const SVG_DOCUMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const SVG_FILE_SHAPE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4.5 0H14v6a2 2 0 0 0 2 2h6v13.5a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 21.5v-19A2.5 2.5 0 0 1 4.5 0z" fill="#FFFFFF"/><path d="M15 0l7 7h-5.5A1.5 1.5 0 0 1 15 5.5z" fill="#FFFFFF" fill-opacity="0.6"/></svg>"##;
 
 const SVG_PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1z"/></svg>"##;
+
+const SVG_VISIBILITY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.600-6.500 10-6.500S22 12 22 12s-3.600 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>"##;
+
+const SVG_VISIBILITY_OFF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.600-6.500 10-6.500S22 12 22 12s-3.600 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>"##;
 
 const SVG_REPLY: &[u8] =br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>"##;
 

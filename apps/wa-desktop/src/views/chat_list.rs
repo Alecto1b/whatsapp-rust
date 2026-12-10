@@ -32,6 +32,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         is_archived_view,
         state.popup == Popup::ListMenu,
         state.motion.menu(),
+        state.app_lock.is_enabled(),
     );
     let search_bar = search_pill(mode, &state.search_query);
 
@@ -135,6 +136,7 @@ fn header_bar<'a>(
     is_archived: bool,
     menu_open: bool,
     menu_reveal: f32,
+    lock_enabled: bool,
 ) -> Element<'a, Message> {
     let p = palette(mode);
 
@@ -169,7 +171,11 @@ fn header_bar<'a>(
                     header_button(Icon::MoreVert, p.text_primary)
                         .style(styles::rail_icon_button(mode, menu_open))
                         .on_press(Message::TogglePopup(Popup::ListMenu)),
-                    menu_open.then(|| menus::menu_panel(mode, menus::list_entries(), menu_reveal)),
+                    menu_open.then(|| menus::menu_panel(
+                        mode,
+                        menus::list_entries(lock_enabled),
+                        menu_reveal
+                    )),
                     Anchor::BelowLeft,
                     menus::MENU_WIDTH,
                 )

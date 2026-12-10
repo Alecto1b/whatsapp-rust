@@ -1,6 +1,7 @@
 //! WhatsApp Web's keyboard table (`WAWebKeyboardShortcuts`), where the default
 //! modifiers on Linux and Windows are Ctrl+Alt, plus the desktop wrapper's Ctrl window keys.
 
+use super::app_lock::{AppLockAction, LockTrigger};
 use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
 use super::media_viewer::ViewerAction;
@@ -40,6 +41,7 @@ pub enum Shortcut {
     MediaPrevious,
     MediaNext,
     Paste,
+    LockApp,
     Window(WindowShortcut),
 }
 
@@ -88,6 +90,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             'e' => Some(Shortcut::EmojiPanel),
             't' => Some(Shortcut::ToggleTheme),
             'd' => Some(Shortcut::ForwardSelection),
+            'l' => Some(Shortcut::LockApp),
             _ => None,
         },
         (true, true, true) => match letter {
@@ -185,6 +188,9 @@ impl AppState {
                 self.update(Message::OpenSettingsPage(SettingsPage::Profile))
             }
             Shortcut::ToggleTheme => self.update(Message::ToggleTheme),
+            Shortcut::LockApp => {
+                self.update(Message::AppLock(AppLockAction::Open(LockTrigger::Keyboard)))
+            }
             Shortcut::NextChat => self.select_adjacent_chat(1),
             Shortcut::PreviousChat => self.select_adjacent_chat(-1),
             Shortcut::EditLastMessage => self.update(Message::Edit(EditAction::OpenLast)),
@@ -250,6 +256,7 @@ impl AppState {
             | Shortcut::SendVoice
             | Shortcut::ForwardSelection
             | Shortcut::StarSelection
+            | Shortcut::LockApp
             | Shortcut::Window(_) => Task::none(),
         }
     }

@@ -1,15 +1,18 @@
 use super::root;
-use super::test_support::demo_state_with;
+use super::test_support::{apply, demo_state_with};
+use crate::backend::app_lock::Secret;
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
-    ThemeMode, UiMessage,
+    AuthState, BackendEvent, ChatId, Confirmation, LinkPreview, MediaAttachment, MediaBadge,
+    MediaDownloadState, MediaKind, MessageContent, NavTab, Popup, QuotedMessage, ReceiptStatus,
+    RightDrawerMode, SendAs, SettingsPage, ThemeMode, UiMessage,
 };
+use crate::state::app_lock::AppLockAction;
 use crate::state::attach_preview::{PreviewAction, read_items};
+use crate::state::calls::CallsMessage;
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
@@ -135,6 +138,71 @@ pub(super) fn sized_demo_state(
         pixel_size.1 as f32,
     ));
     state
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_app_lock_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let password = || Secret::new("open sesame 7".to_string());
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_app_lock", theme, false, size);
+        state.app_lock.iterations = 2;
+        let shot = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let act = |state: &mut AppState, action| apply(state, Message::AppLock(action));
+
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        let _ = state.update(Message::OpenSettingsPage(SettingsPage::Privacy));
+        shot(&state, "privacy_off");
+        let _ = state.update(Message::OpenSettingsPage(SettingsPage::AppLock));
+        shot(&state, "settings_off");
+        act(&mut state, AppLockAction::Toggle);
+        shot(&state, "setup_empty");
+        act(&mut state, AppLockAction::TypePassword(password()));
+        act(&mut state, AppLockAction::TypeConfirm(password()));
+        shot(&state, "setup_filled");
+        act(&mut state, AppLockAction::Submit);
+        shot(&state, "settings_on");
+        act(&mut state, AppLockAction::Toggle);
+        shot(&state, "removal");
+        act(&mut state, AppLockAction::Cancel);
+
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        let _ = state.update(Message::TogglePopup(Popup::ListMenu));
+        shot(&state, "chats_menu");
+        let _ = state.update(Message::ClosePopup);
+        let _ = state.update(Message::RequestConfirm(Confirmation::LockApp));
+        shot(&state, "lock_confirm");
+        let _ = state.update(Message::Confirm);
+        shot(&state, "lock_screen");
+        act(
+            &mut state,
+            AppLockAction::TypePassword(Secret::new("wrong password".to_string())),
+        );
+        act(&mut state, AppLockAction::Submit);
+        act(&mut state, AppLockAction::ToggleShown);
+        shot(&state, "lock_screen_wrong");
+
+        let mut calling = sized_demo_state("parity_app_lock_call", theme, true, size);
+        calling.app_lock.iterations = 2;
+        act(&mut calling, AppLockAction::Toggle);
+        act(&mut calling, AppLockAction::TypePassword(password()));
+        act(&mut calling, AppLockAction::TypeConfirm(password()));
+        act(&mut calling, AppLockAction::Submit);
+        let peer = ChatId::from(CHAT_MAYA);
+        apply(&mut calling, Message::Calls(CallsMessage::Place(peer)));
+        act(&mut calling, AppLockAction::LockNow);
+        shot(&calling, "lock_during_call");
+    }
 }
 
 #[test]
@@ -585,7 +653,7 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             "preview_caption_emoji",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(Message::TogglePopup(crate::model::Popup::CaptionEmoji)),
+            Some(Message::TogglePopup(Popup::CaptionEmoji)),
         ),
     ];
     for (name, send_as, paths, then) in cases {

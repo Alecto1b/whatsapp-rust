@@ -85,6 +85,7 @@ pub enum Confirmation {
     LeaveGroup(ChatId),
     DeleteList(Arc<str>),
     Logout,
+    LockApp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +137,7 @@ pub enum SettingsPage {
     Blocked,
     Notifications,
     Shortcuts,
+    AppLock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

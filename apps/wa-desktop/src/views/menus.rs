@@ -2,6 +2,7 @@ use super::ellipsis::ellipsis;
 use crate::model::{ChatSummary, Confirmation, NavTab, RightDrawerMode, ThemeMode};
 use crate::phone::is_phone_number;
 use crate::state::Message;
+use crate::state::app_lock::{AppLockAction, LockTrigger};
 use crate::state::chats::ChatsAction;
 use crate::state::selection::SelectionAction;
 use crate::theme::{Icon, icon, layout, motion, palette, styles, typography};
@@ -256,7 +257,12 @@ pub fn row_entries(chat: &ChatSummary, saved: Option<bool>) -> Vec<MenuEntry> {
     chat_entries(chat, saved).collect()
 }
 
-pub fn list_entries() -> Vec<MenuEntry> {
+pub fn list_entries(lock_enabled: bool) -> Vec<MenuEntry> {
+    let lock = MenuEntry::new(
+        Icon::Lock,
+        if lock_enabled { "Lock app" } else { "App lock" },
+        Message::AppLock(AppLockAction::Open(LockTrigger::Menu)),
+    );
     vec![
         MenuEntry::new(
             Icon::NewChat,
@@ -274,6 +280,7 @@ pub fn list_entries() -> Vec<MenuEntry> {
             "Settings",
             Message::SelectNavTab(NavTab::Settings),
         ),
+        lock,
         MenuEntry::new(
             Icon::Logout,
             "Log out",

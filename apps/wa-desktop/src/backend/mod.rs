@@ -1,4 +1,5 @@
 pub mod api;
+pub mod app_lock;
 pub mod calls;
 pub mod capture;
 pub mod client_bridge;

@@ -53,6 +53,9 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 sha2 = { workspace = true }
 phonenumber = "0.3.10"
+rand = { workspace = true }
+subtle = { workspace = true }
+zeroize = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 unicode-segmentation = "1"

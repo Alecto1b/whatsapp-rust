@@ -99,6 +99,8 @@ impl super::AppState {
     }
 
     pub(super) fn handle_window_focus(&mut self, focused: bool) {
+        // Before the reads are flushed, so a window left past the deadline reveals nothing.
+        let _ = self.note_app_focus(focused, wacore::time::now_millis());
         self.window_focused = focused;
         if !focused {
             self.keep_draft();
@@ -109,7 +111,17 @@ impl super::AppState {
         }
     }
 
+    pub(super) fn close_alerts(&mut self) {
+        for chat_id in self.alerted_chats.keys() {
+            self.notifier.close_chat(chat_id);
+        }
+        self.alerted_chats.clear();
+    }
+
     pub(super) fn notify_incoming(&mut self, msg: &UiMessage) {
+        if self.app_lock.is_locked() {
+            return;
+        }
         let Some(chat) = self.chats.iter().find(|c| c.id == msg.chat_id) else {
             return;
         };

@@ -1,4 +1,5 @@
 pub mod account;
+pub mod app_lock;
 pub mod attach_preview;
 pub mod calls;
 mod chat_timer;
@@ -279,6 +280,7 @@ pub enum Message {
     Video(VideoAction),
     Desktop(desktop::DesktopAction),
     Motion(motion::MotionAction),
+    AppLock(app_lock::AppLockAction),
 }
 
 pub struct AppState {
@@ -374,6 +376,7 @@ pub struct AppState {
     next_temp_id: u64,
     typing_sent_for: Option<ChatId>,
     pub motion: motion::Motion,
+    pub app_lock: app_lock::AppLock,
 }
 
 struct BackendEventFeed {
@@ -580,16 +583,26 @@ impl AppState {
             next_temp_id: u64::try_from(wacore::time::now_millis()).unwrap_or(1),
             typing_sent_for: None,
             motion: motion::Motion::new(preferences.reduce_motion),
+            app_lock: app_lock::AppLock::default(),
         };
 
-        match state.config.demo_mode {
-            DemoMode::DemoChats => state.init_demo_chats(),
-            DemoMode::DemoPairing => state.init_demo_pairing(),
-            DemoMode::Live => {}
-        }
+        let lock = match state.config.demo_mode {
+            DemoMode::DemoChats => {
+                state.init_demo_chats();
+                Task::none()
+            }
+            DemoMode::DemoPairing => {
+                state.init_demo_pairing();
+                Task::none()
+            }
+            DemoMode::Live => {
+                let data_dir = state.config.data_dir.clone();
+                state.open_app_lock(data_dir)
+            }
+        };
 
         state.refresh_local_memory_stats();
-        (state, motion::read_desktop_setting())
+        (state, Task::batch([motion::read_desktop_setting(), lock]))
     }
 
     fn init_demo_chats(&mut self) {
@@ -643,7 +656,7 @@ impl AppState {
     }
 
     pub fn title(&self) -> String {
-        if self.total_unread > 0 {
+        if self.total_unread > 0 && !self.app_lock.is_locked() {
             format!("({}) WhatsApp", self.total_unread)
         } else {
             "WhatsApp".to_string()
@@ -831,6 +844,9 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.app_lock.is_locked() && !app_lock::works_while_locked(&message) {
+            return Task::none();
+        }
         let task = self.handle_message(message);
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
@@ -854,7 +870,12 @@ impl AppState {
                 self.window_width = width;
                 self.window_height = height;
             }
-            Message::WindowFocusChanged(focused) => self.handle_window_focus(focused),
+            Message::WindowFocusChanged(focused) => {
+                self.handle_window_focus(focused);
+                if focused && self.app_lock.is_locked() {
+                    return iced::widget::operation::focus(app_lock::PASSWORD_ID);
+                }
+            }
             Message::NotificationClicked(chat_id) => {
                 return self.handle_notification_click(chat_id);
             }
@@ -1021,6 +1042,7 @@ impl AppState {
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
                         Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
                         Confirmation::Logout => Message::Logout,
+                        Confirmation::LockApp => Message::AppLock(app_lock::AppLockAction::LockNow),
                     });
                 }
             }
@@ -1091,6 +1113,7 @@ impl AppState {
             Message::Calls(action) => self.handle_calls(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
+            Message::AppLock(action) => return self.handle_app_lock(action),
         }
         Task::none()
     }
@@ -1131,6 +1154,7 @@ impl AppState {
         }
         subs.push(iced::event::listen_with(shortcuts::from_event));
         subs.extend(self.desktop_subscriptions());
+        subs.extend(self.app_lock_subscriptions());
         subs.extend(self.call_ticks());
         if self.is_recording_voice() {
             subs.push(
@@ -1152,6 +1176,7 @@ impl AppState {
             );
         }
         if self.loading_older_messages
+            || self.app_lock.is_busy()
             || self.has_media_upload_in_flight()
             || !self.pending_chat_timers.is_empty()
         {
@@ -1322,6 +1347,7 @@ impl AppState {
     /// Whether something that takes keyboard input sits above the conversation.
     fn has_modal(&self) -> bool {
         self.popup != Popup::None
+            || self.app_lock.dialog().is_some()
             || self.confirm.is_some()
             || self.selection.is_some()
             || self.forward.is_some()
@@ -1339,7 +1365,9 @@ impl AppState {
     }
 
     fn dismiss_topmost(&mut self) {
-        if self.popup != Popup::None {
+        if self.app_lock.dialog().is_some() {
+            let _ = self.handle_app_lock(app_lock::AppLockAction::Cancel);
+        } else if self.popup != Popup::None {
             self.popup = Popup::None;
         } else if self.confirm.is_some() {
             self.confirm = None;
@@ -2314,6 +2342,7 @@ impl AppState {
             let nonce = store.qr_refresh_nonce;
             self.auth = demo_pairing_auth(nonce);
             self.pairing_tab = PairingTab::QrCode;
+            self.remove_app_lock();
             return;
         }
         self.send_backend(BackendCommand::Logout);
@@ -2403,6 +2432,7 @@ impl AppState {
                     self.send_feature(FeatureCommand::LoadStickers);
                     self.send_feature(FeatureCommand::LoadContacts);
                     self.send_feature(FeatureCommand::LoadLists);
+                    self.log_out_if_exhausted();
                 }
             }
             BackendEvent::ChatsLoaded {

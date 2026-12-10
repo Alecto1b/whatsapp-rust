@@ -7,10 +7,7 @@ impl super::AppState {
         self.drop_all_drafts();
         self.forget_people_photos();
         self.handle_close_active_chat();
-        for chat_id in self.alerted_chats.keys() {
-            self.notifier.close_chat(chat_id);
-        }
-        self.alerted_chats.clear();
+        self.close_alerts();
         self.warm.clear();
         self.chats.clear();
         self.unlisted_chat = None;
@@ -36,6 +33,7 @@ impl super::AppState {
         self.account.privacy.clear();
         self.account.blocked.clear();
         self.account.profile_photo = None;
+        self.remove_app_lock();
         self.refresh_local_memory_stats();
     }
 }

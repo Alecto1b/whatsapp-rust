@@ -37,8 +37,9 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 32] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
+    (CTRL_ALT, Press::Letter('l'), Shortcut::LockApp),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
     (CTRL_ALT, Press::Named(Named::Tab), Shortcut::NextChat),
@@ -122,6 +123,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
 fn describe(shortcut: Shortcut) -> &'static str {
     match shortcut {
         Shortcut::NewChat => "New chat",
+        Shortcut::LockApp => "Lock app",
         Shortcut::SearchChats => "Search chats",
         Shortcut::SearchInChat => "Search in chat",
         Shortcut::ArchiveChat => "Archive chat",
@@ -280,6 +282,7 @@ fn privacy_section<'a>(
 pub(super) fn privacy_page<'a>(
     state: &'a AppState,
     blocked_row: Element<'a, Message>,
+    app_lock_row: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let timers = DisappearingTimer::ALL.into_iter().map(|timer| {
@@ -311,6 +314,7 @@ pub(super) fn privacy_page<'a>(
                 default_timer.into(),
                 horizontal_divider(mode),
                 blocked_row,
+                app_lock_row,
             ])
             .collect(),
     )
