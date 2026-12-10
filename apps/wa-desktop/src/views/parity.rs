@@ -1,5 +1,6 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::api::{FeatureEvent, StatusViewer, StatusViewers, StatusViews};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
@@ -663,6 +664,81 @@ fn render_hidden_status_snapshots() {
         shot(&state, "status_own_menu");
         let _ = state.update(Message::OwnStatus(OwnStatusAction::AskDelete(mine)));
         shot(&state, "status_delete_confirm");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_parity_snapshots_status_viewers() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme, name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let mut state = sized_demo_state("parity_status_viewers", theme, false, size);
+        let _ = state.update(Message::Motion(MotionAction::SetReduced(true)));
+        let _ = state.update(Message::SelectNavTab(NavTab::Status));
+        let own = match &state.auth {
+            AuthState::Connected { self_jid, .. } => Arc::clone(self_jid),
+            _ => Arc::from("me"),
+        };
+        let Some(mine) = state.statuses.first_mut() else {
+            return;
+        };
+        mine.author_jid = own;
+        mine.author_name = Arc::from("You");
+        let id = Arc::clone(&mine.id);
+        let _ = state.update(Message::SelectStatus(Arc::clone(&id)));
+
+        let now = wacore::time::now_secs();
+        let viewer = |jid: &str, name: &str, push_name: Option<&str>, ago: i64| StatusViewer {
+            jid: Arc::from(jid),
+            name: name.to_string(),
+            push_name: push_name.map(Arc::from),
+            viewed_at: now - ago,
+        };
+        let listed = vec![
+            viewer("15550100021@s.whatsapp.net", "Maya Chen", None, 120),
+            viewer("15550100022@s.whatsapp.net", "Owen Park", None, 3_600),
+            viewer(
+                "15550100023@s.whatsapp.net",
+                "+1 555-010-0023",
+                Some("Sam"),
+                90_000,
+            ),
+        ];
+        let arrive = |state: &mut AppState, viewers: StatusViewers| {
+            let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
+                Box::new(FeatureEvent::StatusViewersLoaded {
+                    status_id: Arc::clone(&id),
+                    viewers,
+                }),
+            ))));
+        };
+        let shot = |state: &AppState, case: &str| {
+            let path = dir.join(format!("{case}_{}x{}_{name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let open = Message::TogglePopup(Popup::StatusViewers);
+
+        arrive(
+            &mut state,
+            StatusViewers::Seen(StatusViews { total: 3, listed }),
+        );
+        shot(&state, "status_view_count");
+        let _ = state.update(open.clone());
+        shot(&state, "status_viewers_list");
+
+        arrive(&mut state, StatusViewers::Seen(StatusViews::default()));
+        shot(&state, "status_viewers_empty");
+
+        arrive(&mut state, StatusViewers::ReadReceiptsOff);
+        shot(&state, "status_viewers_receipts_off");
+        let _ = state.update(Message::ClosePopup);
+        shot(&state, "status_view_count_receipts_off");
     }
 }
 

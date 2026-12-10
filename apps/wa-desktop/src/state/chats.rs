@@ -228,6 +228,7 @@ impl AppState {
             | Popup::EmojiPanel
             | Popup::CaptionEmoji
             | Popup::StatusMenu
+            | Popup::StatusViewers
             | Popup::MessageMenu(_)
             | Popup::ReactionPicker(_)
             | Popup::Reactions(_) => {}

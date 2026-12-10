@@ -3,7 +3,7 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::menus::{self, MenuEntry};
 use super::popover::{Anchor, popover};
-use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp};
+use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, status_viewers};
 use crate::model::{Confirmation, Popup, StatusItem, ThemeMode};
 use crate::state::hidden_statuses::StatusHideAction;
 use crate::state::own_status::OwnStatusAction;
@@ -121,6 +121,7 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
 
     let center = column![progress_bar(state.status_progress()), header, story]
         .push(reply)
+        .push(status_viewers::counter(state))
         .spacing(spacing::MD)
         .width(Length::Fixed(STATUS_COLUMN_WIDTH))
         .height(Length::Fill);
@@ -364,7 +365,7 @@ pub fn modal<'a>(
 
 pub fn dialog_header<'a>(
     mode: ThemeMode,
-    title: &'static str,
+    title: impl text::IntoFragment<'a>,
     on_close: Message,
 ) -> Element<'a, Message> {
     row![

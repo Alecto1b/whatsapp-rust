@@ -1,6 +1,7 @@
 use super::BridgeContext;
 use super::dispatch::{off_thread, parse_jid, protocol_failed};
 use super::own_photo::save_photo;
+use super::status_viewers::keep_read_receipts_setting;
 use crate::backend::api::{
     BlockedContact, CodeSet, DisappearingTimer, FeatureEvent, PrivacyCategory, PrivacyValue,
 };
@@ -14,7 +15,7 @@ use whatsapp_rust::SecurityCodeVersion;
 impl BridgeContext {
     pub(super) async fn emit_privacy(&self) -> Result<(), AppError> {
         let client = self.connected()?;
-        let settings = client
+        let settings: Vec<(PrivacyCategory, PrivacyValue)> = client
             .fetch_privacy_settings()
             .await
             .map_err(protocol_failed)?
@@ -22,6 +23,7 @@ impl BridgeContext {
             .into_iter()
             .map(|setting| (setting.category, setting.value))
             .collect();
+        keep_read_receipts_setting(&client, &settings).await;
         self.emit_feature(FeatureEvent::PrivacyLoaded(settings));
         Ok(())
     }

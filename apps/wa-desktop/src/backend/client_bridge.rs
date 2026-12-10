@@ -46,6 +46,7 @@ mod read_receipts;
 mod send;
 mod session_end;
 mod social;
+mod status_viewers;
 
 pub(crate) use media_send::local_attachment;
 use older_history::{
@@ -736,6 +737,7 @@ impl BridgeContext {
                 }
             }
             Event::Receipt(receipt) => {
+                self.record_status_view(receipt).await;
                 let status = match receipt.r#type {
                     ReceiptType::Sent => ReceiptStatus::Sent,
                     ReceiptType::Delivered | ReceiptType::Sender => ReceiptStatus::Delivered,

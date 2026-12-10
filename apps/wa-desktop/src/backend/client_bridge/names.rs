@@ -5,7 +5,7 @@ use futures::StreamExt;
 use std::sync::Arc;
 use whatsapp_rust::{Client, Jid};
 
-async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String)> {
+pub(super) async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String)> {
     let jid: Jid = lid.parse().ok()?;
     match client.get_lid_pn_entry(&jid).await {
         Ok(entry) => entry.map(|entry| (lid, Jid::pn(entry.phone_number.as_ref()).to_string())),

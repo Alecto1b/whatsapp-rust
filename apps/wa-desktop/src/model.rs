@@ -76,6 +76,7 @@ pub enum Popup {
     ListFilter,
     ListChipMenu(Arc<str>),
     StatusMenu,
+    StatusViewers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

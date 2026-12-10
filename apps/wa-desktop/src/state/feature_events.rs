@@ -40,6 +40,9 @@ impl AppState {
                 self.statuses.retain(|known| known.id != status.id);
                 self.statuses.insert(0, status);
             }
+            FeatureEvent::StatusViewersLoaded { status_id, viewers } => {
+                self.status_viewers_loaded(&status_id, viewers);
+            }
             FeatureEvent::ChannelPreviewed(preview) => {
                 self.library.channel_preview = Some(preview);
             }

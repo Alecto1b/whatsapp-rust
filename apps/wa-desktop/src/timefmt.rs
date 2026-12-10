@@ -53,6 +53,16 @@ pub fn compact_label(at: NaiveDateTime, now: NaiveDateTime) -> String {
     }
 }
 
+/// WA Web's "Today at {time}", "Yesterday at {time}" and "{date} at {time}".
+pub fn relative_date_and_time(at: NaiveDateTime, now: NaiveDateTime) -> String {
+    let time = hour_minute(at);
+    match days_before(at, now) {
+        0 => format!("Today at {time}"),
+        1 => format!("Yesterday at {time}"),
+        _ => format!("{} at {time}", at.format("%d/%m/%Y")),
+    }
+}
+
 pub fn last_seen(at: NaiveDateTime, now: NaiveDateTime) -> String {
     let time = hour_minute(at);
     match days_before(at, now) {

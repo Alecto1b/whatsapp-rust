@@ -28,6 +28,7 @@ impl super::AppState {
         self.new_chat_query.clear();
         self.statuses.clear();
         self.active_status_id = None;
+        self.status_viewers = None;
         self.channels.clear();
         self.communities.clear();
         self.starred_messages.clear();

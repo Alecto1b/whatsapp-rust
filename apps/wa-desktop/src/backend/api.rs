@@ -75,6 +75,28 @@ pub struct Reactor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusViewer {
+    pub jid: Arc<str>,
+    pub name: String,
+    /// The profile name of someone who is not a saved contact.
+    pub push_name: Option<Arc<str>>,
+    pub viewed_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusViews {
+    /// Everyone who viewed, including those who cannot be listed.
+    pub total: usize,
+    pub listed: Vec<StatusViewer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusViewers {
+    ReadReceiptsOff,
+    Seen(StatusViews),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusDraft {
     Text {
         text: String,
@@ -257,6 +279,9 @@ pub enum FeatureCommand {
         chat_id: ChatId,
         message_id: Arc<str>,
     },
+    LoadStatusViewers {
+        status_id: Arc<str>,
+    },
     SetFavorite {
         chat_id: ChatId,
         favorite: bool,
@@ -328,6 +353,10 @@ pub enum FeatureEvent {
     },
     ListsLoaded(Vec<ChatList>),
     StatusPosted(StatusItem),
+    StatusViewersLoaded {
+        status_id: Arc<str>,
+        viewers: StatusViewers,
+    },
     ChannelPreviewed(ChannelPreview),
     ChannelFollowChanged {
         channel_id: ChatId,
