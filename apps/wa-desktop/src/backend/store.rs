@@ -33,7 +33,7 @@ pub use extras::{
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
-pub use receipts::{ReceiptFrom, group_receipt};
+pub use receipts::{AudienceMember, ReceiptFrom, group_receipt};
 
 type SqlitePool = Pool<ConnectionManager<SqliteConnection>>;
 type SqliteConn = PooledConnection<ConnectionManager<SqliteConnection>>;

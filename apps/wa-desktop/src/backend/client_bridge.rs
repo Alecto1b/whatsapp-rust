@@ -3,8 +3,9 @@ use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
 use crate::backend::sample_process_memory;
 use crate::backend::store::{
-    ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore, extract_proto_message,
-    fallback_display_name, media_status_preview, phone_display_from_jid, revoked_message_id,
+    AudienceMember, ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore,
+    extract_proto_message, fallback_display_name, media_status_preview, phone_display_from_jid,
+    revoked_message_id,
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
@@ -1439,13 +1440,16 @@ impl BridgeContext {
                         let cid = chat_id.clone();
                         let tid = Arc::clone(&temp_id);
                         let sid = Arc::clone(&server_id);
+                        let audience = AudienceMember::of_send(sent.group_audience.as_deref());
                         let _ = tokio::task::spawn_blocking(move || {
-                            store.confirm_sent_message(
-                                &cid,
-                                tid.as_ref(),
-                                sid.as_ref(),
-                                ReceiptStatus::Sent,
-                            )
+                            store
+                                .confirm_sent_message(
+                                    &cid,
+                                    tid.as_ref(),
+                                    sid.as_ref(),
+                                    ReceiptStatus::Sent,
+                                )
+                                .and_then(|()| store.save_audience(&cid, sid.as_ref(), &audience))
                         })
                         .await;
                         self.emit(BackendEvent::MessageSentConfirmed {

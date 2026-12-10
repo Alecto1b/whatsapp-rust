@@ -2,7 +2,7 @@ use super::BridgeContext;
 use super::dispatch::{off_thread, parse_jid, send_failed, send_options};
 use super::media_send::{self, LocalMedia, MediaMeta, OutboundMedia};
 use super::send::uploaded_attachment;
-use crate::backend::store::UiCacheStore;
+use crate::backend::store::{AudienceMember, UiCacheStore};
 use crate::model::{
     AppError, BackendEvent, ChatId, MediaAttachment, MediaKind, MediaQuality, MessageContent,
     ReceiptStatus, SendAs, UiMessage, avatar_color_index_for, is_optimistic_id,
@@ -25,6 +25,7 @@ pub(super) type BuildMessage =
 pub(super) struct SentMedia {
     pub message: Arc<wa::Message>,
     pub attachment: MediaAttachment,
+    pub audience: Vec<AudienceMember>,
 }
 
 /// The upload and the send stay behind one call because the SDK's upload and
@@ -62,6 +63,7 @@ impl MediaUploader for Client {
             let request = SendRequest::new(&to, message).with_options(options);
             let sent = self.send(request).await.map_err(send_failed)?;
             Ok(SentMedia {
+                audience: AudienceMember::of_send(sent.group_audience.as_deref()),
                 message: sent.message,
                 attachment,
             })
@@ -216,18 +218,24 @@ async fn deliver(
         sent.attachment,
         ReceiptStatus::Sent,
     );
-    record_sent(deps, message.clone(), sent.message).await;
+    record_sent(deps, message.clone(), sent.message, sent.audience).await;
     deps.emit(BackendEvent::MessageUpserted(Box::new(message)));
     Ok(())
 }
 
 /// The server has the message by now, so a cache write that fails is only
 /// logged: reporting it as a failed send would offer a Retry that sends twice.
-async fn record_sent(deps: &MediaSendDeps, message: UiMessage, payload: Arc<wa::Message>) {
+async fn record_sent(
+    deps: &MediaSendDeps,
+    message: UiMessage,
+    payload: Arc<wa::Message>,
+    audience: Vec<AudienceMember>,
+) {
     let store = deps.store.clone();
     let summary = off_thread(move || {
         store.update_receipt(&message.chat_id, &message.id, ReceiptStatus::Sent)?;
         store.save_payload(&message.chat_id, &message.id, &payload)?;
+        store.save_audience(&message.chat_id, &message.id, &audience)?;
         store.upsert_message(&message, false)
     })
     .await;

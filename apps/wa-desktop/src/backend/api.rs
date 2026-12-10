@@ -361,6 +361,6 @@ pub enum FeatureEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MessageInfo {
     pub receipts: Vec<RecipientReceipt>,
-    /// Members of a group other than us, while the member list is known.
+    /// How many people a group message was sent to, when that was kept at send time.
     pub members: Option<u32>,
 }

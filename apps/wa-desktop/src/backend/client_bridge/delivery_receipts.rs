@@ -17,11 +17,10 @@ struct Applied {
 impl BridgeContext {
     pub(super) async fn load_message_info(&self, chat_id: ChatId, message_id: Arc<str>) {
         let (store, chat, id) = (self.store.clone(), chat_id.clone(), Arc::clone(&message_id));
-        let own_users = self.own_users();
         let info = off_thread(move || {
             Ok(MessageInfo {
                 receipts: store.message_receipts(&chat, &id)?,
-                members: store.message_audience(&chat, &id, &own_users)?,
+                members: store.message_audience(&chat, &id)?,
             })
         })
         .await
@@ -33,14 +32,6 @@ impl BridgeContext {
         });
     }
 
-    fn own_users(&self) -> Arc<[String]> {
-        self.client
-            .iter()
-            .flat_map(|client| [client.pn(), client.lid()])
-            .flatten()
-            .map(|jid| jid.user().to_string())
-            .collect()
-    }
     pub(super) async fn apply_receipt(&mut self, receipt: &Receipt) {
         let status = match receipt.r#type {
             ReceiptType::Sent => ReceiptStatus::Sent,
@@ -56,18 +47,19 @@ impl BridgeContext {
                 receipt.r#type,
                 ReceiptType::Delivered | ReceiptType::Read | ReceiptType::Played
             );
-        let recipient: Arc<str> = if source.is_group {
+        // The SDK leaves `source.is_group` unset on receipts.
+        let is_group = source.chat.is_group();
+        let is_from_me = source.is_from_me;
+        let recipient: Arc<str> = if is_group {
             Arc::from(source.sender.to_non_ad_string())
         } else {
             Arc::from(chat_id.as_str())
         };
-        let own_users = self.own_users();
         let at = receipt.timestamp.as_secs();
         for message_id in &receipt.message_ids {
             let message_id: Arc<str> = Arc::from(message_id.as_str());
             let (store, chat, id) = (self.store.clone(), chat_id.clone(), Arc::clone(&message_id));
-            let (recipient, own_users) = (Arc::clone(&recipient), Arc::clone(&own_users));
-            let is_group = source.is_group;
+            let recipient = Arc::clone(&recipient);
             let applied = off_thread(move || {
                 let recorded = from_recipient
                     && store.record_receipt(ReceiptFrom {
@@ -77,8 +69,9 @@ impl BridgeContext {
                         status,
                         at,
                     })?;
-                let status = if is_group && from_recipient {
-                    store.group_ticks(&chat, &id, &own_users)?
+                // Not even our own phone's `sender` receipt speaks for a group.
+                let status = if is_group && !is_from_me {
+                    store.group_ticks(&chat, &id)?
                 } else {
                     Some(status)
                 };
@@ -114,5 +107,136 @@ impl BridgeContext {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::send::Outbound;
+    use super::super::session_end::tests::{Account, linked_account, run};
+    use crate::backend::api::{FeatureEvent, MessageInfo};
+    use crate::backend::store::AudienceMember;
+    use crate::model::{BackendEvent, ChatId, MessageContent, ReceiptStatus};
+    use std::sync::Arc;
+    use wacore::types::events::Receipt;
+    use wacore::types::message::MessageSource;
+    use wacore::types::presence::ReceiptType;
+    use waproto::whatsapp as wa;
+
+    const GROUP: &str = "120363000000000077@g.us";
+    const ALICE: &str = "15550100011@s.whatsapp.net";
+    const BOB: &str = "15550100012@s.whatsapp.net";
+    const CAROL: &str = "15550100013@s.whatsapp.net";
+    const OWN: &str = "15550100099@s.whatsapp.net";
+
+    async fn publish(account: &Account, audience: &[&str]) {
+        let outbound = Outbound {
+            chat_id: ChatId::from(GROUP),
+            message_id: Arc::from("g-1"),
+            content: MessageContent::Text("hello".to_string()),
+            is_forwarded: false,
+            sender: None,
+            audience: audience
+                .iter()
+                .map(|member| AudienceMember {
+                    member: (*member).to_string(),
+                    alternate: None,
+                })
+                .collect(),
+        };
+        account
+            .ctx
+            .publish_outbound(outbound, &wa::Message::default())
+            .await
+            .expect("publish");
+    }
+
+    /// Shaped like the SDK's own receipts, which leave `source.is_group` unset.
+    async fn receive(account: &mut Account, sender: &str, kind: ReceiptType) -> ReceiptStatus {
+        let receipt = Receipt::builder()
+            .message_ids(vec!["g-1".into()])
+            .source(MessageSource {
+                chat: GROUP.parse().expect("group"),
+                sender: sender.parse().expect("sender"),
+                ..MessageSource::default()
+            })
+            .timestamp(wacore::time::from_secs(1_800_000_100).expect("time"))
+            .r#type(kind)
+            .offline(false)
+            .build();
+        account.ctx.apply_receipt(&receipt).await;
+        account
+            .ctx
+            .store
+            .get_message(&ChatId::from(GROUP), "g-1")
+            .expect("query")
+            .expect("message")
+            .receipt
+    }
+
+    async fn message_info(account: &Account) -> MessageInfo {
+        account.drain();
+        account
+            .ctx
+            .load_message_info(ChatId::from(GROUP), Arc::from("g-1"))
+            .await;
+        account
+            .drain()
+            .into_iter()
+            .find_map(|event| match event {
+                BackendEvent::Feature(feature) => match *feature {
+                    FeatureEvent::MessageInfoLoaded { info, .. } => info.ok(),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("message info")
+    }
+
+    fn listed(info: &MessageInfo) -> Vec<&str> {
+        info.receipts
+            .iter()
+            .map(|receipt| receipt.recipient.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_group_message_turns_blue_only_once_everyone_it_was_sent_to_read_it() {
+        let mut account = linked_account("receipts-audience");
+        run(async {
+            publish(&account, &[ALICE, BOB]).await;
+            for (sender, kind) in [
+                (OWN, ReceiptType::Sender),
+                (ALICE, ReceiptType::Read),
+                (CAROL, ReceiptType::Read),
+            ] {
+                assert_eq!(
+                    receive(&mut account, sender, kind).await,
+                    ReceiptStatus::Sent
+                );
+            }
+            assert_eq!(
+                receive(&mut account, BOB, ReceiptType::Read).await,
+                ReceiptStatus::Read
+            );
+            let info = message_info(&account).await;
+            assert_eq!(info.members, Some(2));
+            assert_eq!(listed(&info), [ALICE, BOB]);
+        });
+    }
+
+    #[test]
+    fn without_a_stored_audience_a_read_is_listed_without_a_total() {
+        let mut account = linked_account("receipts-no-audience");
+        run(async {
+            publish(&account, &[]).await;
+            assert_eq!(
+                receive(&mut account, ALICE, ReceiptType::Read).await,
+                ReceiptStatus::Sent
+            );
+            let info = message_info(&account).await;
+            assert_eq!(info.members, None);
+            assert_eq!(listed(&info), [ALICE]);
+        });
     }
 }

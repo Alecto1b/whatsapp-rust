@@ -3,6 +3,7 @@ use crate::model::{AppError, ChatId, ReceiptStatus, RecipientReceipt};
 use diesel::prelude::*;
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Nullable, Text};
+use whatsapp_rust::GroupAudience;
 
 /// When each recipient got, read and played one of our messages, for Message info.
 pub(super) const RECEIPTS_SCHEMA_SQL: &str = "
@@ -16,11 +17,12 @@ CREATE TABLE IF NOT EXISTS message_receipts (
     PRIMARY KEY (chat_jid, message_id, recipient)
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS message_audience (
+CREATE TABLE IF NOT EXISTS message_audience_members (
     chat_jid TEXT NOT NULL,
     message_id TEXT NOT NULL,
-    members INTEGER NOT NULL,
-    PRIMARY KEY (chat_jid, message_id)
+    member TEXT NOT NULL,
+    alternate TEXT,
+    PRIMARY KEY (chat_jid, message_id, member)
 ) WITHOUT ROWID;
 
 CREATE TRIGGER IF NOT EXISTS trg_message_receipts_gone AFTER DELETE ON messages
@@ -28,9 +30,9 @@ BEGIN
     DELETE FROM message_receipts WHERE chat_jid = OLD.chat_jid AND message_id = OLD.id;
 END;
 
-CREATE TRIGGER IF NOT EXISTS trg_message_audience_gone AFTER DELETE ON messages
+CREATE TRIGGER IF NOT EXISTS trg_message_audience_members_gone AFTER DELETE ON messages
 BEGIN
-    DELETE FROM message_audience WHERE chat_jid = OLD.chat_jid AND message_id = OLD.id;
+    DELETE FROM message_audience_members WHERE chat_jid = OLD.chat_jid AND message_id = OLD.id;
 END;";
 
 #[derive(QueryableByName)]
@@ -59,6 +61,28 @@ pub struct ReceiptFrom<'a> {
     pub recipient: &'a str,
     pub status: ReceiptStatus,
     pub at: i64,
+}
+
+/// Someone one of our group messages was sent to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudienceMember {
+    pub member: String,
+    /// Their other address, a receipt may name either.
+    pub alternate: Option<String>,
+}
+
+impl AudienceMember {
+    /// Empty unless the send was a group message.
+    pub fn of_send(audience: Option<&GroupAudience>) -> Vec<Self> {
+        audience
+            .into_iter()
+            .flat_map(GroupAudience::members)
+            .map(|member| Self {
+                member: member.jid.to_non_ad_string(),
+                alternate: member.alternate.map(|jid| jid.to_non_ad_string()),
+            })
+            .collect()
+    }
 }
 
 fn column_of(status: ReceiptStatus) -> Option<&'static str> {
@@ -94,6 +118,7 @@ impl UiCacheStore {
         Ok(changed > 0)
     }
 
+    /// Once a message's audience is known, only its members are listed, each under one address.
     pub fn message_receipts(
         &self,
         chat_id: &ChatId,
@@ -101,8 +126,19 @@ impl UiCacheStore {
     ) -> Result<Vec<RecipientReceipt>, AppError> {
         let mut conn = self.conn()?;
         let rows: Vec<ReceiptRow> = sql_query(
-            "SELECT recipient, delivered_at, read_at, played_at FROM message_receipts
-             WHERE chat_jid = ?1 AND message_id = ?2 ORDER BY recipient",
+            "SELECT COALESCE(a.member, r.recipient) AS recipient,
+                    MIN(r.delivered_at) AS delivered_at,
+                    MIN(r.read_at) AS read_at,
+                    MIN(r.played_at) AS played_at
+             FROM message_receipts r
+             LEFT JOIN message_audience_members a
+               ON a.chat_jid = r.chat_jid AND a.message_id = r.message_id
+              AND r.recipient IN (a.member, a.alternate)
+             WHERE r.chat_jid = ?1 AND r.message_id = ?2
+               AND (a.member IS NOT NULL OR NOT EXISTS (
+                    SELECT 1 FROM message_audience_members
+                    WHERE chat_jid = ?1 AND message_id = ?2))
+             GROUP BY 1 ORDER BY 1",
         )
         .bind::<Text, _>(chat_id.as_str())
         .bind::<Text, _>(message_id)
@@ -119,42 +155,50 @@ impl UiCacheStore {
             .collect())
     }
 
-    /// How many other members one of our group messages went to. The roster is frozen for the
-    /// message the first time it is known, so people who join or leave later change neither
-    /// its ticks nor its Message info. `None` while the member list is unknown.
+    /// Keeps who one of our messages went to, as the send reported it.
+    pub fn save_audience(
+        &self,
+        chat_id: &ChatId,
+        message_id: &str,
+        audience: &[AudienceMember],
+    ) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            audience.iter().try_for_each(|member| {
+                sql_query(
+                    "INSERT OR IGNORE INTO message_audience_members
+                        (chat_jid, message_id, member, alternate)
+                     SELECT chat_jid, id, ?3, ?4 FROM messages
+                     WHERE chat_jid = ?1 AND id = ?2 AND from_me = 1",
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<Text, _>(message_id)
+                .bind::<Text, _>(&member.member)
+                .bind::<Nullable<Text>, _>(member.alternate.as_deref())
+                .execute(conn)
+                .map(drop)
+            })
+        })
+        .map_err(|e| AppError::Database(format!("save_audience: {e}")))
+    }
+
+    /// How many people one of our group messages was sent to, `None` when that was not kept.
+    /// Today's member list is no substitute, people join and leave after a send.
     pub fn message_audience(
         &self,
         chat_id: &ChatId,
         message_id: &str,
-        own_users: &[String],
     ) -> Result<Option<u32>, AppError> {
         let mut conn = self.conn()?;
-        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
-            let frozen: Vec<CountRow> = sql_query(
-                "SELECT members AS count FROM message_audience
-                 WHERE chat_jid = ?1 AND message_id = ?2",
-            )
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Text, _>(message_id)
-            .load(conn)?;
-            if let Some(row) = frozen.first() {
-                return Ok(u32::try_from(row.count).ok());
-            }
-            let Some(members) = other_member_count(conn, chat_id, own_users)? else {
-                return Ok(None);
-            };
-            sql_query(
-                "INSERT INTO message_audience (chat_jid, message_id, members)
-                 SELECT chat_jid, id, ?3 FROM messages
-                 WHERE chat_jid = ?1 AND id = ?2 AND from_me = 1",
-            )
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Text, _>(message_id)
-            .bind::<BigInt, _>(i64::from(members))
-            .execute(conn)?;
-            Ok(Some(members))
-        })
-        .map_err(|e| AppError::Database(format!("message_audience: {e}")))
+        let row: CountRow = sql_query(
+            "SELECT COUNT(*) AS count FROM message_audience_members
+             WHERE chat_jid = ?1 AND message_id = ?2",
+        )
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Text, _>(message_id)
+        .get_result(&mut conn)
+        .map_err(|e| AppError::Database(format!("message_audience: {e}")))?;
+        Ok(u32::try_from(row.count).ok().filter(|members| *members > 0))
     }
 
     /// The ticks of one of our group messages; `None` while its audience is unknown, because one
@@ -163,41 +207,13 @@ impl UiCacheStore {
         &self,
         chat_id: &ChatId,
         message_id: &str,
-        own_users: &[String],
     ) -> Result<Option<ReceiptStatus>, AppError> {
-        match self.message_audience(chat_id, message_id, own_users)? {
-            Some(members) if members > 0 => Ok(Some(group_receipt(
-                &self.message_receipts(chat_id, message_id)?,
-                members,
-            ))),
-            _ => Ok(None),
-        }
+        let Some(members) = self.message_audience(chat_id, message_id)? else {
+            return Ok(None);
+        };
+        let receipts = self.message_receipts(chat_id, message_id)?;
+        Ok(Some(group_receipt(&receipts, members)))
     }
-}
-
-fn other_member_count(
-    conn: &mut SqliteConnection,
-    chat_id: &ChatId,
-    own_users: &[String],
-) -> QueryResult<Option<u32>> {
-    let own = |index: usize| own_users.get(index).map_or("", String::as_str);
-    let known: CountRow =
-        sql_query("SELECT COUNT(*) AS count FROM group_participants WHERE group_jid = ?1")
-            .bind::<Text, _>(chat_id.as_str())
-            .get_result(conn)?;
-    if known.count == 0 {
-        return Ok(None);
-    }
-    let others: CountRow = sql_query(
-        "SELECT COUNT(*) AS count FROM group_participants
-         WHERE group_jid = ?1
-           AND substr(participant_jid, 1, instr(participant_jid, '@') - 1) NOT IN (?2, ?3)",
-    )
-    .bind::<Text, _>(chat_id.as_str())
-    .bind::<Text, _>(own(0))
-    .bind::<Text, _>(own(1))
-    .get_result(conn)?;
-    Ok(u32::try_from(others.count).ok())
 }
 
 /// WA Web turns a group message's ticks blue only once every member read it.
@@ -328,11 +344,10 @@ mod tests {
     }
 
     const GROUP: &str = "120363000000000077@g.us";
-    const OWN_USER: &str = "15550100009";
     const ALICE: &str = "15550100011@s.whatsapp.net";
+    const ALICE_LID: &str = "200000000000011@lid";
     const BOB: &str = "15550100012@s.whatsapp.net";
     const CAROL: &str = "15550100013@s.whatsapp.net";
-    const DAN: &str = "15550100014@s.whatsapp.net";
 
     fn member(jid: &str) -> crate::model::GroupParticipantInfo {
         crate::model::GroupParticipantInfo {
@@ -346,13 +361,7 @@ mod tests {
     }
 
     fn set_roster(store: &UiCacheStore, members: &[&str]) {
-        let own = format!("{OWN_USER}@s.whatsapp.net");
-        let roster: Vec<_> = members
-            .iter()
-            .copied()
-            .chain([own.as_str()])
-            .map(member)
-            .collect();
+        let roster: Vec<_> = members.iter().copied().map(member).collect();
         store
             .upsert_group_metadata(&ChatId::from(GROUP), Some("Crew"), None, None, &roster)
             .expect("roster");
@@ -366,59 +375,109 @@ mod tests {
         store
     }
 
+    fn sent_to(store: &UiCacheStore, members: &[(&str, Option<&str>)]) {
+        let audience: Vec<_> = members
+            .iter()
+            .map(|(member, alternate)| AudienceMember {
+                member: (*member).to_string(),
+                alternate: alternate.map(str::to_string),
+            })
+            .collect();
+        store
+            .save_audience(&ChatId::from(GROUP), "m1", &audience)
+            .expect("audience");
+    }
+
     fn hear(store: &UiCacheStore, from: &str, status: ReceiptStatus) -> Option<ReceiptStatus> {
         let chat = ChatId::from(GROUP);
         store
             .record_receipt(receipt(&chat, from, status, 200))
             .expect("record");
+        store.group_ticks(&chat, "m1").expect("ticks")
+    }
+
+    fn audience_size(store: &UiCacheStore) -> Option<u32> {
         store
-            .group_ticks(&chat, "m1", &[OWN_USER.to_string()])
-            .expect("ticks")
+            .message_audience(&ChatId::from(GROUP), "m1")
+            .expect("audience")
+    }
+
+    fn listed(store: &UiCacheStore) -> Vec<RecipientReceipt> {
+        store
+            .message_receipts(&ChatId::from(GROUP), "m1")
+            .expect("receipts")
     }
 
     #[test]
-    fn one_members_read_says_nothing_while_the_group_members_are_unknown() {
+    fn without_a_stored_audience_receipts_are_listed_but_nothing_is_totalled() {
         let store = group_message();
-        assert_eq!(hear(&store, ALICE, ReceiptStatus::Read), None);
-        let info = store
-            .message_audience(&ChatId::from(GROUP), "m1", &[OWN_USER.to_string()])
-            .expect("audience");
-        assert_eq!(info, None);
-
         set_roster(&store, &[ALICE, BOB]);
-        assert_eq!(
-            hear(&store, BOB, ReceiptStatus::Delivered),
-            Some(ReceiptStatus::Delivered)
-        );
+        assert_eq!(hear(&store, ALICE, ReceiptStatus::Read), None);
+        assert_eq!(hear(&store, BOB, ReceiptStatus::Read), None);
+        assert_eq!(audience_size(&store), None);
+        assert_eq!(listed(&store).len(), 2);
     }
 
     #[test]
-    fn people_who_join_or_leave_after_the_first_receipt_change_neither_ticks_nor_count() {
+    fn someone_who_left_before_the_first_receipt_is_still_waited_for() {
         let store = group_message();
-        set_roster(&store, &[ALICE, BOB, CAROL]);
-        for person in [ALICE, BOB] {
-            hear(&store, person, ReceiptStatus::Delivered);
-        }
-        assert_eq!(
-            hear(&store, CAROL, ReceiptStatus::Delivered),
-            Some(ReceiptStatus::Delivered)
-        );
-
-        set_roster(&store, &[ALICE, BOB, DAN]);
-        hear(&store, ALICE, ReceiptStatus::Read);
+        sent_to(&store, &[(ALICE, None), (BOB, None)]);
+        set_roster(&store, &[BOB]);
         assert_eq!(
             hear(&store, BOB, ReceiptStatus::Read),
-            Some(ReceiptStatus::Delivered)
+            Some(ReceiptStatus::Sent)
         );
-        let audience = store
-            .message_audience(&ChatId::from(GROUP), "m1", &[OWN_USER.to_string()])
-            .expect("audience");
-        assert_eq!(audience, Some(3));
-
-        set_roster(&store, &[ALICE]);
+        assert_eq!(audience_size(&store), Some(2));
         assert_eq!(
-            hear(&store, CAROL, ReceiptStatus::Read),
+            hear(&store, ALICE, ReceiptStatus::Read),
             Some(ReceiptStatus::Read)
         );
+    }
+
+    #[test]
+    fn someone_who_joins_after_the_send_is_neither_counted_nor_listed() {
+        let store = group_message();
+        sent_to(&store, &[(ALICE, None), (BOB, None)]);
+        set_roster(&store, &[ALICE, BOB, CAROL]);
+        hear(&store, ALICE, ReceiptStatus::Delivered);
+        assert_eq!(
+            hear(&store, CAROL, ReceiptStatus::Read),
+            Some(ReceiptStatus::Sent)
+        );
+        assert_eq!(audience_size(&store), Some(2));
+        let recipients: Vec<_> = listed(&store)
+            .into_iter()
+            .map(|receipt| receipt.recipient)
+            .collect();
+        assert_eq!(recipients, [ChatId::from(ALICE)]);
+    }
+
+    #[test]
+    fn a_member_heard_under_both_addresses_counts_once() {
+        let store = group_message();
+        sent_to(&store, &[(ALICE_LID, Some(ALICE)), (BOB, None)]);
+        hear(&store, ALICE, ReceiptStatus::Delivered);
+        assert_eq!(
+            hear(&store, ALICE_LID, ReceiptStatus::Read),
+            Some(ReceiptStatus::Sent)
+        );
+        let receipts = listed(&store);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].recipient, ChatId::from(ALICE_LID));
+        assert!(receipts[0].delivered_at.is_some() && receipts[0].read_at.is_some());
+        assert_eq!(
+            hear(&store, BOB, ReceiptStatus::Read),
+            Some(ReceiptStatus::Read)
+        );
+    }
+
+    #[test]
+    fn deleting_a_message_forgets_who_it_went_to() {
+        let store = group_message();
+        sent_to(&store, &[(ALICE, None)]);
+        store
+            .delete_message(&ChatId::from(GROUP), "m1")
+            .expect("delete");
+        assert_eq!(audience_size(&store), None);
     }
 }
