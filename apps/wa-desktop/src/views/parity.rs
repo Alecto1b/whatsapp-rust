@@ -639,6 +639,46 @@ fn render_new_chat_snapshots() {
 
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_voice_seek_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_voice_seek", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let mut received = state
+            .messages
+            .iter()
+            .find(|m| m.id.as_ref() == "rc-t-04")
+            .cloned()
+            .expect("voice note");
+        if let MessageContent::Media { attachment, .. } = &mut received.content {
+            attachment.local_path = Some(PathBuf::from("/tmp/wa-parity-voice.ogg"));
+        }
+        let sent = UiMessage {
+            id: Arc::from("parity-sent-voice"),
+            from_me: true,
+            ..received.clone()
+        };
+        if let Some(note) = state.messages.iter_mut().find(|m| m.id == received.id) {
+            *note = received.clone();
+        }
+        let sent_id = Arc::clone(&sent.id);
+        state.messages.push(sent);
+        let _ = state.update(Message::SeekVoiceNote(received.id, 0.6));
+        let _ = state.update(Message::SeekVoiceNote(sent_id, 0.3));
+
+        let path = dir.join(format!("voice_seek_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_voice_recorder_snapshots() {
     use crate::backend::capture::fake::FakeLauncher;
     use crate::backend::capture::{ProcessLauncher, VoiceRecording, encode_draft};

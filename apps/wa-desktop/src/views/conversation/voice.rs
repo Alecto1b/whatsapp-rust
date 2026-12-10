@@ -40,14 +40,19 @@ pub(super) fn voice_audio_card<'a>(
         }
         _ => total,
     };
-    let played = playback.map_or(0, |playback| {
-        played_bars(playback.position_ms, playback.duration_ms, BAR_COUNT)
-    });
+    let (position_ms, duration_ms) = playback.map_or_else(
+        || {
+            let duration_secs = attachment.duration_secs.unwrap_or(0);
+            (note.resume_ms, u64::from(duration_secs) * 1_000)
+        },
+        |playback| (playback.position_ms, playback.duration_ms),
+    );
+    let played = played_bars(position_ms, duration_ms, BAR_COUNT);
 
     let player = row![
         play_button(mode, msg, attachment, playing),
         column![
-            waveform(mode, &attachment.waveform, msg.id.as_ref(), played, accent),
+            note_waveform(mode, msg, attachment, played, accent),
             text(label)
                 .size(typography::BUBBLE_TIME)
                 .color(p.text_secondary),
@@ -107,6 +112,30 @@ fn play_button<'a>(
     .padding(0)
     .style(styles::icon_button(mode))
     .on_press(action)
+    .into()
+}
+
+/// Seekable only once downloaded, so the cursor never offers a seek that would be ignored.
+fn note_waveform<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    attachment: &'a MediaAttachment,
+    played: usize,
+    thumb_color: Color,
+) -> Element<'a, Message> {
+    let wave = waveform(
+        mode,
+        &attachment.waveform,
+        msg.id.as_ref(),
+        played,
+        thumb_color,
+    );
+    if attachment.local_path.is_none() {
+        return wave;
+    }
+    SeekArea::new(wave, |x| {
+        Message::SeekVoiceNote(msg.id.clone(), seek_fraction(x))
+    })
     .into()
 }
 

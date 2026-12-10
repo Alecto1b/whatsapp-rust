@@ -216,6 +216,7 @@ pub enum Message {
     ToggleStarMessage(Arc<str>),
     DownloadMedia(Arc<str>),
     TogglePlayback(Arc<str>),
+    SeekVoiceNote(Arc<str>, f32),
     CyclePlaybackSpeed,
     PlaybackProgress { session: u64, position_ms: u64 },
     PlaybackFinished { session: u64 },
@@ -344,6 +345,7 @@ pub struct AppState {
     pub calls: CallsModel,
     pub playback: Option<PlaybackState>,
     played_notes: HashSet<Arc<str>>,
+    resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
     pub video: Option<VideoViewer>,
     video_decoder: VideoDecoder,
@@ -487,6 +489,7 @@ impl AppState {
             }),
             playback: None,
             played_notes: HashSet::new(),
+            resume_positions: HashMap::new(),
             playback_engine: PlaybackEngine::system(),
             video: None,
             video_decoder: VideoDecoder::default(),
@@ -967,6 +970,9 @@ impl AppState {
                 }
             }
             Message::TogglePlayback(message_id) => self.handle_toggle_playback(message_id),
+            Message::SeekVoiceNote(message_id, fraction) => {
+                self.seek_voice_note(message_id, fraction);
+            }
             Message::CyclePlaybackSpeed => self.handle_cycle_playback_speed(),
             Message::PlaybackProgress {
                 session,
@@ -2284,6 +2290,7 @@ impl AppState {
         self.handle_close_active_chat();
         self.stop_playback();
         self.played_notes.clear();
+        self.resume_positions.clear();
         self.warm.clear();
         self.reset_calls();
         if let Some(store) = &mut self.demo_store {

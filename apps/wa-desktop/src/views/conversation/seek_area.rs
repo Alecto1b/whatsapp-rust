@@ -7,17 +7,17 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse};
 /// again where a drag is released, so a drag restarts decoding once.
 pub(super) struct SeekArea<'a> {
     content: Element<'a, Message>,
-    on_seek: fn(f32) -> Message,
+    on_seek: Box<dyn Fn(f32) -> Message + 'a>,
 }
 
 impl<'a> SeekArea<'a> {
     pub(super) fn new(
         content: impl Into<Element<'a, Message>>,
-        on_seek: fn(f32) -> Message,
+        on_seek: impl Fn(f32) -> Message + 'a,
     ) -> Self {
         Self {
             content: content.into(),
-            on_seek,
+            on_seek: Box::new(on_seek),
         }
     }
 }

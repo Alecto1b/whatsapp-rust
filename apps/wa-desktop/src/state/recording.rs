@@ -329,8 +329,7 @@ impl AppState {
             .playback
             .as_ref()
             .map_or(PlaybackSpeed::X1, |playback| playback.speed);
-        self.playback_engine.stop();
-        self.playback = Some(PlaybackState {
+        let held = PlaybackState {
             message_id: Arc::from(VOICE_DRAFT_ID),
             chat_id: chat_id.clone(),
             from_me: true,
@@ -339,7 +338,9 @@ impl AppState {
             duration_ms: u64::from(draft.duration_secs) * 1_000,
             speed,
             playing: false,
-        });
+        };
+        self.stop_playback();
+        self.playback = Some(held);
         true
     }
 

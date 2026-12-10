@@ -5,7 +5,8 @@ use crate::backend::capture::{ProcessLauncher, RawVoice, VoiceRecording, encode_
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
 use crate::backend::test_support::temp_dir;
-use crate::model::{MediaKind, MessageContent};
+use crate::model::{ChatId, MediaKind, MessageContent};
+use crate::state::demo_seed::CHAT_RUST_CORE;
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state;
 use std::path::Path;
@@ -197,6 +198,37 @@ fn the_paused_draft_plays_back_and_stops_when_recording_resumes() {
 
     assert!(live.state.playback_of(VOICE_DRAFT_ID).is_none());
     assert!(wait_until(|| live.decoder.live_paths().is_empty()));
+}
+
+#[test]
+fn previewing_a_draft_keeps_the_position_of_the_paused_note() {
+    const NOTE: &str = "rc-t-04";
+    let dir = temp_dir("voice_draft_keeps_note");
+    let mut live = recorder("voice_draft_keeps_note");
+    let _ = live
+        .state
+        .update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+    let note = live
+        .state
+        .messages
+        .iter_mut()
+        .find(|m| m.id.as_ref() == NOTE)
+        .expect("voice note");
+    let MessageContent::Media { attachment, .. } = &mut note.content else {
+        panic!("expected a voice note");
+    };
+    attachment.local_path = Some(dir.join("note.ogg"));
+    let _ = live.state.update(Message::TogglePlayback(Arc::from(NOTE)));
+    let _ = live.state.update(Message::TogglePlayback(Arc::from(NOTE)));
+    let _ = live
+        .state
+        .update(Message::SeekVoiceNote(Arc::from(NOTE), 0.5));
+    live.capture(CaptureAction::StartVoice);
+    let _ = live.pause(&dir);
+
+    live.capture(CaptureAction::ToggleDraftPlayback);
+
+    assert_eq!(live.state.note_playback(NOTE).resume_ms, 21_000);
 }
 
 #[test]
