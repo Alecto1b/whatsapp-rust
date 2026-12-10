@@ -15,6 +15,7 @@ mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
 pub mod info_drawer;
+mod locked_chats;
 mod media_panel;
 mod media_viewer;
 mod menus;
@@ -60,7 +61,7 @@ pub(super) const FONT_BOLD: Font = Font {
 };
 
 pub fn root(state: &AppState) -> Element<'_, Message> {
-    let shell = shows_shell(&state.auth, !state.chats.is_empty());
+    let shell = shows_shell(&state.auth, state.has_chats());
     let base: Element<'_, Message> = if shell {
         authenticated_shell(state)
     } else {
@@ -90,6 +91,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
             .confirm
             .as_ref()
             .map(|confirmation| scrimmed(state, overlays::confirm_dialog(state, confirmation))),
+        locked_chats::prompt(state).map(|layer| scrimmed(state, layer)),
     ]
     .into_iter()
     .flatten()
@@ -146,9 +148,12 @@ fn main_pane(state: &AppState) -> Element<'_, Message> {
             "Groups that belong to your communities appear in the list.",
         )),
         NavTab::Settings => Some((Icon::Settings, "Settings", "")),
-        NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media => {
-            None
-        }
+        NavTab::Chats
+        | NavTab::Archived
+        | NavTab::Starred
+        | NavTab::NewChat
+        | NavTab::Media
+        | NavTab::LockedChats => None,
     };
 
     if state.nav_tab == NavTab::Channels
@@ -244,7 +249,9 @@ fn authenticated_shell(state: &AppState) -> Element<'_, Message> {
         }
         ShellBreakpoint::Narrow => {
             let show_conversation = match state.nav_tab {
-                NavTab::Chats | NavTab::Archived => state.active_chat_id.is_some(),
+                NavTab::Chats | NavTab::Archived | NavTab::LockedChats => {
+                    state.active_chat_id.is_some()
+                }
                 NavTab::Channels => state.library.channel_feed.is_some(),
                 NavTab::Calls
                 | NavTab::Status
@@ -282,9 +289,14 @@ fn left_panel(state: &AppState, width: Length) -> Element<'_, Message> {
     let content = match state.nav_tab {
         NavTab::Chats | NavTab::Archived => chat_list::view(state),
         NavTab::NewChat => new_chat::view(state),
-        NavTab::Calls => {
-            calls::history(&state.calls, state.theme_mode, &state.chats).map(Message::Calls)
-        }
+        NavTab::LockedChats => locked_chats::drawer(state),
+        NavTab::Calls => calls::history(
+            &state.calls,
+            state.theme_mode,
+            &state.chats,
+            &state.chat_lock,
+        )
+        .map(Message::Calls),
         NavTab::Status | NavTab::Communities | NavTab::Starred => secondary::view(state),
         NavTab::Channels => channels::panel(state),
         NavTab::Media => media_panel::pane(state),

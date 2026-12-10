@@ -165,7 +165,7 @@ impl AppState {
         if shortcut == Shortcut::Paste {
             return self.paste_copied_image();
         }
-        if !crate::views::shows_shell(&self.auth, !self.chats.is_empty()) {
+        if !crate::views::shows_shell(&self.auth, self.has_chats()) {
             return Task::none();
         }
         match shortcut {

@@ -151,7 +151,12 @@ impl AppState {
     pub(super) fn shows_conversation_pane(&self) -> bool {
         matches!(
             self.nav_tab,
-            NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media
+            NavTab::Chats
+                | NavTab::Archived
+                | NavTab::Starred
+                | NavTab::NewChat
+                | NavTab::Media
+                | NavTab::LockedChats
         )
     }
 

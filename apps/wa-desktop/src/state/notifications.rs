@@ -53,7 +53,11 @@ pub fn notification_for(
     }
 
     let (title, body) = if chat.is_locked {
-        (LOCKED_TITLE.to_string(), GENERIC_BODY.to_string())
+        let body = match chat.unread_count {
+            0 | 1 => "1 new message".to_string(),
+            count => format!("{count} new messages"),
+        };
+        (LOCKED_TITLE.to_string(), body)
     } else {
         let text = if prefs.show_previews {
             summarize_message_content(&msg.content).0
@@ -110,7 +114,12 @@ impl super::AppState {
     }
 
     pub(super) fn notify_incoming(&mut self, msg: &UiMessage) {
-        let Some(chat) = self.chats.iter().find(|c| c.id == msg.chat_id) else {
+        let Some(chat) = self
+            .chats
+            .iter()
+            .chain(self.chat_lock.chats())
+            .find(|c| c.id == msg.chat_id)
+        else {
             return;
         };
         let view = FocusContext {
@@ -118,13 +127,20 @@ impl super::AppState {
             active_chat: self.active_chat_id.clone(),
         };
         if let Some(request) = notification_for(msg, chat, self.account.notifications, view) {
-            self.alerted_chats.insert(chat.id.clone(), chat.clone());
+            if !chat.is_locked {
+                self.alerted_chats.insert(chat.id.clone(), chat.clone());
+            }
             self.notifier.show(request);
         }
     }
 
     pub(super) fn handle_notification_click(&mut self, chat_id: ChatId) -> Task<super::Message> {
-        if self.chats.iter().all(|c| c.id != chat_id)
+        if self.chat_lock.seals(&chat_id) {
+            let prompt = self.ask_secret_code(Some(chat_id));
+            return Task::batch([prompt, self.show_window()]);
+        }
+        if !self.chat_lock.holds(&chat_id)
+            && self.chats.iter().all(|c| c.id != chat_id)
             && let Some(chat) = self.alerted_chats.get(&chat_id)
         {
             self.chats.push(chat.clone());
@@ -367,7 +383,12 @@ mod tests {
         let request = decide(&chat, &incoming(&chat, "the secret")).expect("notification");
 
         assert_eq!(request.title, "WhatsApp");
-        assert_eq!(request.body, "New message");
+        assert_eq!(request.body, "1 new message");
+
+        chat.unread_count = 3;
+        let request = decide(&chat, &incoming(&chat, "another")).expect("notification");
+
+        assert_eq!(request.body, "3 new messages");
     }
 
     #[test]
@@ -510,6 +531,52 @@ mod tests {
         let _ = state.update(Message::WindowFocusChanged(true));
 
         assert_eq!(notifier.closed(), vec![ChatId::from(CHAT_MAYA)]);
+    }
+
+    fn lock(state: &mut AppState, chat_id: &str) {
+        let chat = state
+            .chats
+            .iter()
+            .find(|c| c.id.as_str() == chat_id)
+            .expect("demo chat");
+        let snapshot = crate::backend::chat_lock::ChatLockSnapshot {
+            chats: vec![ChatSummary {
+                is_locked: true,
+                ..chat.clone()
+            }],
+            jids: [chat.id.clone()].into(),
+            settings: Default::default(),
+        };
+        receive(state, BackendEvent::ChatLockChanged(Box::new(snapshot)));
+    }
+
+    #[test]
+    fn a_live_message_in_a_locked_chat_notifies_without_its_name_or_text() {
+        let (mut state, notifier) = watched_state("notify_locked");
+        let event = live_message(&state, CHAT_OWEN, "the secret");
+        lock(&mut state, CHAT_OWEN);
+
+        receive(&mut state, event);
+
+        let shown = notifier.shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title, "WhatsApp");
+        assert!(!shown[0].body.contains("secret"), "{}", shown[0].body);
+    }
+
+    #[test]
+    fn locking_a_chat_withdraws_its_notification_and_a_late_click_asks_for_the_code() {
+        let (mut state, notifier) = watched_state("notify_then_lock");
+        let event = live_message(&state, CHAT_OWEN, "are you coming?");
+        receive(&mut state, event);
+
+        lock(&mut state, CHAT_OWEN);
+        assert!(notifier.closed().contains(&ChatId::from(CHAT_OWEN)));
+        let _ = state.update(Message::NotificationClicked(ChatId::from(CHAT_OWEN)));
+
+        assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_MAYA)));
+        assert!(state.chats.iter().all(|c| c.id.as_str() != CHAT_OWEN));
+        assert!(state.chat_lock.prompt.is_some());
     }
 
     fn list_without(state: &mut AppState, hidden: &str) {

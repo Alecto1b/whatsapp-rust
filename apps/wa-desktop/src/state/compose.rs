@@ -203,9 +203,7 @@ impl AppState {
             .as_ref()
             .map(|picker| picker.query.trim().to_lowercase())
             .unwrap_or_default();
-        self.library
-            .contacts
-            .iter()
+        self.listed_contacts()
             .filter(|c| c.name.to_lowercase().contains(&query) || c.phone.contains(&query))
             .collect()
     }
@@ -480,7 +478,7 @@ impl AppState {
         let cards: Vec<ContactCard> = picker
             .selected
             .iter()
-            .filter_map(|jid| self.library.contacts.iter().find(|c| &c.jid == jid))
+            .filter_map(|jid| self.listed_contacts().find(|c| &c.jid == jid))
             .map(|contact| ContactCard {
                 name: contact.name.to_string(),
                 phone: contact.phone.clone(),

@@ -68,6 +68,7 @@ whatsapp-rust = { path = "../..", default-features = false, features = [
     "voip",
 ] }
 cpal = "0.18"
+ring = "0.17"
 ringbuf = "0.6"
 rubato = "5.1"
 

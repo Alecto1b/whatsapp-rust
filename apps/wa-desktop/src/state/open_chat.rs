@@ -31,8 +31,9 @@ pub(crate) fn unlisted_chat(id: ChatId, title: Arc<str>) -> ChatSummary {
 impl AppState {
     pub(super) fn open_chat_with(&mut self, person: ChatId, title: Arc<str>) -> Task<Message> {
         let chat_id = self.chat_of_person(person);
-        self.unlisted_chat = (!self.chats.iter().any(|chat| chat.id == chat_id))
-            .then(|| unlisted_chat(chat_id.clone(), title));
+        self.unlisted_chat = (!self.chat_lock.holds(&chat_id)
+            && !self.chats.iter().any(|chat| chat.id == chat_id))
+        .then(|| unlisted_chat(chat_id.clone(), title));
         self.update(Message::SelectChat(chat_id))
     }
 
@@ -40,7 +41,12 @@ impl AppState {
         let Some(sender) = quoted.sender_jid.clone() else {
             return Task::none();
         };
-        let opened = self.open_chat_with(ChatId::new(sender), Arc::clone(&quoted.sender_name));
+        let person = ChatId::new(sender);
+        let sealed = self.chat_lock.seals(&self.chat_of_person(person.clone()));
+        let opened = self.open_chat_with(person, Arc::clone(&quoted.sender_name));
+        if sealed {
+            return opened;
+        }
         let reply = self.update(Message::StartReply(quoted));
         Task::batch([opened, reply])
     }

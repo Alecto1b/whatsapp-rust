@@ -58,6 +58,8 @@ pub enum NavTab {
     Settings,
     NewChat,
     Media,
+    /// The drawer behind the Locked chats row, open only while unlocked.
+    LockedChats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -840,6 +842,7 @@ pub enum BackendEvent {
     },
     ChatUpserted(Box<ChatSummary>),
     ChatRemoved(ChatId),
+    ChatLockChanged(Box<crate::backend::chat_lock::ChatLockSnapshot>),
     MessagesLoaded {
         chat_id: ChatId,
         messages: Vec<UiMessage>,

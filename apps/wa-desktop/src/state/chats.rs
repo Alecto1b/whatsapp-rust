@@ -171,7 +171,10 @@ impl AppState {
     }
 
     fn chat(&self, chat_id: &ChatId) -> Option<&ChatSummary> {
-        self.chats.iter().find(|chat| &chat.id == chat_id)
+        self.chats
+            .iter()
+            .chain(self.chat_lock.chats())
+            .find(|chat| &chat.id == chat_id)
     }
 
     /// The number of a contact whose chat may be filed under a hidden identifier.
@@ -421,7 +424,7 @@ impl AppState {
         self.library
             .contacts
             .sort_by_cached_key(|contact| contact.name.to_lowercase());
-        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == jid) {
+        if let Some(chat) = self.chat_mut(&jid) {
             chat.title = name;
         }
     }
@@ -434,7 +437,7 @@ impl AppState {
         }
         self.load_contacts();
         self.library.contacts.retain(|contact| contact.jid != jid);
-        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == jid)
+        if let Some(chat) = self.chat_mut(&jid)
             && let Some(phone) = phone_display_from_jid(jid.as_str())
         {
             chat.title = Arc::from(phone);

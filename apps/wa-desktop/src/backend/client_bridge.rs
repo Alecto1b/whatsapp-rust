@@ -30,6 +30,7 @@ use whatsapp_rust::{
 
 mod account;
 mod avatars;
+mod chat_lock;
 mod dispatch;
 mod inbound;
 mod media_job;
@@ -88,6 +89,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
     EventKind::LockChatUpdate,
+    EventKind::ChatLockSettingsUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
     EventKind::DeleteChatUpdate,
@@ -270,6 +272,7 @@ impl BridgeContext {
                 // A pending phone link can open as soon as the first chat page arrives.
                 self.emit_person_chats().await;
                 self.queue_avatars(&page.chats);
+                self.emit_chat_lock().await;
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
                     archived_count: page.archived_count,
@@ -850,18 +853,8 @@ impl BridgeContext {
                     self.emit_chat_upserted(&chat_id).await;
                 }
             }
-            Event::LockChatUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let locked = upd.action.locked.unwrap_or(false);
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.update_chat_lock(&cid, locked))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                }
-            }
+            Event::LockChatUpdate(upd) => self.apply_chat_lock(upd).await,
+            Event::ChatLockSettingsUpdate(upd) => self.apply_chat_lock_settings(upd).await,
             Event::StarUpdate(upd) => {
                 let chat_id = ChatId::new(upd.chat_jid.to_non_ad_string());
                 let starred = upd.action.starred.unwrap_or(false);
@@ -1138,6 +1131,7 @@ impl BridgeContext {
                             self.emit_person_chats().await;
                         }
                         self.queue_avatars(&page.chats);
+                        self.emit_chat_lock().await;
                         self.emit(BackendEvent::ChatsLoaded {
                             chats: page.chats,
                             archived_count: page.archived_count,

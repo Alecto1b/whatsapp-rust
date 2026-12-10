@@ -5,6 +5,7 @@ use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::backend::calls::{CallDirection, CallLogEntry, CallOutcome};
 use crate::model::{ChatId, ChatSummary, ThemeMode};
 use crate::state::calls::{CallInfo, CallState, CallsMessage, CallsMode, CallsModel, can_call};
+use crate::state::chat_lock::ChatLock;
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
 use iced::alignment::{Horizontal, Vertical};
@@ -348,9 +349,15 @@ pub fn history<'a>(
     model: &'a CallsModel,
     mode: ThemeMode,
     chats: &'a [ChatSummary],
+    lock: &'a ChatLock,
 ) -> Element<'a, CallsMessage> {
     let p = palette(mode);
     let now_secs = wacore::time::now_secs();
+    let mut listed = model
+        .log()
+        .iter()
+        .filter(|entry| !lock.holds(&entry.peer))
+        .peekable();
     let demo_caller = (model.mode() == CallsMode::Demo)
         .then(|| chats.iter().find(|chat| can_call(&chat.id)))
         .flatten();
@@ -369,7 +376,7 @@ pub fn history<'a>(
     .padding(spacing::LG)
     .align_y(Alignment::Center);
 
-    let list: Element<'a, CallsMessage> = if model.log().is_empty() {
+    let list: Element<'a, CallsMessage> = if listed.peek().is_none() {
         container(
             text("No calls yet")
                 .size(typography::CHAT_PREVIEW)
@@ -381,10 +388,7 @@ pub fn history<'a>(
         .into()
     } else {
         scrollable(column(
-            model
-                .log()
-                .iter()
-                .map(|entry| history_row(mode, chats, entry, now_secs)),
+            listed.map(|entry| history_row(mode, chats, entry, now_secs)),
         ))
         .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode))

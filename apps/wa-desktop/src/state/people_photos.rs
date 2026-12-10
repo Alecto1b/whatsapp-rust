@@ -19,13 +19,14 @@ impl AppState {
             .or_else(|| {
                 self.chats
                     .iter()
+                    .chain(self.chat_lock.chats())
                     .find(|chat| chat.id.as_str() == jid)
                     .and_then(|chat| chat.avatar_path.as_deref())
             })
     }
 
     pub(super) fn note_photo(&mut self, chat_id: &ChatId, path: PathBuf) {
-        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.id == chat_id) {
+        if let Some(chat) = self.chat_mut(chat_id) {
             chat.avatar_path = Some(path.clone());
         }
         self.people_photos

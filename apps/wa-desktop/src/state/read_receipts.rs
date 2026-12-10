@@ -138,7 +138,7 @@ impl AppState {
         if due.is_empty() {
             return;
         }
-        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id)
+        if let Some(chat) = self.chat_mut(&chat_id)
             && chat.unread_count > 0
         {
             chat.unread_count = 0;

@@ -28,7 +28,7 @@ pub fn view(state: &AppState, compact: bool) -> Element<'_, Message> {
         "Chats",
         matches!(
             state.nav_tab,
-            NavTab::Chats | NavTab::Archived | NavTab::NewChat
+            NavTab::Chats | NavTab::Archived | NavTab::NewChat | NavTab::LockedChats
         ),
         Message::SelectNavTab(NavTab::Chats),
         (state.total_unread > 0).then(|| unread_pill(mode, state.total_unread)),

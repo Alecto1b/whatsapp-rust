@@ -1,6 +1,7 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::connection_banner::connection_banner;
 use super::ellipsis::ellipsis;
+use super::locked_chats;
 use super::menus;
 use super::popover::{Anchor, popover};
 use super::rich_text as formatting;
@@ -14,7 +15,8 @@ use crate::state::chats::ChatsAction;
 use crate::state::{AppState, CHAT_SEARCH_ID, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{
-    button, column, container, hover, rich_text, row, scrollable, space, span, text, text_input,
+    Button, button, column, container, hover, rich_text, row, scrollable, space, span, text,
+    text_input,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -33,7 +35,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         state.popup == Popup::ListMenu,
         state.motion.menu(),
     );
-    let search_bar = search_pill(mode, &state.search_query);
+    let search_bar = search_pill(
+        mode,
+        "Search or start a new chat",
+        CHAT_SEARCH_ID,
+        &state.search_query,
+        Message::SearchChatsChanged,
+    );
 
     let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
     top_items.extend(connection_banner(state));
@@ -42,8 +50,16 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         top_items.push(filter_chips_row(state));
     }
 
+    top_items.extend(locked_chats::entry_row(state));
+
     if !is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty() {
-        top_items.push(archived_banner_row(mode, state.archived_count));
+        top_items.push(banner_row(
+            mode,
+            Icon::Archived,
+            "Archived",
+            Some(state.archived_count),
+            Message::SelectNavTab(NavTab::Archived),
+        ));
     }
 
     let visible_chats = state.visible_chats();
@@ -197,14 +213,20 @@ fn header_bar<'a>(
     .into()
 }
 
-fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
+pub(super) fn search_pill<'a>(
+    mode: ThemeMode,
+    placeholder: &str,
+    id: &'static str,
+    query: &str,
+    on_input: fn(String) -> Message,
+) -> Element<'a, Message> {
     let p = palette(mode);
 
     let mut items: Vec<Element<'a, Message>> = vec![
         icon(Icon::Search, 20.0, p.text_secondary).into(),
-        text_input("Search or start a new chat", query)
-            .id(CHAT_SEARCH_ID)
-            .on_input(Message::SearchChatsChanged)
+        text_input(placeholder, query)
+            .id(id)
+            .on_input(on_input)
             .size(typography::CHAT_PREVIEW)
             .padding(Padding::from([6.0, 4.0]))
             .width(Length::Fill)
@@ -217,7 +239,7 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
             button(icon(Icon::Close, 14.0, p.text_secondary))
                 .padding(spacing::XS)
                 .style(styles::icon_button(mode))
-                .on_press(Message::SearchChatsChanged(String::new()))
+                .on_press(on_input(String::new()))
                 .into(),
         );
     }
@@ -401,22 +423,32 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> {
+/// A row above the chats that opens another list.
+pub(super) fn banner_row<'a>(
+    mode: ThemeMode,
+    kind: Icon,
+    label: &'static str,
+    count: Option<u32>,
+    on_press: Message,
+) -> Element<'a, Message> {
     let p = palette(mode);
+    let count = count.map(|count| {
+        text(count.to_string())
+            .size(typography::CHAT_TIME)
+            .color(p.text_secondary)
+    });
     container(
         button(
             row![
-                container(icon(Icon::Archived, 18.0, p.text_secondary))
+                container(icon(kind, 18.0, p.text_secondary))
                     .width(Length::Fixed(layout::AVATAR_ROW))
                     .center_x(Length::Fixed(layout::AVATAR_ROW)),
-                text("Archived")
+                text(label)
                     .size(typography::SECTION_TITLE)
                     .color(p.text_primary),
                 space::horizontal(),
-                text(count.to_string())
-                    .size(typography::CHAT_TIME)
-                    .color(p.text_secondary),
             ]
+            .push(count)
             .spacing(layout::CHAT_ROW_AVATAR_GAP)
             .align_y(Alignment::Center)
             .width(Length::Fill),
@@ -429,7 +461,7 @@ fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> 
             left: layout::CHAT_ROW_LEADING,
         })
         .style(styles::archived_banner(mode))
-        .on_press(Message::SelectNavTab(NavTab::Archived)),
+        .on_press(on_press),
     )
     .width(Length::Fill)
     .padding(Padding {
@@ -448,6 +480,19 @@ fn chat_row_item<'a>(
     selected: bool,
     now_ts: i64,
 ) -> Element<'a, Message> {
+    let card = chat_row_card(mode, chat, draft, selected, now_ts);
+    let muted = chat.is_muted_at(now_ts);
+    hover(card, hover_actions(mode, chat, selected, muted))
+}
+
+/// A row without the hover menu.
+pub(super) fn chat_row_card<'a>(
+    mode: ThemeMode,
+    chat: &'a ChatSummary,
+    draft: Option<&'a str>,
+    selected: bool,
+    now_ts: i64,
+) -> Button<'a, Message> {
     let p = palette(mode);
 
     let row_avatar = avatar(
@@ -485,7 +530,7 @@ fn chat_row_item<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let card = button(
+    button(
         container(
             row![
                 row_avatar,
@@ -509,9 +554,7 @@ fn chat_row_item<'a>(
         left: layout::CHAT_ROW_LEADING,
     })
     .style(styles::chat_row(mode, selected))
-    .on_press(Message::SelectChat(chat.id.clone()));
-
-    hover(card, hover_actions(mode, chat, selected, muted))
+    .on_press(Message::SelectChat(chat.id.clone()))
 }
 
 fn trailing_meta<'a>(

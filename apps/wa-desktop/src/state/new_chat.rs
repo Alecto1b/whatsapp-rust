@@ -53,9 +53,7 @@ impl AppState {
             .filter(|chat| matches(&chat.title, chat.id.as_str()))
             .map(Cow::Borrowed);
         let contacts = self
-            .library
-            .contacts
-            .iter()
+            .listed_contacts()
             .filter(|contact| contact.is_saved)
             .filter(|contact| !self.chats.iter().any(|chat| chat.id == contact.jid))
             .filter(|contact| {

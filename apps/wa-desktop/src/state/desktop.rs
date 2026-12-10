@@ -257,7 +257,7 @@ impl AppState {
 
     /// A known chat opens directly; any other number starts a new contact with it filled in.
     fn open_pending_link(&mut self) -> Task<Message> {
-        if self.chats.is_empty() {
+        if !self.has_chats() {
             return Task::none();
         }
         let Some(phone) = self.desktop.pending_link.take() else {
@@ -265,7 +265,7 @@ impl AppState {
         };
         let number = phone.chat_id();
         let chat_id = self.chat_of_person(number.clone());
-        if self.chats.iter().any(|chat| chat.id == chat_id) {
+        if self.chats.iter().any(|chat| chat.id == chat_id) || self.chat_lock.holds(&chat_id) {
             return self.update(Message::SelectChat(chat_id));
         }
         if chat_id != number {
@@ -293,6 +293,7 @@ impl AppState {
             WindowChange::Closed => {
                 self.desktop.window = None;
                 self.handle_window_focus(false);
+                self.lock_chats_again();
                 match self.desktop.host {
                     TrayHost::Present => Task::none(),
                     TrayHost::Starting | TrayHost::Missing => self.quit(),
@@ -315,6 +316,7 @@ impl AppState {
         };
         self.save_window_prefs();
         self.handle_window_focus(false);
+        self.lock_chats_again();
         window::close(id)
     }
 

@@ -1,6 +1,7 @@
 pub mod api;
 pub mod calls;
 pub mod capture;
+pub mod chat_lock;
 pub mod client_bridge;
 pub mod inline_thumbnail;
 pub mod media_cache;
