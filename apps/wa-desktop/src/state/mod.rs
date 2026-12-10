@@ -305,6 +305,7 @@ pub struct AppState {
     /// The timeline stops short of the newest message, after opening an old one.
     pub has_newer_local_messages: bool,
     pub date_picker: history_jump::DatePicker,
+    history_nav: history_jump::HistoryNav,
     pub loading_older_messages: bool,
     older_history_deadline: Option<Instant>,
     pub spinner_frame: u8,
@@ -542,6 +543,7 @@ impl AppState {
             has_more_local_messages: false,
             has_newer_local_messages: false,
             date_picker: history_jump::DatePicker::default(),
+            history_nav: history_jump::HistoryNav::default(),
             loading_older_messages: false,
             older_history_deadline: None,
             spinner_frame: 0,
@@ -1489,7 +1491,11 @@ impl AppState {
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
 
-        if !same_chat {
+        if same_chat {
+            self.show_latest();
+        } else {
+            self.supersede_history();
+            self.forget_latest_reload();
             self.keep_draft();
             self.stash_open_chat();
             self.reset_chat_scoped_features();
@@ -1559,6 +1565,7 @@ impl AppState {
         self.stop_typing_if_needed();
         self.keep_draft();
         self.stash_open_chat();
+        self.supersede_history();
         self.reset_chat_scoped_features();
         self.with_chat_window(|win| win.switch_chat(None));
         self.composer.clear();
@@ -1681,6 +1688,7 @@ impl AppState {
         reply_to: Option<QuotedMessage>,
     ) {
         let (sender_jid, sender_name) = self.self_sender();
+        let reload = self.show_latest_for(std::slice::from_ref(&chat_id));
 
         let is_demo = self.demo_store.is_some();
         let msg_id = if let Some(store) = &mut self.demo_store {
@@ -1747,8 +1755,7 @@ impl AppState {
                 temp_id: msg_id,
             });
         }
-        // After the send is queued, so the reloaded page holds the new message.
-        self.return_to_latest();
+        self.reload_latest(reload);
     }
 
     fn handle_send_reaction(&mut self, message_id: Arc<str>, emoji: String) {
@@ -2467,27 +2474,8 @@ impl AppState {
                 chat_id,
                 messages,
                 has_more_local,
-                prepend,
-            } => {
-                if !prepend {
-                    self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
-                }
-                let loaded = self.with_chat_window(|win| {
-                    win.load_page(&chat_id, messages, has_more_local, prepend)
-                });
-                if loaded {
-                    self.refresh_local_memory_stats();
-                }
-                if loaded && !prepend {
-                    self.report_unread_on_open(chat_id.clone());
-                }
-                if loaded && prepend {
-                    self.continue_quote_jump();
-                }
-                if loaded {
-                    self.ask_group_sender_photos(&chat_id);
-                }
-            }
+                before_ts,
+            } => self.handle_messages_loaded(chat_id, messages, has_more_local, before_ts),
             BackendEvent::MessageUpserted(msg) => {
                 let incoming = *msg;
                 let chat_id = incoming.chat_id.clone();
@@ -2500,10 +2488,6 @@ impl AppState {
                 let newly_held =
                     is_active && !incoming.from_me && self.hold_unseen(&chat_id, &incoming.id);
                 if is_active {
-                    // Sending from an old stretch of the chat goes back to where the message lands.
-                    if incoming.from_me && incoming.receipt == ReceiptStatus::Pending {
-                        self.return_to_latest();
-                    }
                     self.with_chat_window(|win| {
                         win.upsert_message(incoming.clone());
                     });
@@ -2565,6 +2549,10 @@ impl AppState {
                 server_id,
                 receipt,
             } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    let server_id = Arc::clone(&server_id);
+                    kept.reconcile_optimistic(&chat_id, temp_id.as_ref(), server_id, receipt);
+                }
                 self.with_chat_window(|win| {
                     win.reconcile_optimistic(&chat_id, temp_id.as_ref(), server_id, receipt);
                 });
@@ -2582,6 +2570,9 @@ impl AppState {
                 temp_id,
                 error,
             } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    kept.mark_send_failed(&chat_id, temp_id.as_ref());
+                }
                 self.with_chat_window(|win| {
                     win.mark_send_failed(&chat_id, temp_id.as_ref());
                 });
@@ -2592,10 +2583,7 @@ impl AppState {
                 message_id,
                 receipt,
             } => {
-                let is_newest = self
-                    .messages
-                    .last()
-                    .is_some_and(|m| m.chat_id == chat_id && m.id == message_id);
+                let is_newest = self.is_newest_message(&chat_id, &message_id);
                 self.with_chat_window(|win| {
                     win.patch_receipt(&chat_id, message_id.as_ref(), receipt);
                 });

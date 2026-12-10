@@ -846,7 +846,8 @@ pub enum BackendEvent {
         chat_id: ChatId,
         messages: Vec<UiMessage>,
         has_more_local: bool,
-        prepend: bool,
+        /// `None` for the latest page, else the timestamp the older page was asked before.
+        before_ts: Option<i64>,
     },
     MessagesPreloaded(Vec<MessagePage>),
     MessageUpserted(Box<UiMessage>),

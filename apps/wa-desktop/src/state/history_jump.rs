@@ -6,8 +6,10 @@ use super::demo_seed::DemoStore;
 use super::quote_jump::NOT_FOUND;
 use crate::backend::api::{Arrival, HistoryAnchor, HistoryPage, HistoryReply, HistoryRequest};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, BackendCommand, ChatId, MessageContent, Popup, UiMessage,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, BackendCommand, ChatId, MessageContent, Popup, ReceiptStatus,
+    UiMessage,
 };
+use crate::state::chat_window::ChatWindow;
 use crate::timefmt;
 use chrono::{Datelike, Days, Months, NaiveDate};
 use std::sync::Arc;
@@ -18,6 +20,15 @@ pub enum HistoryJumpAction {
     PickDay(NaiveDate),
     OpenMessage(Arc<str>),
     LoadNewer,
+}
+
+/// What is still on its way from the store for the open chat.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HistoryNav {
+    /// Only the reply carrying the latest ticket may move the window.
+    ticket: u64,
+    awaiting: bool,
+    reloading_latest: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -111,10 +122,12 @@ fn demo_reply(store: &DemoStore, request: HistoryRequest) -> HistoryReply {
                 .min(),
         ),
         HistoryRequest::Around {
+            ticket,
             chat_id,
             anchor,
             arrival,
         } => HistoryReply::Around {
+            ticket,
             page: store
                 .messages_by_chat
                 .get(&chat_id)
@@ -143,36 +156,59 @@ impl AppState {
                     return;
                 };
                 self.popup = Popup::None;
-                self.date_picker.picked = Some((chat_id.clone(), day));
-                self.request_history(HistoryRequest::Around {
-                    chat_id,
-                    anchor: HistoryAnchor::Since(timefmt::day_start(day)),
-                    arrival: Arrival::Highlight,
-                });
+                self.date_picker.picked = Some((chat_id, day));
+                let since = HistoryAnchor::Since(timefmt::day_start(day));
+                self.request_around(since, Arrival::Highlight);
             }
             HistoryJumpAction::OpenMessage(id) => {
                 if self.messages.iter().any(|msg| msg.id == id) {
+                    self.supersede_history();
                     self.jump_to(id, Arrival::Slide);
                 } else {
-                    self.request_around(id, Arrival::Slide);
+                    self.request_around(HistoryAnchor::Message(id), Arrival::Slide);
                 }
             }
             HistoryJumpAction::LoadNewer => {
                 if let Some(newest) = self.messages.last().map(|msg| Arc::clone(&msg.id)) {
-                    self.request_around(newest, Arrival::Quiet);
+                    self.request_around(HistoryAnchor::Message(newest), Arrival::Quiet);
                 }
             }
         }
     }
 
-    fn request_around(&mut self, message_id: Arc<str>, arrival: Arrival) {
-        if let Some(chat_id) = self.active_chat_id.clone() {
-            self.request_history(HistoryRequest::Around {
-                chat_id,
-                anchor: HistoryAnchor::Message(message_id),
-                arrival,
-            });
-        }
+    fn request_around(&mut self, anchor: HistoryAnchor, arrival: Arrival) {
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
+        self.supersede_history();
+        self.quote_jump = None;
+        self.history_nav.awaiting = true;
+        self.request_history(HistoryRequest::Around {
+            ticket: self.history_nav.ticket,
+            chat_id,
+            anchor,
+            arrival,
+        });
+    }
+
+    /// Called on every navigation and send, so a reply asked for before it is dropped.
+    pub(super) fn supersede_history(&mut self) {
+        self.history_nav.ticket = self.history_nav.ticket.wrapping_add(1);
+        self.history_nav.awaiting = false;
+    }
+
+    /// Whether a jump has still to put the view where it is going.
+    pub(super) fn jump_in_progress(&self) -> bool {
+        self.history_nav.awaiting || self.quote_jump_positioning()
+    }
+
+    pub(super) fn forget_latest_reload(&mut self) {
+        self.history_nav.reloading_latest = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_ticket(&self) -> u64 {
+        self.history_nav.ticket
     }
 
     fn request_history(&mut self, request: HistoryRequest) {
@@ -191,15 +227,25 @@ impl AppState {
                 self.date_picker.earliest =
                     timestamp.map(|timestamp| timefmt::wall_clock(timestamp).date());
             }
+            HistoryReply::Failed { ticket } => {
+                if ticket == self.history_nav.ticket {
+                    self.history_nav.awaiting = false;
+                    self.flush_pending_reads();
+                }
+            }
             HistoryReply::Around {
+                ticket,
                 chat_id,
                 anchor,
                 arrival,
                 page,
             } => {
-                if self.active_chat_id.as_ref() != Some(&chat_id) {
+                if ticket != self.history_nav.ticket
+                    || self.active_chat_id.as_ref() != Some(&chat_id)
+                {
                     return;
                 }
+                self.history_nav.awaiting = false;
                 let Some(page) = page else {
                     match anchor {
                         // A day with nothing to land on opens the chat at the bottom.
@@ -208,8 +254,12 @@ impl AppState {
                             self.toast_error = Some(NOT_FOUND.to_owned());
                         }
                     }
+                    self.flush_pending_reads();
                     return;
                 };
+                if page.has_newer {
+                    self.stash_open_chat();
+                }
                 self.with_chat_window(|win| {
                     win.load_page(&chat_id, page.messages, page.has_older, false)
                 });
@@ -220,29 +270,139 @@ impl AppState {
         }
     }
 
-    /// Swaps a window that stops short of the newest message for the latest one.
-    pub(super) fn return_to_latest(&mut self) {
-        if !self.has_newer_local_messages {
+    pub(super) fn handle_messages_loaded(
+        &mut self,
+        chat_id: ChatId,
+        messages: Vec<UiMessage>,
+        has_more_local: bool,
+        before_ts: Option<i64>,
+    ) {
+        let open = self.active_chat_id.as_ref() == Some(&chat_id);
+        let prepend = before_ts.is_some();
+        if let Some(anchor) = before_ts
+            && open
+        {
+            // The window has been replaced since this page was asked for, so it would leave a gap.
+            if self.messages.first().map(|msg| msg.timestamp) != Some(anchor) {
+                self.loading_older_messages = false;
+                self.continue_quote_jump();
+                return;
+            }
+            if self.messages.len() + messages.len() > ACTIVE_MESSAGE_WINDOW_LIMIT {
+                self.stash_open_chat();
+            }
+        }
+        if !prepend {
+            self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
+        }
+        let unsaved = if open && !prepend {
+            self.bubbles_not_in(&messages)
+        } else {
+            Vec::new()
+        };
+        let loaded = self.with_chat_window(|win| {
+            let loaded = win.load_page(&chat_id, messages, has_more_local, prepend);
+            for bubble in unsaved {
+                win.upsert_message(bubble);
+            }
+            loaded
+        });
+        if !loaded {
             return;
         }
-        let Some(chat_id) = self.active_chat_id.clone() else {
+        self.refresh_local_memory_stats();
+        if prepend {
+            self.continue_quote_jump();
+        } else {
+            self.report_unread_on_open(chat_id.clone());
+        }
+        self.ask_group_sender_photos(&chat_id);
+    }
+
+    /// The reload that follows a send can reach the store before an upload has written its row.
+    fn bubbles_not_in(&mut self, page: &[UiMessage]) -> Vec<UiMessage> {
+        if !std::mem::take(&mut self.history_nav.reloading_latest) {
+            return Vec::new();
+        }
+        self.messages
+            .iter()
+            .filter(|msg| msg.from_me && msg.receipt == ReceiptStatus::Pending)
+            .filter(|msg| page.iter().all(|stored| stored.id != msg.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `message_id` ends the chat, which a window short of the newest cannot tell itself.
+    pub(super) fn is_newest_message(&self, chat_id: &ChatId, message_id: &str) -> bool {
+        let short = self.has_newer_local_messages && self.active_chat_id.as_ref() == Some(chat_id);
+        let newest = if short {
+            self.warm.get(chat_id).and_then(ChatWindow::newest_message)
+        } else {
+            self.messages.last()
+        };
+        newest.is_some_and(|msg| &msg.chat_id == chat_id && msg.id.as_ref() == message_id)
+    }
+
+    /// Puts the open chat on its latest stretch ahead of a send into one of `targets`. Hand the
+    /// result to `reload_latest` once the send is queued, so the page it asks for holds it.
+    pub(super) fn show_latest_for(&mut self, targets: &[ChatId]) -> Option<ChatId> {
+        let open = self.active_chat_id.clone()?;
+        (targets.contains(&open) && self.show_latest()).then_some(open)
+    }
+
+    pub(super) fn reload_latest(&mut self, chat_id: Option<ChatId>) {
+        let Some(chat_id) = chat_id else {
             return;
         };
-        self.quote_jump = None;
-        self.scrolled_from_bottom = 0.0;
-        self.timeline_snap_pending = true;
-        if let Some(store) = &self.demo_store {
-            let (page, has_more) = store.initial_page(&chat_id);
-            self.with_chat_window(|win| win.load_page(&chat_id, page, has_more, false));
+        if self.demo_store.is_some() {
             return;
         }
+        self.history_nav.reloading_latest = true;
         self.send_backend(BackendCommand::LoadMessages {
             chat_id,
             before_ts: None,
             limit: ACTIVE_MESSAGE_WINDOW_LIMIT,
         });
     }
+
+    /// Swaps a window that stops short of the newest message for the latest one.
+    pub(super) fn return_to_latest(&mut self) {
+        let reload = self
+            .show_latest()
+            .then(|| self.active_chat_id.clone())
+            .flatten();
+        self.reload_latest(reload);
+    }
+
+    /// Shows what is held of the latest stretch, and returns whether the window was short of it.
+    pub(super) fn show_latest(&mut self) -> bool {
+        self.supersede_history();
+        self.quote_jump = None;
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return false;
+        };
+        if !self.has_newer_local_messages {
+            self.flush_pending_reads();
+            return false;
+        }
+        let (page, has_more) = match &self.demo_store {
+            Some(store) => store.initial_page(&chat_id),
+            None => self.warm.get(&chat_id).map_or_else(
+                || (Vec::new(), true),
+                |kept| (kept.messages().to_vec(), kept.has_more_local()),
+            ),
+        };
+        self.with_chat_window(|win| win.load_page(&chat_id, page, has_more, false));
+        self.scrolled_from_bottom = 0.0;
+        self.timeline_snap_pending = true;
+        self.flush_pending_reads();
+        true
+    }
 }
+
+#[cfg(test)]
+#[path = "history_jump_live_tests.rs"]
+mod live_tests;
 
 #[cfg(test)]
 #[path = "history_jump_tests.rs"]

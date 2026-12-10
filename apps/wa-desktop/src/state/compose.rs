@@ -402,7 +402,8 @@ impl AppState {
         let chat_id = draft.chat_id.clone();
         self.drafts.poll = None;
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendPoll { chat_id, poll });
+            let targets = [chat_id.clone()];
+            self.send_new_message(&targets, FeatureCommand::SendPoll { chat_id, poll });
             return;
         }
         let content = new_poll_content(&poll);
@@ -462,7 +463,8 @@ impl AppState {
         let chat_id = draft.chat_id.clone();
         self.drafts.event = None;
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendEvent { chat_id, event });
+            let targets = [chat_id.clone()];
+            self.send_new_message(&targets, FeatureCommand::SendEvent { chat_id, event });
             return;
         }
         let content = MessageContent::Unsupported(event_label(&event.name));
@@ -487,10 +489,12 @@ impl AppState {
             })
             .collect();
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendContacts {
+            let targets = [picker.chat_id.clone()];
+            let command = FeatureCommand::SendContacts {
                 chat_id: picker.chat_id,
                 contacts: cards,
-            });
+            };
+            self.send_new_message(&targets, command);
             return;
         }
         let names: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
@@ -500,7 +504,8 @@ impl AppState {
 
     fn send_sticker_file(&mut self, chat_id: ChatId, path: PathBuf) {
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendStickerFile { chat_id, path });
+            let targets = [chat_id.clone()];
+            self.send_new_message(&targets, FeatureCommand::SendStickerFile { chat_id, path });
             return;
         }
         match local_sticker(&self.config.cache_dir, &path) {
@@ -518,10 +523,12 @@ impl AppState {
         };
         self.popup = Popup::None;
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendSticker {
+            let targets = [chat_id.clone()];
+            let command = FeatureCommand::SendSticker {
                 chat_id,
                 sticker: Box::new(item),
-            });
+            };
+            self.send_new_message(&targets, command);
             return;
         }
         self.deliver_demo(chat_id, sticker_content(&item.attachment), false);

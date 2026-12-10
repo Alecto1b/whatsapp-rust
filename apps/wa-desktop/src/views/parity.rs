@@ -707,9 +707,11 @@ fn render_search_date_snapshots() {
             })
             .collect();
         let target = messages.first().map(|msg| Arc::clone(&msg.id));
+        let ticket = state.history_ticket();
         history(
             &mut state,
             HistoryReply::Around {
+                ticket,
                 chat_id: ChatId::from(CHAT_MAYA),
                 anchor: HistoryAnchor::Since(earliest),
                 arrival: Arrival::Highlight,

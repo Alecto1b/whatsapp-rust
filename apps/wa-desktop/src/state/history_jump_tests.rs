@@ -257,17 +257,6 @@ fn load_newer_walks_forward_from_the_last_message_shown() {
 }
 
 #[test]
-fn leaving_an_old_window_does_not_bring_it_back_on_return() {
-    let mut state = long_history("jump_leave");
-    pick(&mut state, days_ago(30));
-
-    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
-
-    assert!(!state.warm.contains_key(&ChatId::from(CHAT_MAYA)));
-    assert!(!state.has_newer_local_messages);
-}
-
-#[test]
 fn clicking_a_search_result_opens_the_chat_at_that_message() {
     let mut state = long_history("jump_result");
     let target = id(33, 4);
@@ -317,12 +306,17 @@ fn a_live_chat_asks_the_store_and_shows_the_page_it_returns() {
 
     pick(&mut state, day);
 
-    let sent: Vec<BackendCommand> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
     let anchor = HistoryAnchor::Since(timefmt::day_start(day));
-    assert!(sent.iter().any(|command| matches!(
-        command,
-        BackendCommand::History(HistoryRequest::Around { anchor: asked, .. }) if *asked == anchor
-    )));
+    let ticket = std::iter::from_fn(|| commands.try_recv().ok())
+        .find_map(|command| match command {
+            BackendCommand::History(HistoryRequest::Around {
+                ticket,
+                anchor: asked,
+                ..
+            }) if asked == anchor => Some(ticket),
+            _ => None,
+        })
+        .expect("asked for that day");
 
     let found = UiMessage {
         id: Arc::from("stored"),
@@ -332,6 +326,7 @@ fn a_live_chat_asks_the_store_and_shows_the_page_it_returns() {
     let reply = |chat_id: ChatId| {
         Message::BackendEvent(Box::new(BackendEvent::History(Box::new(
             HistoryReply::Around {
+                ticket,
                 chat_id,
                 anchor: anchor.clone(),
                 arrival: Arrival::Highlight,

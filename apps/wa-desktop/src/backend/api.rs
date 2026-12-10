@@ -32,6 +32,7 @@ pub enum HistoryAnchor {
 pub enum HistoryRequest {
     Earliest,
     Around {
+        ticket: u64,
         chat_id: ChatId,
         anchor: HistoryAnchor,
         arrival: Arrival,
@@ -51,10 +52,14 @@ pub struct HistoryPage {
 pub enum HistoryReply {
     Earliest(Option<i64>),
     Around {
+        ticket: u64,
         chat_id: ChatId,
         anchor: HistoryAnchor,
         arrival: Arrival,
         page: Option<HistoryPage>,
+    },
+    Failed {
+        ticket: u64,
     },
 }
 

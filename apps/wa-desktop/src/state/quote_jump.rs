@@ -208,6 +208,7 @@ impl AppState {
     pub(super) fn handle_quote_jump(&mut self, action: QuoteJumpAction) -> Task<Message> {
         match action {
             QuoteJumpAction::Start(target) => {
+                self.supersede_history();
                 self.jump_to(target, Arrival::Slide);
                 Task::none()
             }
@@ -250,6 +251,7 @@ impl AppState {
             if pages >= MAX_PAGES || !self.has_more_local_messages {
                 self.quote_jump = None;
                 self.toast_error = Some(NOT_FOUND.to_owned());
+                self.flush_pending_reads();
                 return;
             }
             self.set_quote_phase(Phase::Loading { pages: pages + 1 });
@@ -316,16 +318,19 @@ impl AppState {
                 });
             } else {
                 self.quote_jump = None;
+                self.flush_pending_reads();
             }
             return Task::none();
         };
         let to = centred(row, timeline);
         if self.motion.reduced() || jump.arrival == Arrival::Quiet {
             self.quote_jump = None;
+            self.arrived_at(to);
             return scroll_to(to);
         }
         if jump.arrival == Arrival::Highlight {
             self.set_quote_phase(Phase::Flashing { started: None });
+            self.arrived_at(to);
             return scroll_to(to);
         }
         let (from, curve) = slide_start(row, timeline);
@@ -353,16 +358,17 @@ impl AppState {
             } => {
                 let started = started.unwrap_or(now);
                 let t = progress(started, now, SLIDE);
-                jump.phase = if t >= 1.0 {
-                    Phase::Flashing { started: None }
+                if t >= 1.0 {
+                    jump.phase = Phase::Flashing { started: None };
+                    self.arrived_at(to);
                 } else {
-                    Phase::Sliding {
+                    jump.phase = Phase::Sliding {
                         from,
                         to,
                         curve,
                         started: Some(started),
-                    }
-                };
+                    };
+                }
                 scroll_to(from + (to - from) * curve.ease(t))
             }
             Phase::Flashing { started } => {
@@ -378,6 +384,18 @@ impl AppState {
             }
             Phase::Loading { .. } | Phase::Measuring { .. } => Task::none(),
         }
+    }
+
+    /// The view has been put `from_bottom`, so what is on screen is now known.
+    fn arrived_at(&mut self, from_bottom: f32) {
+        self.scrolled_from_bottom = from_bottom;
+        self.flush_pending_reads();
+    }
+
+    pub(super) fn quote_jump_positioning(&self) -> bool {
+        self.quote_jump
+            .as_ref()
+            .is_some_and(|jump| !matches!(jump.phase, Phase::Flashing { .. }))
     }
 
     pub(super) fn quote_jump_frames(&self) -> Option<Subscription<Message>> {

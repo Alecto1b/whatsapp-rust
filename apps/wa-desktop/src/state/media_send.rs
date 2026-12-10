@@ -48,6 +48,7 @@ impl AppState {
             quoted: None,
             reactions: Vec::new(),
         };
+        let reload = self.show_latest_for(std::slice::from_ref(&chat_id));
         if self.active_chat_id.as_ref() == Some(&chat_id) {
             self.with_chat_window(|win| win.upsert_message(pending));
         }
@@ -59,6 +60,7 @@ impl AppState {
             quality,
             temp_id,
         });
+        self.reload_latest(reload);
     }
 
     pub(super) fn retry_media_send(&mut self, message_id: &Arc<str>) {

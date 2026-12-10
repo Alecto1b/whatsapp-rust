@@ -1169,7 +1169,7 @@ impl BridgeContext {
                             chat_id,
                             messages,
                             has_more_local,
-                            prepend: before_ts.is_some(),
+                            before_ts,
                         });
                     }
                     Ok(Err(err)) => self.emit_error(err),
@@ -1248,7 +1248,7 @@ impl BridgeContext {
                         chat_id,
                         messages: Vec::new(),
                         has_more_local: false,
-                        prepend: true,
+                        before_ts: Some(oldest_ts),
                     });
                 }
             }
@@ -1935,7 +1935,7 @@ impl BridgeContext {
                     chat_id: chat_id.clone(),
                     messages: Vec::new(),
                     has_more_local: false,
-                    prepend: false,
+                    before_ts: None,
                 });
                 self.emit_chat_upserted(&chat_id).await;
             }

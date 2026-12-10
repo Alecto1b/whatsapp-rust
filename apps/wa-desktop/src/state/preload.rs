@@ -43,8 +43,8 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
+        // A window short of the newest message leaves the latest stretch kept when it moved off it.
         if self.has_newer_local_messages {
-            self.warm.remove(&chat_id);
             return;
         }
         self.keep_warm(chat_id, self.messages.clone(), self.has_more_local_messages);
@@ -155,7 +155,7 @@ mod tests {
                 chat_id: maya.chat_id.clone(),
                 messages: maya.messages.clone(),
                 has_more_local: maya.has_more_local,
-                prepend: false,
+                before_ts: None,
             },
         );
 

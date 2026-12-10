@@ -206,7 +206,8 @@ impl AppState {
             }
         };
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendVoiceNote { chat_id, clip });
+            let targets = [chat_id.clone()];
+            self.send_new_message(&targets, FeatureCommand::SendVoiceNote { chat_id, clip });
             return;
         }
         let content = MessageContent::Media {

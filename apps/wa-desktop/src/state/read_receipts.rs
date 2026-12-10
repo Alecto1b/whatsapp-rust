@@ -117,6 +117,7 @@ impl AppState {
 
     fn may_mark_read(&self) -> bool {
         !self.has_newer_local_messages
+            && !self.jump_in_progress()
             && can_mark_read(self.window_focused, self.scrolled_from_bottom)
     }
 
@@ -282,7 +283,7 @@ mod tests {
             chat_id: ChatId::from(chat),
             messages,
             has_more_local: false,
-            prepend: false,
+            before_ts: None,
         }))
     }
 

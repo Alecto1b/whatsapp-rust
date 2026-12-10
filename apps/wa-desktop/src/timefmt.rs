@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
 
 pub fn wall_clock(unix_secs: i64) -> NaiveDateTime {
     wall_clock_in(&Local, unix_secs)
@@ -18,9 +18,13 @@ pub fn day_start(day: NaiveDate) -> i64 {
 
 pub fn day_start_in<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> i64 {
     let midnight = day.and_time(NaiveTime::MIN);
-    // A zone that skips midnight for daylight saving has no instant to name.
+    // Daylight saving can skip midnight, and the day then starts an hour in.
     tz.from_local_datetime(&midnight)
         .earliest()
+        .or_else(|| {
+            tz.from_local_datetime(&(midnight + TimeDelta::hours(1)))
+                .earliest()
+        })
         .map_or_else(|| midnight.and_utc().timestamp(), |start| start.timestamp())
 }
 
@@ -78,7 +82,7 @@ pub fn last_seen(at: NaiveDateTime, now: NaiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{FixedOffset, Utc};
+    use chrono::{FixedOffset, MappedLocalTime, Timelike, Utc};
 
     const DAY: i64 = 86_400;
     const NOW: i64 = 20_000 * DAY + 15 * 3_600 + 30 * 60;
@@ -102,6 +106,49 @@ mod tests {
             date_separator(utc(late_utc), utc(next_morning_utc)),
             "Yesterday"
         );
+    }
+
+    /// Two hours behind UTC, with the hour after every midnight missing.
+    #[derive(Clone)]
+    struct SkipsMidnight;
+
+    impl TimeZone for SkipsMidnight {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Self
+        }
+
+        fn offset_from_local_date(&self, _: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+            MappedLocalTime::Single(self.offset_from_utc_date(&NaiveDate::default()))
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &NaiveDateTime,
+        ) -> MappedLocalTime<FixedOffset> {
+            if local.hour() == 0 {
+                return MappedLocalTime::None;
+            }
+            MappedLocalTime::Single(self.offset_from_utc_datetime(local))
+        }
+
+        fn offset_from_utc_date(&self, _: &NaiveDate) -> FixedOffset {
+            FixedOffset::west_opt(2 * 3_600).unwrap()
+        }
+
+        fn offset_from_utc_datetime(&self, _: &NaiveDateTime) -> FixedOffset {
+            self.offset_from_utc_date(&NaiveDate::default())
+        }
+    }
+
+    #[test]
+    fn a_day_without_a_midnight_starts_an_hour_into_it() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 4).unwrap();
+
+        let start = wall_clock_in(&SkipsMidnight, day_start_in(&SkipsMidnight, day));
+
+        assert_eq!(start, day.and_hms_opt(1, 0, 0).unwrap());
     }
 
     #[test]
