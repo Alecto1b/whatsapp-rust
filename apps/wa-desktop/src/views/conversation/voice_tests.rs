@@ -17,27 +17,31 @@ use std::sync::Arc;
 const VOICE: &str = "rc-t-04";
 const VOICE_TOTAL: &str = "0:42";
 
-fn with_voice_note(label: &str, playing: bool) -> AppState {
+fn with_voice_note_on_screen(label: &str) -> AppState {
     let mut state = demo_state(label);
     state.set_playback_engine(engine(&FakeDecoder::default()));
     let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
     // The demo thread is dated from the clock, so shortly after midnight a day separator
     // pushes the note out of view. Keeping it last keeps it on screen at any hour.
-    if let Some(index) = state
+    let index = state
         .messages
         .iter()
         .position(|msg| msg.id.as_ref() == VOICE)
-    {
-        let note = state.messages.remove(index);
-        let latest = state
-            .messages
-            .last()
-            .map_or(note.timestamp, |msg| msg.timestamp);
-        state.messages.push(UiMessage {
-            timestamp: latest,
-            ..note
-        });
-    }
+        .expect("voice note");
+    let note = state.messages.remove(index);
+    let latest = state
+        .messages
+        .last()
+        .map_or(note.timestamp, |msg| msg.timestamp);
+    state.messages.push(UiMessage {
+        timestamp: latest,
+        ..note
+    });
+    state
+}
+
+fn with_voice_note(label: &str, playing: bool) -> AppState {
+    let mut state = with_voice_note_on_screen(label);
     state.playback = Some(PlaybackState {
         message_id: Arc::from(VOICE),
         chat_id: ChatId::from(CHAT_RUST_CORE),
@@ -89,9 +93,7 @@ fn a_note_that_was_played_keeps_the_content_read_accent_while_idle() {
 }
 
 fn with_received_or_sent_note(label: &str, from_me: bool, downloaded: bool) -> AppState {
-    let mut state = demo_state(label);
-    state.set_playback_engine(engine(&FakeDecoder::default()));
-    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+    let mut state = with_voice_note_on_screen(label);
     let note = state
         .messages
         .iter_mut()
