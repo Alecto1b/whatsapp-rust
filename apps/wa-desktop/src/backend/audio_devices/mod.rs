@@ -111,11 +111,21 @@ impl DeviceChoice {
     }
 }
 
-/// How a device change during a call went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SwitchOutcome {
-    Switched(DeviceKind),
-    Failed(DeviceKind),
+/// How a call's audio took the choice that had this revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchOutcome {
+    pub kind: DeviceKind,
+    pub revision: u64,
+    pub result: SwitchResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchResult {
+    Switched,
+    /// `working` is the last choice the call did switch to.
+    Failed {
+        working: Option<DeviceId>,
+    },
 }
 
 #[derive(Debug)]
@@ -150,7 +160,8 @@ impl AudioRouter {
         choice: DeviceChoice,
         store: Option<PathBuf>,
     ) -> Self {
-        let (report, outcomes) = async_channel::bounded(8);
+        // Unbounded so that a report nobody has read yet never crowds out a newer one.
+        let (report, outcomes) = async_channel::unbounded();
         Self(Arc::new(Shared {
             catalog,
             choice: RwLock::new(choice),
@@ -202,10 +213,22 @@ impl AudioRouter {
         self.0.catalog.list()
     }
 
-    /// The device to open, `None` meaning the default. Blocks when one was chosen.
+    /// The revision and the choice that has it, read together.
+    pub fn selection(&self, kind: DeviceKind) -> (u64, Option<DeviceId>) {
+        let choice = self.0.choice.read().unwrap_or_else(PoisonError::into_inner);
+        (self.revision(kind), choice.get(kind).cloned())
+    }
+
+    /// The device to open for `chosen`, `None` meaning the default. Blocks when
+    /// there is one.
+    pub fn resolve(&self, kind: DeviceKind, chosen: Option<&DeviceId>) -> Option<DeviceId> {
+        let chosen = chosen?;
+        self.devices().has(kind, chosen).then(|| chosen.clone())
+    }
+
+    /// [`Self::resolve`] for the current choice.
     pub fn target(&self, kind: DeviceKind) -> Option<DeviceId> {
-        let chosen = self.choice().get(kind)?.clone();
-        self.devices().has(kind, &chosen).then_some(chosen)
+        self.resolve(kind, self.selection(kind).1.as_ref())
     }
 
     pub fn report(&self, outcome: SwitchOutcome) {

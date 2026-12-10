@@ -1,7 +1,7 @@
 //! Keeps a running call on the chosen device while the choice and the plugged in
 //! devices change under it.
 
-use super::{AudioRouter, DeviceId, DeviceKind, SwitchOutcome};
+use super::{AudioRouter, DeviceId, DeviceKind, SwitchOutcome, SwitchResult};
 use std::fmt::Display;
 use std::time::Duration;
 
@@ -37,12 +37,19 @@ pub fn follow<S, E: Display>(
     ready: impl FnOnce(Result<(), E>),
     mut pump: impl FnMut(&mut S) -> Pumped,
 ) {
-    let mut revision = router.revision(kind);
-    let wanted = router.target(kind);
-    let (mut stream, mut current, mut failing) = match open(wanted.as_ref()) {
+    let outcome = |revision, result| SwitchOutcome {
+        kind,
+        revision,
+        result,
+    };
+    // The revision is read before opening, since an open can outlast the next pick.
+    let (mut revision, chosen) = router.selection(kind);
+    let wanted = router.resolve(kind, chosen.as_ref());
+    // `working` is the choice the stream last did serve, which a failure goes back to.
+    let (mut stream, mut current, mut working, mut failing) = match open(wanted.as_ref()) {
         Ok(stream) => {
-            router.report(SwitchOutcome::Switched(kind));
-            (stream, wanted, None)
+            router.report(outcome(revision, SwitchResult::Switched));
+            (stream, wanted, chosen, None)
         }
         Err(error) => {
             let fallback = match wanted {
@@ -51,13 +58,14 @@ pub fn follow<S, E: Display>(
             };
             match fallback {
                 Ok(stream) => {
-                    router.report(SwitchOutcome::Failed(kind));
+                    let failed = SwitchResult::Failed { working: None };
+                    router.report(outcome(revision, failed));
                     let failing = Failing {
                         target: wanted,
                         delay: recheck,
                         due: now() + recheck,
                     };
-                    (stream, None, Some(failing))
+                    (stream, None, None, Some(failing))
                 }
                 Err(error) => return ready(Err(error)),
             }
@@ -77,16 +85,17 @@ pub fn follow<S, E: Display>(
             continue;
         }
         checked_at = now();
-        let latest = router.revision(kind);
+        let (latest, chosen) = router.selection(kind);
         let chose = std::mem::replace(&mut revision, latest) != latest;
-        let target = router.target(kind);
+        let target = router.resolve(kind, chosen.as_ref());
         if chose || failing.as_ref().is_some_and(|f| f.target != target) {
             failing = None;
         }
         if target == current && !lost {
             failing = None;
+            working = chosen;
             if chose {
-                router.report(SwitchOutcome::Switched(kind));
+                router.report(outcome(revision, SwitchResult::Switched));
             }
             continue;
         }
@@ -97,9 +106,10 @@ pub fn follow<S, E: Display>(
             Ok(next) => {
                 stream = next;
                 current = target;
+                working = chosen;
                 lost = false;
                 failing = None;
-                router.report(SwitchOutcome::Switched(kind));
+                router.report(outcome(revision, SwitchResult::Switched));
             }
             Err(error) => {
                 // A dead stream is silence, which the default device beats.
@@ -109,11 +119,17 @@ pub fn follow<S, E: Display>(
                 {
                     stream = fallback;
                     current = None;
+                    working = None;
                     lost = false;
+                }
+                // An open that the hang-up cut short says nothing about the device.
+                if pump(&mut stream) == Pumped::Done {
+                    return;
                 }
                 if failing.is_none() {
                     log::warn!("could not switch the {kind:?}: {error}");
-                    router.report(SwitchOutcome::Failed(kind));
+                    let working = working.clone();
+                    router.report(outcome(revision, SwitchResult::Failed { working }));
                 }
                 let delay = failing
                     .as_ref()
@@ -136,8 +152,8 @@ mod tests {
     use std::sync::Arc;
 
     const RECHECK: Duration = Duration::from_secs(1);
-    const SWITCHED: SwitchOutcome = SwitchOutcome::Switched(DeviceKind::Microphone);
-    const FAILED: SwitchOutcome = SwitchOutcome::Failed(DeviceKind::Microphone);
+    const SWITCHED: SwitchResult = SwitchResult::Switched;
+    const FAILED: SwitchResult = SwitchResult::Failed { working: None };
 
     /// What happens during one pump, and what that pump finds.
     type Step<'a> = &'a dyn Fn() -> Pumped;
@@ -196,8 +212,10 @@ mod tests {
         Pumped::Streaming
     }
 
-    fn outcomes(router: &AudioRouter) -> Vec<SwitchOutcome> {
-        std::iter::from_fn(|| router.outcomes().try_recv().ok()).collect()
+    fn outcomes(router: &AudioRouter) -> Vec<SwitchResult> {
+        std::iter::from_fn(|| router.outcomes().try_recv().ok())
+            .map(|outcome| outcome.result)
+            .collect()
     }
 
     fn idle() -> Pumped {
@@ -225,7 +243,7 @@ mod tests {
         );
 
         assert_eq!(ran.streamed, ["default", "usb", "default", "usb"]);
-        assert_eq!(outcomes(&router), [SWITCHED; 4]);
+        assert_eq!(outcomes(&router), vec![SWITCHED; 4]);
     }
 
     #[test]
@@ -305,6 +323,19 @@ mod tests {
         );
 
         assert_eq!(ran.streamed, ["usb", "default", "default"]);
+    }
+
+    #[test]
+    fn an_open_cut_short_by_the_hang_up_is_not_reported_as_a_failure() {
+        let (_, router) = router();
+
+        run(
+            &router,
+            |name| name == "usb",
+            &[&|| choose(&router, Some("usb")), &|| Pumped::Done],
+        );
+
+        assert_eq!(outcomes(&router), [SWITCHED]);
     }
 
     #[test]

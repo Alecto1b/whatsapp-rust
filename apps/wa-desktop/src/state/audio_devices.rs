@@ -3,7 +3,9 @@
 use super::calls::CallState;
 use super::{AppState, Message};
 use crate::backend::audio_devices::system::SystemCatalog;
-use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind, DeviceList, SwitchOutcome};
+use crate::backend::audio_devices::{
+    AudioRouter, DeviceId, DeviceKind, DeviceList, SwitchOutcome, SwitchResult,
+};
 use crate::model::{DemoMode, NavTab, Popup, SettingsPage};
 use iced::{Subscription, Task};
 use std::hash::{Hash, Hasher};
@@ -13,18 +15,28 @@ use std::time::Duration;
 
 const DEVICE_REFRESH: Duration = Duration::from_secs(1);
 
-/// A choice made during a call that the audio has not confirmed yet.
-#[derive(Debug, Clone)]
+/// The revisions of the choices made during a call that the audio has not
+/// answered yet.
+#[derive(Debug, Default)]
 struct Unconfirmed {
-    kind: DeviceKind,
-    previous: Option<DeviceId>,
+    microphone: Option<u64>,
+    speaker: Option<u64>,
+}
+
+impl Unconfirmed {
+    fn of(&mut self, kind: DeviceKind) -> &mut Option<u64> {
+        match kind {
+            DeviceKind::Microphone => &mut self.microphone,
+            DeviceKind::Speaker => &mut self.speaker,
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct AudioDevices {
     router: AudioRouter,
     listed: DeviceList,
-    unconfirmed: Option<Unconfirmed>,
+    unconfirmed: Unconfirmed,
 }
 
 impl AudioDevices {
@@ -41,7 +53,7 @@ impl AudioDevices {
         Self {
             router,
             listed: DeviceList::default(),
-            unconfirmed: None,
+            unconfirmed: Unconfirmed::default(),
         }
     }
 
@@ -111,7 +123,7 @@ impl AppState {
         if self.popup == Popup::CallAudio {
             self.popup = Popup::None;
         }
-        self.audio.unconfirmed = None;
+        self.audio.unconfirmed = Unconfirmed::default();
     }
 
     fn picker_visible(&self) -> bool {
@@ -161,30 +173,30 @@ impl AppState {
         if self.popup == Popup::CallAudio {
             self.popup = Popup::None;
         }
-        let previous = self.audio.router.choice().get(kind).cloned();
-        if previous == id {
+        if self.audio.router.choice().get(kind) == id.as_ref() {
             return;
         }
-        // Reports still waiting are about earlier choices.
-        while self.audio.router.outcomes().try_recv().is_ok() {}
-        self.audio.unconfirmed = self
-            .call_uses_devices()
-            .then_some(Unconfirmed { kind, previous });
         if let Err(err) = self.audio.router.choose(kind, id) {
             self.toast_error = Some(err.to_string());
         }
+        let revision = self.audio.router.revision(kind);
+        *self.audio.unconfirmed.of(kind) = self.call_uses_devices().then_some(revision);
     }
 
+    /// Only the outcome of the choice still awaited counts. One about an earlier
+    /// choice says nothing about what is selected now.
     fn confirm_switch(&mut self, outcome: SwitchOutcome) {
-        let (SwitchOutcome::Switched(kind) | SwitchOutcome::Failed(kind)) = outcome;
-        let Some(unconfirmed) = self.audio.unconfirmed.take_if(|choice| choice.kind == kind) else {
-            return;
-        };
-        if matches!(outcome, SwitchOutcome::Switched(_)) {
+        let kind = outcome.kind;
+        let awaited = self.audio.unconfirmed.of(kind);
+        if *awaited != Some(outcome.revision) {
             return;
         }
+        *awaited = None;
+        let SwitchResult::Failed { working } = outcome.result else {
+            return;
+        };
         self.toast_error = Some(switch_failure(kind).to_string());
-        if let Err(err) = self.audio.router.choose(kind, unconfirmed.previous) {
+        if let Err(err) = self.audio.router.choose(kind, working) {
             log::warn!("{err}");
         }
     }
@@ -194,6 +206,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::backend::audio_devices::fake::FakeCatalog;
+    use crate::backend::audio_devices::follow::{Pumped, follow};
     use crate::backend::calls::{CallEvent, EndReason};
     use crate::backend::capture::CommandSpec;
     use crate::backend::capture::fake::FakeLauncher;
@@ -203,6 +216,7 @@ mod tests {
     use crate::state::recording::CaptureAction;
     use crate::views::test_support::demo_state;
     use futures::StreamExt;
+    use std::cell::{Cell, RefCell};
     use std::sync::Mutex;
 
     fn plug_in(state: &mut AppState) -> (Arc<FakeCatalog>, AudioRouter) {
@@ -248,6 +262,132 @@ mod tests {
 
     fn deliver(state: &mut AppState, outcome: SwitchOutcome) {
         let _ = state.update(Message::AudioDevices(AudioDeviceAction::Switch(outcome)));
+    }
+
+    /// The outcome of the latest choice of `kind`.
+    fn switched(router: &AudioRouter, kind: DeviceKind) -> SwitchOutcome {
+        SwitchOutcome {
+            kind,
+            revision: router.revision(kind),
+            result: SwitchResult::Switched,
+        }
+    }
+
+    fn failed(router: &AudioRouter, kind: DeviceKind) -> SwitchOutcome {
+        SwitchOutcome {
+            result: SwitchResult::Failed { working: None },
+            ..switched(router, kind)
+        }
+    }
+
+    /// A speaker call in which "hdmi" is picked, then "jack" while "hdmi" is still
+    /// opening, run through the real follow loop on fake streams. Returns the device
+    /// the call ends up on.
+    fn pick_again_while_opening(
+        state: &mut AppState,
+        router: &AudioRouter,
+        broken: &str,
+    ) -> String {
+        let ui = RefCell::new(state);
+        let clock = Cell::new(Duration::ZERO);
+        let turns = Cell::new(0);
+        let playing = RefCell::new(String::new());
+        follow(
+            router,
+            DeviceKind::Speaker,
+            Duration::from_secs(1),
+            || clock.get(),
+            |target| {
+                let name = target.map_or("default", DeviceId::as_str).to_string();
+                if name == "hdmi" {
+                    choose(&mut ui.borrow_mut(), DeviceKind::Speaker, "jack");
+                }
+                if name == broken {
+                    Err("broken")
+                } else {
+                    Ok(name)
+                }
+            },
+            |_| {},
+            |name| {
+                playing.replace(name.clone());
+                clock.set(clock.get() + Duration::from_secs(1));
+                if turns.replace(turns.get() + 1) == 0 {
+                    choose(&mut ui.borrow_mut(), DeviceKind::Speaker, "hdmi");
+                }
+                if turns.get() < 6 {
+                    Pumped::Streaming
+                } else {
+                    Pumped::Done
+                }
+            },
+        );
+        let state = ui.into_inner();
+        while let Ok(outcome) = router.outcomes().try_recv() {
+            deliver(state, outcome);
+        }
+        playing.into_inner()
+    }
+
+    #[test]
+    fn a_device_that_opens_late_does_not_confirm_the_one_picked_after_it() {
+        let mut state = demo_state("audio_late_success");
+        let (catalog, router) = plug_in(&mut state);
+        catalog.set(&["usb"], &["hdmi", "jack"]);
+        start_call(&mut state);
+
+        let playing = pick_again_while_opening(&mut state, &router, "jack");
+
+        assert_eq!(playing, "hdmi");
+        assert_eq!(
+            router.choice().get(DeviceKind::Speaker),
+            Some(&DeviceId::new("hdmi"))
+        );
+        assert_eq!(
+            state.toast_error.as_deref(),
+            Some("Could not switch speaker device. Please try again.")
+        );
+    }
+
+    #[test]
+    fn a_device_that_fails_late_does_not_undo_the_one_picked_after_it() {
+        let mut state = demo_state("audio_late_failure");
+        let (catalog, router) = plug_in(&mut state);
+        catalog.set(&["usb"], &["hdmi", "jack"]);
+        start_call(&mut state);
+
+        let playing = pick_again_while_opening(&mut state, &router, "hdmi");
+
+        assert_eq!(playing, "jack");
+        assert_eq!(
+            router.choice().get(DeviceKind::Speaker),
+            Some(&DeviceId::new("jack"))
+        );
+        assert_eq!(state.toast_error, None);
+    }
+
+    #[test]
+    fn picks_of_the_microphone_and_the_speaker_are_judged_apart() {
+        let mut state = demo_state("audio_both_kinds");
+        let router = fake_devices(&mut state);
+        start_call(&mut state);
+
+        choose(&mut state, DeviceKind::Microphone, "usb");
+        choose(&mut state, DeviceKind::Speaker, "hdmi");
+        let speaker = switched(&router, DeviceKind::Speaker);
+        let microphone = failed(&router, DeviceKind::Microphone);
+        deliver(&mut state, speaker);
+        deliver(&mut state, microphone);
+
+        assert_eq!(router.choice().get(DeviceKind::Microphone), None);
+        assert_eq!(
+            router.choice().get(DeviceKind::Speaker),
+            Some(&DeviceId::new("hdmi"))
+        );
+        assert_eq!(
+            state.toast_error.as_deref(),
+            Some("Could not switch microphone device. Please try again.")
+        );
     }
 
     fn choose(state: &mut AppState, kind: DeviceKind, id: &str) {
@@ -298,9 +438,7 @@ mod tests {
         start_call(&mut state);
 
         choose(&mut state, DeviceKind::Speaker, "hdmi");
-        let _ = state.update(Message::AudioDevices(AudioDeviceAction::Switch(
-            SwitchOutcome::Failed(DeviceKind::Speaker),
-        )));
+        deliver(&mut state, failed(&router, DeviceKind::Speaker));
 
         assert_eq!(router.choice().get(DeviceKind::Speaker), None);
         assert_eq!(
@@ -317,10 +455,10 @@ mod tests {
 
         choose(&mut state, DeviceKind::Microphone, "usb");
         for outcome in [
-            SwitchOutcome::Switched(DeviceKind::Microphone),
-            SwitchOutcome::Failed(DeviceKind::Microphone),
+            switched(&router, DeviceKind::Microphone),
+            failed(&router, DeviceKind::Microphone),
         ] {
-            let _ = state.update(Message::AudioDevices(AudioDeviceAction::Switch(outcome)));
+            deliver(&mut state, outcome);
         }
 
         assert_eq!(
@@ -369,10 +507,11 @@ mod tests {
             let router = fake_devices(&mut state);
             start_call(&mut state);
             choose(&mut state, DeviceKind::Speaker, "hdmi");
+            let late = failed(&router, DeviceKind::Speaker);
 
             ending(&mut state);
             start_call(&mut state);
-            deliver(&mut state, SwitchOutcome::Failed(DeviceKind::Speaker));
+            deliver(&mut state, late);
 
             assert_eq!(
                 router.choice().get(DeviceKind::Speaker),
@@ -386,7 +525,7 @@ mod tests {
         let mut state = demo_state("audio_stale_report");
         let router = fake_devices(&mut state);
         start_call(&mut state);
-        router.report(SwitchOutcome::Failed(DeviceKind::Speaker));
+        router.report(failed(&router, DeviceKind::Speaker));
 
         choose(&mut state, DeviceKind::Speaker, "hdmi");
         while let Ok(outcome) = router.outcomes().try_recv() {
