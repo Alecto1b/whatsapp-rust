@@ -5,6 +5,7 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::secondary::sender_photo;
 use crate::model::{MessageContent, ThemeMode, UiMessage};
+use crate::state::media_hub::HubAction;
 use crate::state::media_viewer::{MediaViewer, ViewerAction, ViewerItem};
 use crate::state::selection::ForwardAction;
 use crate::state::{AppState, Message};
@@ -42,7 +43,7 @@ pub fn view<'a>(state: &'a AppState, viewer: &'a MediaViewer) -> Element<'a, Mes
         state
             .messages
             .iter()
-            .find(|m| m.id == shown.id)
+            .find(|m| m.id == shown.id && m.chat_id == shown.chat_id)
             .unwrap_or(shown)
     });
 
@@ -173,7 +174,18 @@ fn header<'a>(
         .into(),
     };
 
-    let actions = live.map(|message| {
+    // From the Media hub the message may be in any chat, so the viewer only offers
+    // to go to it: the other actions work on the open chat.
+    let from_hub = state.library.media_hub.is_some();
+    let go_to = live.filter(|_| from_hub).map(|message| {
+        button(text("Go to message").size(typography::FILTER_CHIP))
+            .style(styles::secondary_pill_button(mode))
+            .on_press(Message::MediaHub(HubAction::GoToMessage {
+                chat_id: message.chat_id.clone(),
+                message_id: Arc::clone(&message.id),
+            }))
+    });
+    let actions = live.filter(|_| !from_hub).map(|message| {
         let then = |next: Message| Message::MediaViewer(ViewerAction::Then(Box::new(next)));
         row![
             action_button(
@@ -211,6 +223,7 @@ fn header<'a>(
         row![
             container(author).width(Length::Fill),
             row![]
+                .push(go_to)
                 .push(actions)
                 .push(download)
                 .push(close)

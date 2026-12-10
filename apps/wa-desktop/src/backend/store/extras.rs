@@ -235,6 +235,7 @@ pub(super) fn save_payload_tx(
     message_id: &str,
     message: &wa::Message,
 ) -> QueryResult<usize> {
+    super::message_limits::note_payload_tx(conn, chat_jid, message_id, message)?;
     sql_query(
         "INSERT OR REPLACE INTO message_payloads (chat_jid, id, proto)
          SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM messages WHERE chat_jid = ?1 AND id = ?2)",

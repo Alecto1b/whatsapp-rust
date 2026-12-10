@@ -32,6 +32,7 @@ mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_hub;
 mod media_job;
 #[cfg(test)]
 mod media_job_tests;
@@ -1448,9 +1449,8 @@ impl BridgeContext {
                 };
                 let store = self.store.clone();
                 let opt_clone = optimistic.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.upsert_message(&opt_clone, false))
-                        .await;
+                let _ = tokio::task::spawn_blocking(move || store.upsert_sent_message(&opt_clone))
+                    .await;
 
                 let proto = crate::backend::outbound::text_message(&text, reply_to.as_ref(), &jid);
                 let options = dispatch::send_options(&self.store, &chat_id).await;

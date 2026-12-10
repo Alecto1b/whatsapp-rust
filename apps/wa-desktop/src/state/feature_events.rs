@@ -49,6 +49,7 @@ impl AppState {
                     self.library.media_index = Some(index);
                 }
             }
+            FeatureEvent::MediaHubLoaded { ticket, page } => self.media_hub_loaded(ticket, page),
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
             FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {
