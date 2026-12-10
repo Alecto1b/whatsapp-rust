@@ -1097,9 +1097,7 @@ impl AppState {
                 self.refresh_local_memory_stats();
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
-            Message::DismissToast => {
-                self.toast_error = None;
-            }
+            Message::DismissToast => self.dismiss_toast(),
             Message::Logout => self.handle_logout(),
             Message::Selection(action) => return self.handle_selection(action),
             Message::Forward(action) => return self.handle_forward(action),
@@ -2336,12 +2334,12 @@ impl AppState {
         self.stop_playback();
         self.played_notes.clear();
         self.warm.clear();
-        self.reset_calls();
         if let Some(store) = &mut self.demo_store {
             store.qr_refresh_nonce = store.qr_refresh_nonce.saturating_add(1);
             let nonce = store.qr_refresh_nonce;
             self.auth = demo_pairing_auth(nonce);
             self.pairing_tab = PairingTab::QrCode;
+            self.reset_calls();
             self.remove_app_lock();
             return;
         }

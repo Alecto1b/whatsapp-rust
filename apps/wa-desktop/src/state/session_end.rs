@@ -8,6 +8,7 @@ impl super::AppState {
         self.forget_people_photos();
         self.handle_close_active_chat();
         self.close_alerts();
+        self.reset_calls();
         self.warm.clear();
         self.chats.clear();
         self.unlisted_chat = None;

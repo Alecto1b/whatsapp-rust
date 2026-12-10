@@ -1,12 +1,19 @@
 use super::*;
 use crate::backend::BackendHandle;
+use crate::backend::api::{FeatureCommand, VoiceClip};
+use crate::backend::calls::{CallEvent, CallKey, IncomingOffer};
+use crate::backend::capture::CaptureError;
+use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::notifier::Notifier;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
-    AuthState, BackendCommand, BackendEvent, ChatId, DemoMode, MessageContent, ThemeMode, UiMessage,
+    AppError, AuthState, BackendCommand, BackendEvent, ChatId, DemoMode, MessageContent, SendAs,
+    ThemeMode, UiMessage,
 };
+use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN};
 use crate::state::notifications::NotificationRequest;
+use crate::state::recording::{CameraState, CaptureAction, VoiceState};
 use crate::state::shortcuts::shortcut_for;
 use crate::views::test_support::{apply as drive, demo_state_with, finish, shows_label};
 use iced::keyboard::key::{Code, Physical};
@@ -501,4 +508,334 @@ fn locking_from_the_menu_asks_first_while_a_message_is_sending() {
     ));
     drive(&mut state, Message::Confirm);
     assert!(state.app_lock.is_locked());
+}
+
+fn open_maya(state: &mut AppState) {
+    drive(state, Message::SelectChat(ChatId::from(CHAT_MAYA)));
+}
+
+fn use_fake_devices(state: &mut AppState) {
+    state.set_process_launcher(Arc::new(FakeLauncher {
+        missing: Vec::new(),
+        pcm: vec![0; 32_000],
+        log: Arc::default(),
+    }));
+}
+
+fn temp_file(label: &str, name: &str) -> PathBuf {
+    let path = temp_dir(label).join(name);
+    std::fs::write(&path, b"bytes").expect("file");
+    path
+}
+
+fn capture(state: &mut AppState, action: CaptureAction) {
+    drive(state, Message::Capture(action));
+}
+
+/// Starts a recording and sends it, leaving the encoder unfinished.
+fn record_and_send(state: &mut AppState) {
+    capture(state, CaptureAction::StartVoice);
+    assert!(state.is_recording_voice());
+    drop(state.update(Message::Capture(CaptureAction::SendVoice)));
+}
+
+fn encoded(result: Result<VoiceClip, CaptureError>) -> Message {
+    Message::Capture(CaptureAction::VoiceEncoded(ChatId::from(CHAT_MAYA), result))
+}
+
+#[test]
+fn a_voice_note_still_encoding_when_the_app_locks_is_sent() {
+    let (mut state, _) = enabled("app_lock_voice");
+    open_maya(&mut state);
+    use_fake_devices(&mut state);
+    let commands = go_live(&mut state);
+    record_and_send(&mut state);
+    act(&mut state, AppLockAction::LockNow);
+    drop(sent(&commands));
+
+    let clip = VoiceClip {
+        path: temp_file("app_lock_voice_clip", "clip.ogg"),
+        duration_secs: 3,
+        waveform: vec![10; 64],
+    };
+    drive(&mut state, encoded(Ok(clip)));
+
+    assert!(sent(&commands).iter().any(|command| matches!(
+        command,
+        BackendCommand::Feature(feature)
+            if matches!(**feature, FeatureCommand::SendVoiceNote { .. })
+    )));
+    assert!(matches!(state.voice, VoiceState::Idle));
+}
+
+#[test]
+fn a_recording_that_failed_while_locked_is_reported_after_unlocking() {
+    let (mut state, _) = enabled("app_lock_voice_failed");
+    open_maya(&mut state);
+    use_fake_devices(&mut state);
+    record_and_send(&mut state);
+    act(&mut state, AppLockAction::LockNow);
+
+    drive(&mut state, encoded(Err(CaptureError::Encoder)));
+    unlock_with(&mut state, PASSWORD);
+
+    assert_eq!(state.toast_error, Some(CaptureError::Encoder.to_string()));
+}
+
+#[test]
+fn cache_files_that_arrive_while_locked_are_removed() {
+    let (mut state, _) = enabled("app_lock_files");
+    open_maya(&mut state);
+    use_fake_devices(&mut state);
+    drop(state.update(Message::Capture(CaptureAction::TakePhoto)));
+    act(&mut state, AppLockAction::LockNow);
+    let frame = temp_file("app_lock_frame", "frame.jpg");
+    let pasted = temp_file("app_lock_pasted", "pasted.png");
+
+    capture(
+        &mut state,
+        CaptureAction::PhotoTaken(ChatId::from(CHAT_MAYA), Ok(frame.clone())),
+    );
+    drive(
+        &mut state,
+        Message::ImagePasted(ChatId::from(CHAT_MAYA), Ok(Some(pasted.clone()))),
+    );
+
+    assert!(!frame.exists());
+    assert!(!pasted.exists());
+}
+
+#[test]
+fn files_picked_before_the_lock_wait_in_their_chat() {
+    let (mut state, _) = enabled("app_lock_attach");
+    open_maya(&mut state);
+    let items = |name: &str| {
+        read_items(
+            vec![temp_file("app_lock_attach_file", name)],
+            SendAs::Detect,
+        )
+    };
+    drive(
+        &mut state,
+        Message::AttachPreview(PreviewAction::Loaded {
+            chat_id: ChatId::from(CHAT_MAYA),
+            send_as: SendAs::Detect,
+            items: items("first.txt"),
+        }),
+    );
+    drop(state.update(Message::AttachPreview(PreviewAction::AddMore)));
+    act(&mut state, AppLockAction::LockNow);
+
+    drive(
+        &mut state,
+        Message::AttachPreview(PreviewAction::Added {
+            chat_id: ChatId::from(CHAT_MAYA),
+            items: items("second.txt"),
+        }),
+    );
+    drive(
+        &mut state,
+        Message::AttachmentPicked(
+            ChatId::from(CHAT_MAYA),
+            SendAs::Detect,
+            vec![temp_file("app_lock_attach_file", "third.txt")],
+        ),
+    );
+    assert!(state.active_attach_preview().is_none());
+    unlock_with(&mut state, PASSWORD);
+    open_maya(&mut state);
+
+    let preview = state.active_attach_preview().expect("the picked files");
+    assert_eq!(preview.items.len(), 3);
+    let picker = state.update(Message::AttachPreview(PreviewAction::AddMore));
+    assert_eq!(picker.units(), 1, "more files can be picked again");
+}
+
+#[test]
+fn a_number_lookup_waiting_when_the_app_locks_still_runs() {
+    let (mut state, _) = enabled("app_lock_lookup");
+    let commands = go_live(&mut state);
+    drop(state.new_chat_query_changed("15550100777".to_string()));
+    act(&mut state, AppLockAction::LockNow);
+    drop(sent(&commands));
+
+    drive(
+        &mut state,
+        Message::NumberLookupDue("15550100777".to_string()),
+    );
+
+    assert!(sent(&commands).iter().any(|command| matches!(
+        command,
+        BackendCommand::Feature(feature)
+            if matches!(**feature, FeatureCommand::LookUpNumber { .. })
+    )));
+}
+
+#[test]
+fn auto_lock_waits_for_a_recording_to_end() {
+    let mut state = timed("app_lock_recording");
+    open_maya(&mut state);
+    use_fake_devices(&mut state);
+    capture(&mut state, CaptureAction::StartVoice);
+
+    act(&mut state, AppLockAction::IdleCheck(T0 + 60 * MINUTE));
+
+    assert!(!state.app_lock.is_locked());
+    assert!(state.is_recording_voice(), "the recording goes on");
+    capture(&mut state, CaptureAction::CancelVoice);
+    act(&mut state, AppLockAction::IdleCheck(T0 + 61 * MINUTE));
+    assert!(state.app_lock.is_locked());
+}
+
+#[test]
+fn auto_lock_waits_for_a_captured_photo_to_be_sent_or_dropped() {
+    let mut state = timed("app_lock_camera");
+    open_maya(&mut state);
+    use_fake_devices(&mut state);
+    drop(state.update(Message::Capture(CaptureAction::TakePhoto)));
+
+    act(&mut state, AppLockAction::IdleCheck(T0 + 60 * MINUTE));
+    assert!(!state.app_lock.is_locked(), "the frame is still coming");
+    let frame = temp_file("app_lock_camera_frame", "frame.jpg");
+    capture(
+        &mut state,
+        CaptureAction::PhotoTaken(ChatId::from(CHAT_MAYA), Ok(frame.clone())),
+    );
+    capture(
+        &mut state,
+        CaptureAction::PhotoCaptionChanged("at the beach".to_string()),
+    );
+    act(&mut state, AppLockAction::IdleCheck(T0 + 61 * MINUTE));
+
+    assert!(!state.app_lock.is_locked());
+    assert!(frame.exists());
+    assert!(matches!(
+        &state.camera,
+        CameraState::Pending { caption, .. } if caption == "at the beach"
+    ));
+    capture(&mut state, CaptureAction::DiscardPhoto);
+    act(&mut state, AppLockAction::IdleCheck(T0 + 62 * MINUTE));
+    assert!(state.app_lock.is_locked());
+}
+
+#[test]
+fn nothing_postpones_an_overdue_lock_that_a_ringing_call_holds_back() {
+    let late = T0 + 60 * MINUTE;
+    let by_input: fn(&mut AppState, i64) = |state, at| act(state, AppLockAction::Activity(at));
+    let by_focus: fn(&mut AppState, i64) = |state, at| {
+        drop(state.note_app_focus(false, T0));
+        drop(state.note_app_focus(true, at));
+    };
+    for (label, comes_back) in [
+        ("app_lock_ring_input", by_input),
+        ("app_lock_ring_focus", by_focus),
+    ] {
+        let mut state = timed(label);
+        event(
+            &mut state,
+            BackendEvent::Call(Box::new(CallEvent::Incoming(IncomingOffer {
+                key: CallKey::new("CALL-1"),
+                peer: ChatId::from(CHAT_OWEN),
+                name_hint: None,
+                video: false,
+                group: false,
+            }))),
+        );
+        assert!(state.calls.state().is_busy(), "ringing");
+
+        comes_back(&mut state, late);
+        assert!(!state.app_lock.is_locked(), "{label}");
+        drive(&mut state, Message::Calls(CallsMessage::Decline));
+        act(&mut state, AppLockAction::IdleCheck(late + SECOND));
+
+        assert!(state.app_lock.is_locked(), "{label}");
+        unlock_with(&mut state, PASSWORD);
+        act(&mut state, AppLockAction::IdleCheck(now_millis()));
+        assert!(
+            !state.app_lock.is_locked(),
+            "{label}: unlocking starts over"
+        );
+    }
+}
+
+#[test]
+fn a_dismissed_logout_error_leaves_the_lock_screen_quiet() {
+    let (_, dir) = enabled("app_lock_dismiss");
+    let mut state = state_in(&dir);
+    let _commands = go_live(&mut state);
+    act(&mut state, AppLockAction::ForgotPassword);
+    let offline = AppError::Protocol("Connect to the internet before logging out".to_string());
+    let offline_text = offline.to_string();
+    event(&mut state, BackendEvent::ToastError(offline));
+    assert!(shows_label(&state, &offline_text));
+
+    drive(&mut state, Message::DismissToast);
+    assert!(!shows_label(&state, &offline_text));
+    let unrelated = AppError::Database("Could not load chats".to_string());
+    let unrelated_text = unrelated.to_string();
+    event(&mut state, BackendEvent::ToastError(unrelated));
+
+    assert!(!shows_label(&state, &unrelated_text));
+}
+
+#[test]
+fn the_tenth_wrong_password_in_the_removal_dialog_locks_before_logging_out() {
+    let (mut state, _) = enabled("app_lock_removal_exhausted");
+    let commands = go_live(&mut state);
+    act(&mut state, AppLockAction::Toggle);
+
+    for _ in 0..10 {
+        unlock_with(&mut state, "wrong password");
+    }
+
+    assert!(state.app_lock.is_locked());
+    assert!(
+        sent(&commands)
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Logout))
+    );
+}
+
+#[test]
+fn a_cancelled_setup_cannot_be_switched_on_by_its_late_result() {
+    let mut state = state_in(&temp_dir("app_lock_setup_cancel"));
+    act(&mut state, AppLockAction::Toggle);
+    act(&mut state, AppLockAction::TypePassword(secret(PASSWORD)));
+    act(&mut state, AppLockAction::TypeConfirm(secret(PASSWORD)));
+    let derivation = state.update(Message::AppLock(AppLockAction::Submit));
+    act(&mut state, AppLockAction::Cancel);
+    act(&mut state, AppLockAction::Toggle);
+
+    finish(&mut state, derivation);
+
+    assert!(!state.app_lock.is_enabled());
+    turn_on(&mut state, "another phrase 9");
+}
+
+fn place_and_hang_up(state: &mut AppState) {
+    drive(
+        state,
+        Message::Calls(CallsMessage::Place(ChatId::from(CHAT_MAYA))),
+    );
+    drive(state, Message::Calls(CallsMessage::HangUp));
+    assert!(!state.calls.log().is_empty(), "a call to remember");
+}
+
+#[test]
+fn call_history_is_cleared_only_once_the_account_is_removed() {
+    let (mut state, _) = enabled("app_lock_history");
+    place_and_hang_up(&mut state);
+    act(&mut state, AppLockAction::LockNow);
+    let _commands = go_live(&mut state);
+
+    act(&mut state, AppLockAction::ForgotPassword);
+    assert!(!state.calls.log().is_empty(), "the logout may still fail");
+    event(&mut state, BackendEvent::AccountRemoved);
+
+    assert!(state.calls.log().is_empty());
+
+    let (mut demo, _) = enabled("app_lock_history_demo");
+    place_and_hang_up(&mut demo);
+    drive(&mut demo, Message::Logout);
+    assert!(demo.calls.log().is_empty());
 }

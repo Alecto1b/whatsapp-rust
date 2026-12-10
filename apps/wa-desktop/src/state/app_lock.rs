@@ -2,8 +2,10 @@
 //! prompts. Behaviour follows WhatsApp Web (`WAWebScreenLock*`, `WAWebLockScreen`,
 //! `WAWebStreamModel`).
 
+use super::attach_preview::PreviewAction;
 use super::calls::CallsMessage;
 use super::desktop::WindowShortcut;
+use super::recording::{CameraState, CaptureAction};
 use super::shortcuts::Shortcut;
 use super::{AppState, Message};
 use crate::backend::app_lock::{
@@ -271,6 +273,11 @@ impl AppLock {
         Some(pending.purpose)
     }
 
+    fn restart_idle_clock(&mut self) {
+        self.last_input_ms = now_millis();
+        self.unfocused_since_ms = None;
+    }
+
     fn is_due(&self, now_ms: i64) -> bool {
         let Some(auto_lock) = self.auto_lock() else {
             return false;
@@ -288,10 +295,18 @@ fn millis(duration: Duration) -> i64 {
 }
 
 /// Everything else is dropped while locked, so no input can open, read or send anything.
+/// Work started before the lock still has to finish, or its state stays stuck. The
+/// other file dialog results send what was picked, so they are dropped.
 pub(super) fn works_while_locked(message: &Message) -> bool {
     matches!(
         message,
         Message::AppLock(_)
+            | Message::Capture(CaptureAction::VoiceEncoded(..) | CaptureAction::PhotoTaken(..))
+            | Message::AttachmentPicked(..)
+            | Message::AttachPreview(PreviewAction::Loaded { .. } | PreviewAction::Added { .. })
+            | Message::ImagePasted(..)
+            | Message::NumberLookupDue(_)
+            | Message::DismissToast
             | Message::BackendEvent(_)
             | Message::WindowResized(..)
             | Message::WindowFocusChanged(_)
@@ -413,7 +428,9 @@ impl AppState {
                     self.log_out_from_lock();
                 }
             }
-            AppLockAction::Checked(ticket, matched) => self.password_checked(ticket, matched),
+            AppLockAction::Checked(ticket, matched) => {
+                return self.password_checked(ticket, matched);
+            }
             AppLockAction::Activity(at_ms) => return self.note_input(at_ms),
             AppLockAction::IdleCheck(at_ms) => return self.enforce_auto_lock(at_ms),
             AppLockAction::Open(trigger) => return self.open_or_lock(trigger),
@@ -439,7 +456,7 @@ impl AppState {
                 }
             }
             AppLockAction::NextField => return iced::widget::operation::focus(CONFIRM_ID),
-            AppLockAction::Cancel => self.app_lock.dialog = None,
+            AppLockAction::Cancel => self.close_lock_dialog(),
             AppLockAction::Derived(ticket, verifier) => self.password_derived(ticket, verifier),
         }
         Task::none()
@@ -508,12 +525,25 @@ impl AppState {
         )
     }
 
-    fn password_checked(&mut self, ticket: u64, matched: bool) {
+    /// A removal check still has to settle the attempt count, but a new password must
+    /// not take effect once its form is gone.
+    fn close_lock_dialog(&mut self) {
+        self.app_lock.dialog = None;
+        if self
+            .app_lock
+            .pending
+            .is_some_and(|pending| pending.purpose == Purpose::Enable)
+        {
+            self.app_lock.pending = None;
+        }
+    }
+
+    fn password_checked(&mut self, ticket: u64, matched: bool) -> Task<Message> {
         let Some(purpose) = self.app_lock.finish(ticket) else {
-            return;
+            return Task::none();
         };
         let Protection::On(record) = &mut self.app_lock.protection else {
-            return;
+            return Task::none();
         };
         record.failed_attempts = if matched {
             0
@@ -527,15 +557,23 @@ impl AppState {
             if asked_here && let Some(entry) = self.app_lock.entry_mut() {
                 entry.entry = Entry::Rejected;
             }
+            // The logout can fail, so a try from the removal dialog locks first.
+            let covered = if self.app_lock.exhausted() {
+                self.lock_app()
+            } else {
+                Task::none()
+            };
             self.log_out_if_exhausted();
-            return;
+            return covered;
         }
         match purpose {
             Purpose::Unlock => {
                 self.app_lock.screen = None;
-                self.app_lock.logging_out = false;
-                self.app_lock.last_input_ms = now_millis();
-                self.toast_error = None;
+                self.app_lock.restart_idle_clock();
+                // Only the logout error was on the lock screen; later ones are still unread.
+                if std::mem::take(&mut self.app_lock.logging_out) {
+                    self.toast_error = None;
+                }
             }
             Purpose::Disable => {
                 if matches!(self.app_lock.dialog, Some(LockDialog::Removal(_))) {
@@ -544,6 +582,7 @@ impl AppState {
             }
             Purpose::Enable => {}
         }
+        Task::none()
     }
 
     fn password_derived(&mut self, ticket: u64, verifier: Option<Verifier>) {
@@ -564,7 +603,7 @@ impl AppState {
         if self.save_lock(&record) {
             self.app_lock.protection = Protection::On(record);
             self.app_lock.dialog = None;
-            self.app_lock.last_input_ms = now_millis();
+            self.app_lock.restart_idle_clock();
         }
     }
 
@@ -669,29 +708,46 @@ impl AppState {
         iced::widget::operation::focus(PASSWORD_ID)
     }
 
+    /// Locking now would drop a call, or lose what is being recorded or photographed.
+    fn defers_auto_lock(&self) -> bool {
+        self.calls.state().is_busy()
+            || self.is_recording_voice()
+            || self.camera != CameraState::Idle
+    }
+
     fn enforce_auto_lock(&mut self, now_ms: i64) -> Task<Message> {
-        if !self.app_lock.is_due(now_ms) || self.calls.state().is_busy() {
+        if !self.app_lock.is_due(now_ms) || self.defers_auto_lock() {
             return Task::none();
         }
         self.lock_app()
     }
 
-    /// Checks the deadline first: after a suspend the first input must not reset it.
+    /// An overdue lock stays due even while it is held back, so neither the first
+    /// input after a suspend nor one during a ringing call postpones it.
     fn note_input(&mut self, at_ms: i64) -> Task<Message> {
-        let task = self.enforce_auto_lock(at_ms);
+        if self.app_lock.is_due(at_ms) {
+            return self.enforce_auto_lock(at_ms);
+        }
         self.app_lock.last_input_ms = at_ms;
-        task
+        Task::none()
     }
 
     pub(super) fn note_app_focus(&mut self, focused: bool, at_ms: i64) -> Task<Message> {
-        let task = self.enforce_auto_lock(at_ms);
+        if self.app_lock.is_due(at_ms) {
+            return self.enforce_auto_lock(at_ms);
+        }
         if focused {
             self.app_lock.unfocused_since_ms = None;
             self.app_lock.last_input_ms = at_ms;
         } else {
             self.app_lock.unfocused_since_ms.get_or_insert(at_ms);
         }
-        task
+        Task::none()
+    }
+
+    pub(super) fn dismiss_toast(&mut self) {
+        self.toast_error = None;
+        self.app_lock.logging_out = false;
     }
 }
 
