@@ -51,6 +51,28 @@ fn enter_sends_and_shift_enter_breaks_the_line() {
 }
 
 #[test]
+fn with_enter_is_send_off_enter_breaks_the_line_and_ctrl_enter_sends() {
+    let mut state = demo_state("composer_enter_off");
+    let _ = state.update(Message::ChatSettings(
+        crate::state::chat_settings::ChatSettingsAction::SetEnterIsSend(false),
+    ));
+    let before = state.messages.len();
+    state.type_draft("hi");
+
+    key_in_composer(&mut state, Named::Enter, Modifiers::empty());
+    assert_eq!(state.messages.len(), before);
+    assert_eq!(state.composer.text().matches('\n').count(), 1);
+
+    for held in [Modifiers::CTRL, Modifiers::SHIFT] {
+        state.type_draft("again");
+        let sent = state.messages.len();
+        key_in_composer(&mut state, Named::Enter, held);
+        assert_eq!(state.messages.len(), sent + 1, "{held:?}+Enter sends");
+        assert!(state.composer.is_empty());
+    }
+}
+
+#[test]
 fn arrow_up_edits_the_last_message_only_from_an_empty_composer() {
     let mut state = demo_state("composer_arrow");
     let id = send_text(&mut state, "mine");

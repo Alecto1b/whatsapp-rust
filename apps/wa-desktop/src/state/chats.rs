@@ -34,6 +34,7 @@ pub enum LibraryDialog {
     EditList(Arc<str>),
     PickChat { purpose: PickPurpose, query: String },
     Mute(super::mute::MuteDialog),
+    Theme(super::preferences::ThemeChoice),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

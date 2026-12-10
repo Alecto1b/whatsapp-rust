@@ -99,6 +99,7 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
+    let enter_is_send = state.account.chats.enter_is_send;
     let input = message_editor(
         mode,
         &state.composer,
@@ -106,7 +107,7 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         "Type a message",
         Message::ComposerAction,
     )
-    .key_binding(move |press| composer_binding(press, is_empty, replying));
+    .key_binding(move |press| composer_binding(press, is_empty, replying, enter_is_send));
 
     let trailing: Element<'_, Message> = if state.composer.text().trim().is_empty() {
         composer_button(
@@ -145,22 +146,42 @@ pub fn message_editor<'a>(
         .on_action(on_action)
 }
 
-/// Enter submits and Shift+Enter breaks the line. Application shortcuts are left alone.
-pub fn editor_binding(press: KeyPress, submit: Message) -> Option<Binding<Message>> {
+/// As WA Web's `WAWebOnEnterPlugin`: with Enter is send, Enter submits and Ctrl, Alt or Shift
+/// with it breaks the line; without it, those swap. Application shortcuts are left alone.
+pub fn editor_binding(
+    press: KeyPress,
+    submit: Message,
+    enter_is_send: bool,
+) -> Option<Binding<Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
+    }
+    if press.key == Key::Named(Named::Enter) {
+        let held = press.modifiers.control() || press.modifiers.alt() || press.modifiers.shift();
+        let sends = if enter_is_send {
+            !held
+        } else {
+            held || press.modifiers.logo()
+        };
+        return if sends {
+            Some(Binding::Custom(submit))
+        } else {
+            Some(Binding::Enter)
+        };
     }
     let shortcut = shortcut_for(&press.key, press.physical_key, press.modifiers);
     if shortcut.is_some_and(|shortcut| !shortcut.is_plain()) {
         return None;
     }
-    if press.key == Key::Named(Named::Enter) && press.modifiers.is_empty() {
-        return Some(Binding::Custom(submit));
-    }
     Binding::from_key_press(press)
 }
 
-fn composer_binding(press: KeyPress, is_empty: bool, replying: bool) -> Option<Binding<Message>> {
+fn composer_binding(
+    press: KeyPress,
+    is_empty: bool,
+    replying: bool,
+    enter_is_send: bool,
+) -> Option<Binding<Message>> {
     let focused = matches!(press.status, Status::Focused { .. });
     let plain = press.modifiers.is_empty();
     match press.key {
@@ -172,7 +193,7 @@ fn composer_binding(press: KeyPress, is_empty: bool, replying: bool) -> Option<B
         }
         // A sequence is captured, so one Escape only leaves the input.
         Key::Named(Named::Escape) if focused => Some(Binding::Sequence(vec![Binding::Unfocus])),
-        _ => editor_binding(press, Message::SendComposerMessage),
+        _ => editor_binding(press, Message::SendComposerMessage, enter_is_send),
     }
 }
 

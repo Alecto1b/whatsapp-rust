@@ -265,6 +265,40 @@ fn hd_is_offered_only_from_2560_pixels_and_travels_with_the_send() {
 }
 
 #[test]
+fn with_hd_uploads_chosen_every_hd_sized_photo_starts_in_hd() {
+    let mut live = live_chat("preview_hd_default");
+    live.state.account.chats.hd_uploads = true;
+    let small = live.photo("small.png", (2559, 4));
+    let large = live.photo("large.png", (4, 2560));
+    live.load(SendAs::Detect, vec![small.clone(), large.clone()]);
+    let later = live.photo("later.png", (2560, 4));
+    let items = read_items(vec![later.clone()], SendAs::Detect);
+    live.act(PreviewAction::Added {
+        chat_id: ChatId::from(CHAT_MAYA),
+        items,
+    });
+    live.act(PreviewAction::Send);
+
+    assert_eq!(
+        live.sends(),
+        vec![
+            (small, None, MediaQuality::Standard),
+            (large, None, MediaQuality::Hd),
+            (later, None, MediaQuality::Hd),
+        ]
+    );
+
+    let big_scan = live.photo("scan.png", (2560, 4));
+    live.load(SendAs::Document, vec![big_scan.clone()]);
+    live.act(PreviewAction::Send);
+    assert_eq!(
+        live.sends(),
+        vec![(big_scan, None, MediaQuality::Standard)],
+        "a photo sent as a document is never re-encoded"
+    );
+}
+
+#[test]
 fn files_from_the_document_menu_preview_as_documents() {
     let live = live_chat("preview_documents");
     let photo = live.photo("scan.png", (10, 10));
