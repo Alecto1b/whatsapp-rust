@@ -1153,6 +1153,22 @@ impl UiCacheStore {
         msg: &UiMessage,
         increment_unread: bool,
     ) -> Result<ChatSummary, crate::model::AppError> {
+        self.store_message(msg, increment_unread, false)
+    }
+
+    pub fn upsert_sent_message(
+        &self,
+        msg: &UiMessage,
+    ) -> Result<ChatSummary, crate::model::AppError> {
+        self.store_message(msg, false, true)
+    }
+
+    fn store_message(
+        &self,
+        msg: &UiMessage,
+        increment_unread: bool,
+        sent_here: bool,
+    ) -> Result<ChatSummary, crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let already_stored = message_exists_tx(conn, &msg.chat_id, &msg.id)?;
@@ -1197,7 +1213,7 @@ impl UiCacheStore {
             .bind::<Nullable<Text>, _>(badge.map(media_badge_to_str))
             .execute(conn)?;
 
-            if msg.from_me && !already_stored {
+            if sent_here {
                 message_limits::note_sent_tx(conn, chat_jid, &msg.id)?;
             }
 

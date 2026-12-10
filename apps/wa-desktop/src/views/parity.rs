@@ -507,6 +507,7 @@ fn render_media_hub_snapshots() {
             for message in messages {
                 let _ = state.update(message);
             }
+            state.finish_hub_typing();
             render_png(
                 &state,
                 size,

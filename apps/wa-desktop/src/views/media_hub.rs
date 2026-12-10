@@ -261,7 +261,11 @@ fn body(context: Hub<'_>) -> Element<'_, Message> {
         .map(|section| (*section, visible(context, *section)))
         .filter(|(_, items)| !items.is_empty())
         .collect();
-    if found.is_empty() {
+    let listed = hub.list(HubSection::Listing);
+    // Scrolling asks for the next page, but a listing that fits cannot be scrolled.
+    let view_more = (!searching && listed.next.is_some() && !listed.loading)
+        .then(|| more_button(mode, "View more", HubSection::Listing));
+    if found.is_empty() && view_more.is_none() {
         let find = match hub.tab {
             HubTab::Media => "media",
             HubTab::Docs => "docs",
@@ -294,6 +298,7 @@ fn body(context: Hub<'_>) -> Element<'_, Message> {
     let content = column![]
         .push(header)
         .extend(sections)
+        .push(view_more)
         .push(footer)
         .padding(Padding::from([spacing::MD, PAD]))
         .width(Length::Fill);
@@ -436,6 +441,20 @@ fn listing<'a>(context: Hub<'a>, items: &[&'a HubItem]) -> Element<'a, Message> 
     column(groups).spacing(spacing::SM).into()
 }
 
+fn more_button<'a>(
+    mode: ThemeMode,
+    label: &'static str,
+    section: HubSection,
+) -> Element<'a, Message> {
+    container(
+        button(text(label).size(typography::FILTER_CHIP))
+            .style(styles::secondary_pill_button(mode))
+            .on_press(action(HubAction::LoadMore(section))),
+    )
+    .padding(Padding::from([spacing::SM, 0.0]))
+    .into()
+}
+
 fn results<'a>(
     context: Hub<'a>,
     section: HubSection,
@@ -443,14 +462,12 @@ fn results<'a>(
     items: &[&'a HubItem],
 ) -> Element<'a, Message> {
     let p = palette(context.mode);
-    let more = context.hub.list(section).next.is_some().then(|| {
-        container(
-            button(text("View more results").size(typography::FILTER_CHIP))
-                .style(styles::secondary_pill_button(context.mode))
-                .on_press(action(HubAction::LoadMore(section))),
-        )
-        .padding(Padding::from([spacing::SM, 0.0]))
-    });
+    let more = context
+        .hub
+        .list(section)
+        .next
+        .is_some()
+        .then(|| more_button(context.mode, "View more results", section));
     column![
         container(
             text(title)

@@ -230,7 +230,7 @@ fn a_message_sent_here_expires_with_the_chat_timer_under_its_server_id() {
         from_me: true,
         ..text(MAYA, "temp", "https://example.com", 50)
     };
-    store.upsert_message(&sent, false).expect("send");
+    store.upsert_sent_message(&sent).expect("send");
     store
         .confirm_sent_message(&chat, "temp", "server", ReceiptStatus::Sent)
         .expect("confirm");
@@ -264,6 +264,57 @@ fn messages_cached_before_the_limits_were_recorded_are_hidden_after_reopening() 
     let reopened = UiCacheStore::open(&path).expect("reopen");
 
     assert_eq!(ids(&reopened, &all(HubTab::Media)), Vec::<String>::new());
+}
+
+#[test]
+fn own_links_cached_without_a_payload_follow_the_chat_timer_after_reopening() {
+    let path = crate::backend::test_support::temp_dir("hub_own_limits").join("ui.db");
+    let store = UiCacheStore::open(&path).expect("store");
+    insert_chats(&store, &[(MAYA, "Maya")]);
+    store
+        .set_chat_timer(&ChatId::from(MAYA), DAY)
+        .expect("timer");
+    let sent = UiMessage {
+        from_me: true,
+        ..text(MAYA, "sent", "https://example.com/mine", 50)
+    };
+    store.upsert_sent_message(&sent).expect("sent");
+    store
+        .upsert_message(
+            &text(MAYA, "received", "https://example.com/theirs", 40),
+            false,
+        )
+        .expect("received");
+    store
+        .conn()
+        .expect("conn")
+        .batch_execute("DROP TRIGGER trg_message_limits_deleted; DROP TABLE message_limits;")
+        .expect("older schema");
+    drop(store);
+
+    let reopened = UiCacheStore::open(&path).expect("reopen");
+
+    let query = all(HubTab::Links);
+    assert_eq!(ids_at(&reopened, &query, 50), ["sent", "received"]);
+    assert_eq!(ids_at(&reopened, &query, 50 + i64::from(DAY)), ["received"]);
+}
+
+#[test]
+fn an_own_message_from_the_phone_does_not_take_the_chat_timer() {
+    let store = store_with(&[(MAYA, "Maya")], &[]);
+    store
+        .set_chat_timer(&ChatId::from(MAYA), DAY)
+        .expect("timer");
+    let from_phone = UiMessage {
+        from_me: true,
+        ..text(MAYA, "phone", "https://example.com", 50)
+    };
+    store.upsert_message(&from_phone, false).expect("message");
+
+    assert_eq!(
+        ids_at(&store, &all(HubTab::Links), 50 + i64::from(DAY)),
+        ["phone"]
+    );
 }
 
 #[test]

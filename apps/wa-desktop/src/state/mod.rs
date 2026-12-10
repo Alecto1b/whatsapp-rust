@@ -1150,6 +1150,12 @@ impl AppState {
             );
         }
         subs.extend(self.quote_jump_frames());
+        if self.media_hub_refresh_due() {
+            subs.push(
+                iced::time::every(media_hub::REFRESH_DELAY)
+                    .map(|_| Message::MediaHub(media_hub::HubAction::RefreshDue)),
+            );
+        }
         if self.floating_date.is_counting_down() {
             subs.push(
                 iced::time::every(floating_date::FLOATING_DATE_POLL)
@@ -1480,7 +1486,12 @@ impl AppState {
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
-        self.library.media_hub = None;
+        // The hub shows every chat, so what was opened from it must not outlive it:
+        // the viewer would offer to reply into the chat being selected.
+        if self.library.media_hub.take().is_some() {
+            self.media_viewer = None;
+            self.close_video();
+        }
         self.notifier.close_chat(&chat_id);
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
@@ -2620,6 +2631,7 @@ impl AppState {
                 self.with_chat_window(|win| {
                     win.patch_edit(&chat_id, message_id.as_ref(), new_text);
                 });
+                self.media_hub_outdated();
             }
             BackendEvent::MessageRevoked {
                 chat_id,

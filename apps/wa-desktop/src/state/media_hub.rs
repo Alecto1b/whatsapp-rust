@@ -13,6 +13,7 @@ use iced::Task;
 use iced::widget::operation;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const HUB_SEARCH_ID: &str = "media-hub-search";
 pub const HUB_LIST_ID: &str = "media-hub-list";
@@ -20,6 +21,8 @@ const LOAD_AHEAD: f32 = 600.0;
 const LISTING_PAGE: usize = 100;
 const SEARCH_PAGE: usize = 5;
 const SEARCH_MORE: usize = 10;
+const SEARCH_DELAY: Duration = Duration::from_millis(300);
+pub(super) const REFRESH_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub enum HubAction {
@@ -34,6 +37,8 @@ pub enum HubAction {
     LoadMore(HubSection),
     /// How far the listing still scrolls before its end.
     Scrolled(f32),
+    SearchDue(u64),
+    RefreshDue,
     View(Arc<str>),
     Download {
         chat_id: ChatId,
@@ -62,7 +67,7 @@ pub struct MediaHub {
     listing: HubList,
     names: HubList,
     text: HubList,
-    /// A message changed while a page was on its way.
+    /// Something changed since the lists were asked for.
     stale: bool,
 }
 
@@ -109,6 +114,12 @@ impl MediaHub {
             HubSection::Names => &mut self.names,
             HubSection::Text => &mut self.text,
         }
+    }
+
+    fn clear_lists(&mut self) {
+        self.listing = HubList::default();
+        self.names = HubList::default();
+        self.text = HubList::default();
     }
 
     pub fn loading(&self) -> bool {
@@ -179,6 +190,12 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn finish_hub_typing(&mut self) {
+        let latest = self.library.media_hub_generation;
+        drop(self.handle_media_hub(HubAction::SearchDue(latest)));
+    }
+
     pub(super) fn handle_media_hub(&mut self, action: HubAction) -> Task<Message> {
         match action {
             HubAction::Open => {
@@ -205,8 +222,8 @@ impl AppState {
                     return operation::focus(HUB_SEARCH_ID);
                 }
             }
-            HubAction::SearchInput(query) => self.change_media_hub_search(Some(query)),
-            HubAction::CloseSearch => self.change_media_hub_search(None),
+            HubAction::SearchInput(query) => return self.change_media_hub_search(Some(query)),
+            HubAction::CloseSearch => return self.change_media_hub_search(None),
             HubAction::Sort(sort) => {
                 self.change_media_hub(|hub| hub.sort = sort);
                 return to_top();
@@ -219,6 +236,16 @@ impl AppState {
             HubAction::Scrolled(from_end) => {
                 if from_end < LOAD_AHEAD {
                     self.load_more_hub(HubSection::Listing);
+                }
+            }
+            HubAction::SearchDue(generation) => {
+                if generation == self.library.media_hub_generation {
+                    self.refresh_media_hub();
+                }
+            }
+            HubAction::RefreshDue => {
+                if self.media_hub_refresh_due() {
+                    self.refresh_media_hub();
                 }
             }
             HubAction::View(message_id) => return self.view_hub_media(message_id),
@@ -264,28 +291,42 @@ impl AppState {
             return;
         };
         change(hub);
-        hub.listing = HubList::default();
-        hub.names = HubList::default();
-        hub.text = HubList::default();
+        hub.clear_lists();
         self.refresh_media_hub();
     }
 
-    fn change_media_hub_search(&mut self, search: Option<String>) {
+    /// A new search is only asked for once the typing pauses.
+    fn change_media_hub_search(&mut self, search: Option<String>) -> Task<Message> {
         let Some(hub) = &mut self.library.media_hub else {
-            return;
+            return Task::none();
         };
         let before = hub.needle().map(ToOwned::to_owned);
         hub.search = search;
-        if hub.needle() != before.as_deref() {
-            self.change_media_hub(|_| {});
+        if hub.needle() == before.as_deref() {
+            return Task::none();
         }
+        if hub.needle().is_none() {
+            self.change_media_hub(|_| {});
+            return Task::none();
+        }
+        hub.clear_lists();
+        for section in hub.sections() {
+            hub.list_mut(*section).loading = true;
+        }
+        self.library.media_hub_generation += 1;
+        let generation = self.library.media_hub_generation;
+        Task::perform(
+            async { tokio::time::sleep(SEARCH_DELAY).await },
+            move |()| Message::MediaHub(HubAction::SearchDue(generation)),
+        )
     }
 
     /// Asks again for everything on screen, keeping it there until the answer.
     fn refresh_media_hub(&mut self) {
-        let Some(hub) = &self.library.media_hub else {
+        let Some(hub) = &mut self.library.media_hub else {
             return;
         };
+        hub.stale = false;
         let wanted: Vec<(HubSection, usize)> = hub
             .sections()
             .iter()
@@ -300,15 +341,18 @@ impl AppState {
         }
     }
 
+    /// Chat updates come in bursts, so the refresh waits for the next tick.
     pub(super) fn media_hub_outdated(&mut self) {
-        let Some(hub) = &mut self.library.media_hub else {
-            return;
-        };
-        if hub.loading() {
+        if let Some(hub) = &mut self.library.media_hub {
             hub.stale = true;
-            return;
         }
-        self.refresh_media_hub();
+    }
+
+    pub(super) fn media_hub_refresh_due(&self) -> bool {
+        self.library
+            .media_hub
+            .as_ref()
+            .is_some_and(|hub| hub.stale && !hub.loading())
     }
 
     fn request_hub_page(&mut self, section: HubSection, after: Option<HubCursor>, limit: usize) {
@@ -360,24 +404,15 @@ impl AppState {
             }
             Err(err) => self.toast_error = Some(format!("Couldn't load media: {err}")),
         }
-        let Some(hub) = &mut self.library.media_hub else {
-            return;
-        };
-        let outdated = hub.stale && !hub.loading();
-        if outdated {
-            hub.stale = false;
-        }
         if let Some(hub) = &self.library.media_hub {
             self.ask_photos(hub.items().map(|item| item.message.sender_jid.as_ref()));
-        }
-        if outdated {
-            self.refresh_media_hub();
         }
     }
 
     pub(super) fn dismiss_media_hub(&mut self) {
         match &self.library.media_hub {
-            Some(hub) if hub.search.is_some() => self.change_media_hub_search(None),
+            // Closing the search is never delayed, so there is no task to run.
+            Some(hub) if hub.search.is_some() => drop(self.change_media_hub_search(None)),
             _ => self.library.media_hub = None,
         }
     }

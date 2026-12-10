@@ -138,6 +138,7 @@ fn a_search_needs_two_characters_and_lists_names_before_captions() {
     assert_eq!(hub(&state).sections(), [HubSection::Listing]);
 
     act(&mut state, HubAction::SearchInput("roadmap".to_string()));
+    state.finish_hub_typing();
     assert_eq!(
         hub(&state).sections(),
         [HubSection::Names, HubSection::Text]
@@ -150,6 +151,7 @@ fn a_search_needs_two_characters_and_lists_names_before_captions() {
         &mut state,
         HubAction::SearchInput("nothing like it".to_string()),
     );
+    state.finish_hub_typing();
     assert!(shows_label(&state, "No recent results"));
 }
 
@@ -286,6 +288,7 @@ fn a_message_removed_meanwhile_leaves_the_hub() {
             message_id: Arc::from("gone"),
         },
     )));
+    act(&mut state, HubAction::RefreshDue);
     let [(again, query)] = &requests(&commands)[..] else {
         panic!("the list is asked for again");
     };
@@ -293,6 +296,129 @@ fn a_message_removed_meanwhile_leaves_the_hub() {
     answer(&mut state, *again, &["kept"], false);
 
     assert_eq!(listed(&state, HubSection::Listing), ["kept"]);
+}
+
+#[test]
+fn an_edit_from_elsewhere_asks_for_the_list_again() {
+    let (mut state, commands) = live("hub_edited");
+    act(&mut state, HubAction::Open);
+    let [(first, _)] = &requests(&commands)[..] else {
+        panic!("one request");
+    };
+    answer(&mut state, *first, &["link"], false);
+
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::MessageEdited {
+            chat_id: ChatId::from(CHAT_MAYA),
+            message_id: Arc::from("link"),
+            new_text: "the address is gone".to_string(),
+        },
+    )));
+    act(&mut state, HubAction::RefreshDue);
+
+    assert_eq!(requests(&commands).len(), 1);
+}
+
+#[test]
+fn a_burst_of_chat_updates_asks_for_the_list_once() {
+    let (mut state, commands) = live("hub_burst");
+    act(&mut state, HubAction::Open);
+    let [(first, _)] = &requests(&commands)[..] else {
+        panic!("one request");
+    };
+    answer(&mut state, *first, &["a"], false);
+    let chat = state.chats[0].clone();
+
+    for _ in 0..5 {
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatUpserted(
+            Box::new(chat.clone()),
+        ))));
+    }
+    assert_eq!(requests(&commands).len(), 0);
+
+    act(&mut state, HubAction::RefreshDue);
+    let [(again, _)] = &requests(&commands)[..] else {
+        panic!("one refresh");
+    };
+    answer(&mut state, *again, &["a"], false);
+    act(&mut state, HubAction::RefreshDue);
+    assert_eq!(requests(&commands).len(), 0);
+}
+
+#[test]
+fn a_search_is_asked_once_the_typing_pauses() {
+    let (mut state, commands) = live("hub_typing");
+    act(&mut state, HubAction::Open);
+    act(&mut state, HubAction::OpenSearch);
+    requests(&commands);
+
+    act(&mut state, HubAction::SearchInput("ro".to_string()));
+    let early = state.library.media_hub_generation;
+    act(&mut state, HubAction::SearchInput("road".to_string()));
+    assert_eq!(requests(&commands).len(), 0);
+
+    act(&mut state, HubAction::SearchDue(early));
+    assert_eq!(requests(&commands).len(), 0);
+    let latest = state.library.media_hub_generation;
+    act(&mut state, HubAction::SearchDue(latest));
+
+    let asked: Vec<HubFilter> = requests(&commands)
+        .into_iter()
+        .map(|(_, query)| query.filter)
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            HubFilter::Names(Arc::from("road")),
+            HubFilter::Text(Arc::from("road"))
+        ]
+    );
+}
+
+#[test]
+fn a_notification_click_closes_what_was_opened_from_the_hub() {
+    let mut state = demo_state("hub_notified");
+    let dir = temp_dir("hub_notified_files");
+    std::fs::create_dir_all(&dir).expect("dir");
+    for (id, kind) in [("shot", MediaKind::Image), ("clip", MediaKind::Video)] {
+        let path = dir.join(id);
+        std::fs::write(&path, b"bytes").expect("file");
+        state.share_in_demo_chat(message(
+            CHAT_RUST_CORE,
+            id,
+            wacore::time::now_secs(),
+            media(kind, id, Some(path)),
+        ));
+    }
+
+    for id in ["shot", "clip"] {
+        act(&mut state, HubAction::Open);
+        act(&mut state, HubAction::View(Arc::from(id)));
+        assert!(state.media_viewer.is_some() || state.video.is_some());
+
+        let _ = state.update(Message::NotificationClicked(ChatId::from(CHAT_MAYA)));
+
+        assert!(state.library.media_hub.is_none());
+        assert!(state.media_viewer.is_none(), "{id}");
+        assert!(state.video.is_none(), "{id}");
+    }
+}
+
+#[test]
+fn a_listing_that_fits_the_window_still_offers_the_next_page() {
+    let (mut state, commands) = live("hub_view_more");
+    act(&mut state, HubAction::Open);
+    let [(first, _)] = &requests(&commands)[..] else {
+        panic!("one request");
+    };
+    answer(&mut state, *first, &["only"], true);
+
+    click_label(&mut state, "View more");
+
+    let [(_, query)] = &requests(&commands)[..] else {
+        panic!("one request for the next page");
+    };
+    assert!(query.after.is_some());
 }
 
 #[test]

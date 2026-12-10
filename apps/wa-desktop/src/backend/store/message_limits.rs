@@ -37,6 +37,15 @@ struct PayloadRow {
     proto: Vec<u8>,
 }
 
+/// Text sent from here never saved a payload, so the chat's timer is all there is.
+const BACKFILL_SENT_SQL: &str = "
+INSERT OR IGNORE INTO message_limits (chat_jid, id, expires_at, view_once)
+SELECT m.chat_jid, m.id, m.timestamp + c.ephemeral_secs, 0
+FROM messages m JOIN chats c ON c.jid = m.chat_jid
+WHERE m.from_me = 1 AND c.ephemeral_secs > 0
+  AND NOT EXISTS (SELECT 1 FROM message_payloads p WHERE p.chat_jid = m.chat_jid AND p.id = m.id)
+";
+
 /// Messages cached before this table existed are read back from their payloads.
 pub(super) fn init(conn: &mut SqliteConnection) -> QueryResult<()> {
     conn.immediate_transaction(|conn| {
@@ -52,7 +61,9 @@ pub(super) fn init(conn: &mut SqliteConnection) -> QueryResult<()> {
         sql_query("SELECT chat_jid, id FROM message_payloads")
             .load::<KeyRow>(conn)?
             .iter()
-            .try_for_each(|key| backfill_tx(conn, key))
+            .try_for_each(|key| backfill_tx(conn, key))?;
+        sql_query(BACKFILL_SENT_SQL).execute(conn)?;
+        Ok(())
     })
 }
 

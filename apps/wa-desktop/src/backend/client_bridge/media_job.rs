@@ -178,7 +178,7 @@ async fn deliver(
     );
     let store = deps.store.clone();
     let stored = pending.clone();
-    let summary = off_thread(move || store.upsert_message(&stored, false))
+    let summary = off_thread(move || store.upsert_sent_message(&stored))
         .await
         .map_err(before_rename)?;
     if job.temp_id != message_id {
