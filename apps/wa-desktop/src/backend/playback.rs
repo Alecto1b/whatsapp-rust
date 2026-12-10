@@ -182,6 +182,11 @@ impl PlaybackEngine {
         self.session.load(Ordering::Relaxed)
     }
 
+    /// Makes every report still queued for the current session stale.
+    pub fn retire_session(&self) {
+        self.session.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn events(&self) -> async_channel::Receiver<PlaybackEvent> {
         self.events.clone()
     }

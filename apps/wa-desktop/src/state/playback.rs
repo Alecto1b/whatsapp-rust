@@ -191,6 +191,7 @@ impl AppState {
         };
         if !playback.playing {
             playback.position_ms = resume_position(playback.duration_ms, fraction);
+            self.playback_engine.retire_session();
             return;
         }
         playback.position_ms = seek_position(playback.duration_ms, fraction);
@@ -357,6 +358,47 @@ mod tests {
         assert!(state.playback.as_ref().expect("playback").playing);
         assert!(wait_until(|| decoder.opened().len() == 2));
         assert_eq!(decoder.opened()[1], (path, 7_500, PlaybackSpeed::X1));
+    }
+
+    /// The engine answers a pause on its own thread, so its last report can arrive late.
+    fn paused_with_a_late_report(
+        label: &str,
+        seek_to: Option<f32>,
+        late_position_ms: u64,
+    ) -> (u64, u64) {
+        let (mut state, decoder) = with_fake_engine(label);
+        playing_note(&mut state, &decoder);
+        progress(&mut state, 3_000);
+        let session = state.playback_engine.session();
+        toggle(&mut state, RUST_CORE_VOICE);
+        let duration_ms = state.playback.as_ref().expect("playback").duration_ms;
+        if let Some(fraction) = seek_to {
+            state.seek_playback(RUST_CORE_VOICE, fraction);
+        }
+
+        let _ = state.update(Message::PlaybackProgress {
+            session,
+            position_ms: late_position_ms,
+        });
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        (decoder.opened()[1].1, duration_ms)
+    }
+
+    #[test]
+    fn a_late_report_from_the_paused_playback_does_not_undo_a_seek() {
+        let (resumed_at, duration_ms) =
+            paused_with_a_late_report("playback_seek_late", Some(0.5), 3_100);
+
+        assert_eq!(resumed_at, duration_ms / 2);
+    }
+
+    #[test]
+    fn the_final_report_of_a_pause_is_kept_when_nothing_was_sought() {
+        let (resumed_at, _) = paused_with_a_late_report("playback_pause_late", None, 3_100);
+
+        assert_eq!(resumed_at, 3_100);
     }
 
     #[test]
