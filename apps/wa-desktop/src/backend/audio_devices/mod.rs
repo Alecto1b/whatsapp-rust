@@ -2,12 +2,14 @@
 //! chosen device that is gone falls back to the default and is used again when it
 //! comes back.
 
+pub mod deadline;
 #[cfg(test)]
 pub mod fake;
 pub mod follow;
 pub mod system;
 
 use crate::model::AppError;
+use portable_atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -121,6 +123,8 @@ struct Shared {
     catalog: Arc<dyn DeviceCatalog>,
     /// Locked because the audio threads read it while the interface changes it.
     choice: RwLock<DeviceChoice>,
+    microphone_choices: AtomicU64,
+    speaker_choices: AtomicU64,
     store: Option<PathBuf>,
     report: async_channel::Sender<SwitchOutcome>,
     outcomes: async_channel::Receiver<SwitchOutcome>,
@@ -150,6 +154,8 @@ impl AudioRouter {
         Self(Arc::new(Shared {
             catalog,
             choice: RwLock::new(choice),
+            microphone_choices: AtomicU64::new(0),
+            speaker_choices: AtomicU64::new(0),
             store,
             report,
             outcomes,
@@ -172,10 +178,23 @@ impl AudioRouter {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         *choice = choice.with(kind, id);
+        self.choices(kind).fetch_add(1, Ordering::Release);
         self.0
             .store
             .as_deref()
             .map_or(Ok(()), |path| choice.save(path))
+    }
+
+    fn choices(&self, kind: DeviceKind) -> &AtomicU64 {
+        match kind {
+            DeviceKind::Microphone => &self.0.microphone_choices,
+            DeviceKind::Speaker => &self.0.speaker_choices,
+        }
+    }
+
+    /// Grows with every choice, including one that changes nothing.
+    pub fn revision(&self, kind: DeviceKind) -> u64 {
+        self.choices(kind).load(Ordering::Acquire)
     }
 
     /// Blocks like [`DeviceCatalog::list`].

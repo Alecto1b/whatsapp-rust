@@ -3,51 +3,126 @@
 
 use super::{AudioRouter, DeviceId, DeviceKind, SwitchOutcome};
 use std::fmt::Display;
-use std::ops::ControlFlow;
 use std::time::Duration;
-use wacore::time::Instant;
 
-/// Streams `kind` until `pump` breaks. `ready` hears whether the first open worked.
+/// What a turn of the pump found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pumped {
+    Streaming,
+    /// The stream died and has to be opened again.
+    Lost,
+    Done,
+}
+
+/// The longest wait between attempts at a device that does not open, in rechecks.
+const LONGEST_BACKOFF: u32 = 16;
+
+/// A device that did not open, and when to try it again.
+struct Failing {
+    target: Option<DeviceId>,
+    delay: Duration,
+    due: Duration,
+}
+
+/// Streams `kind` until `pump` is done. `ready` hears whether the first open worked.
 /// A later switch opens the new stream before closing the old one, so a device that
-/// fails to open leaves the call as it was.
+/// fails to open leaves the call as it was, and is tried again less and less often.
+/// Every choice gets an outcome, also one that leaves the stream where it is.
 pub fn follow<S, E: Display>(
     router: &AudioRouter,
     kind: DeviceKind,
     recheck: Duration,
+    now: impl Fn() -> Duration,
     open: impl Fn(Option<&DeviceId>) -> Result<S, E>,
     ready: impl FnOnce(Result<(), E>),
-    mut pump: impl FnMut(&mut S) -> ControlFlow<()>,
+    mut pump: impl FnMut(&mut S) -> Pumped,
 ) {
-    let mut wanted = router.target(kind);
-    let first = open(wanted.as_ref()).or_else(|error| match wanted {
-        Some(_) => open(None),
-        None => Err(error),
-    });
-    let mut stream = match first {
-        Ok(stream) => stream,
-        Err(error) => return ready(Err(error)),
+    let mut revision = router.revision(kind);
+    let wanted = router.target(kind);
+    let (mut stream, mut current, mut failing) = match open(wanted.as_ref()) {
+        Ok(stream) => {
+            router.report(SwitchOutcome::Switched(kind));
+            (stream, wanted, None)
+        }
+        Err(error) => {
+            let fallback = match wanted {
+                Some(_) => open(None),
+                None => Err(error),
+            };
+            match fallback {
+                Ok(stream) => {
+                    router.report(SwitchOutcome::Failed(kind));
+                    let failing = Failing {
+                        target: wanted,
+                        delay: recheck,
+                        due: now() + recheck,
+                    };
+                    (stream, None, Some(failing))
+                }
+                Err(error) => return ready(Err(error)),
+            }
+        }
     };
     ready(Ok(()));
 
-    let mut checked_at = Instant::now();
-    while pump(&mut stream).is_continue() {
-        if checked_at.elapsed() < recheck {
+    let mut lost = false;
+    let mut checked_at = now();
+    loop {
+        match pump(&mut stream) {
+            Pumped::Streaming => {}
+            Pumped::Lost => lost = true,
+            Pumped::Done => return,
+        }
+        if now().saturating_sub(checked_at) < recheck {
             continue;
         }
-        checked_at = Instant::now();
+        checked_at = now();
+        let latest = router.revision(kind);
+        let chose = std::mem::replace(&mut revision, latest) != latest;
         let target = router.target(kind);
-        if target == wanted {
+        if chose || failing.as_ref().is_some_and(|f| f.target != target) {
+            failing = None;
+        }
+        if target == current && !lost {
+            failing = None;
+            if chose {
+                router.report(SwitchOutcome::Switched(kind));
+            }
             continue;
         }
-        wanted = target;
-        match open(wanted.as_ref()) {
+        if failing.as_ref().is_some_and(|f| checked_at < f.due) {
+            continue;
+        }
+        match open(target.as_ref()) {
             Ok(next) => {
                 stream = next;
+                current = target;
+                lost = false;
+                failing = None;
                 router.report(SwitchOutcome::Switched(kind));
             }
             Err(error) => {
-                log::warn!("could not switch the {kind:?}: {error}");
-                router.report(SwitchOutcome::Failed(kind));
+                // A dead stream is silence, which the default device beats.
+                if lost
+                    && target.is_some()
+                    && let Ok(fallback) = open(None)
+                {
+                    stream = fallback;
+                    current = None;
+                    lost = false;
+                }
+                if failing.is_none() {
+                    log::warn!("could not switch the {kind:?}: {error}");
+                    router.report(SwitchOutcome::Failed(kind));
+                }
+                let delay = failing
+                    .as_ref()
+                    .map_or(recheck, |f| (f.delay * 2).min(recheck * LONGEST_BACKOFF));
+                failing = Some(Failing {
+                    target,
+                    delay,
+                    due: checked_at + delay,
+                });
             }
         }
     }
@@ -57,25 +132,39 @@ pub fn follow<S, E: Display>(
 mod tests {
     use super::*;
     use crate::backend::audio_devices::fake::FakeCatalog;
+    use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
-    /// Runs `follow` on fakes, applying one step per pump, and returns the device
-    /// each pump streamed.
-    fn streamed(
-        router: &AudioRouter,
-        broken: Option<&str>,
-        steps: &[&dyn Fn()],
-    ) -> Result<Vec<String>, String> {
-        let mut seen = Vec::new();
+    const RECHECK: Duration = Duration::from_secs(1);
+    const SWITCHED: SwitchOutcome = SwitchOutcome::Switched(DeviceKind::Microphone);
+    const FAILED: SwitchOutcome = SwitchOutcome::Failed(DeviceKind::Microphone);
+
+    /// What happens during one pump, and what that pump finds.
+    type Step<'a> = &'a dyn Fn() -> Pumped;
+
+    struct Ran {
+        started: Result<(), String>,
+        /// The device under each pump.
+        streamed: Vec<String>,
+        opened: Vec<String>,
+    }
+
+    /// Runs `follow` on fakes. A recheck's worth of time passes during every pump.
+    fn run(router: &AudioRouter, broken: impl Fn(&str) -> bool, steps: &[Step<'_>]) -> Ran {
+        let clock = Cell::new(Duration::ZERO);
+        let opened = RefCell::new(Vec::new());
+        let mut streamed = Vec::new();
         let mut started = Ok(());
         let mut steps = steps.iter();
         follow(
             router,
             DeviceKind::Microphone,
-            Duration::ZERO,
+            RECHECK,
+            || clock.get(),
             |target| {
                 let name = target.map_or("default", DeviceId::as_str).to_string();
-                if broken == Some(name.as_str()) {
+                opened.borrow_mut().push(name.clone());
+                if broken(&name) {
                     Err(format!("{name} is broken"))
                 } else {
                     Ok(name)
@@ -83,78 +172,147 @@ mod tests {
             },
             |result| started = result,
             |name| {
-                seen.push(name.clone());
-                match steps.next() {
-                    Some(step) => {
-                        step();
-                        ControlFlow::Continue(())
-                    }
-                    None => ControlFlow::Break(()),
-                }
+                streamed.push(name.clone());
+                clock.set(clock.get() + RECHECK);
+                steps.next().map_or(Pumped::Done, |step| step())
             },
         );
-        started.map(|()| seen)
+        Ran {
+            started,
+            streamed,
+            opened: opened.into_inner(),
+        }
     }
 
-    fn choose(router: &AudioRouter, name: &str) {
+    fn router() -> (Arc<FakeCatalog>, AudioRouter) {
+        let catalog = Arc::new(FakeCatalog::new(&["usb"], &[]));
+        (catalog.clone(), AudioRouter::new(catalog))
+    }
+
+    fn choose(router: &AudioRouter, name: Option<&str>) -> Pumped {
         router
-            .choose(DeviceKind::Microphone, Some(DeviceId::new(name)))
+            .choose(DeviceKind::Microphone, name.map(DeviceId::new))
             .expect("choose");
+        Pumped::Streaming
+    }
+
+    fn outcomes(router: &AudioRouter) -> Vec<SwitchOutcome> {
+        std::iter::from_fn(|| router.outcomes().try_recv().ok()).collect()
+    }
+
+    fn idle() -> Pumped {
+        Pumped::Streaming
     }
 
     #[test]
     fn a_live_call_moves_with_the_choice_and_with_unplugged_devices() {
-        let catalog = Arc::new(FakeCatalog::new(&["usb"], &[]));
-        let router = AudioRouter::new(catalog.clone());
+        let (catalog, router) = router();
 
-        let seen = streamed(
+        let ran = run(
             &router,
-            None,
+            |_| false,
             &[
-                &|| choose(&router, "usb"),
-                &|| catalog.set(&[], &[]),
-                &|| catalog.set(&["usb"], &[]),
+                &|| choose(&router, Some("usb")),
+                &|| {
+                    catalog.set(&[], &[]);
+                    Pumped::Streaming
+                },
+                &|| {
+                    catalog.set(&["usb"], &[]);
+                    Pumped::Streaming
+                },
             ],
         );
 
-        assert_eq!(seen.expect("started"), ["default", "usb", "default", "usb"]);
-        let outcomes: Vec<_> = std::iter::from_fn(|| router.outcomes().try_recv().ok()).collect();
-        assert_eq!(
-            outcomes,
-            [SwitchOutcome::Switched(DeviceKind::Microphone); 3]
-        );
+        assert_eq!(ran.streamed, ["default", "usb", "default", "usb"]);
+        assert_eq!(outcomes(&router), [SWITCHED; 4]);
     }
 
     #[test]
-    fn a_device_that_does_not_open_keeps_the_current_one() {
-        let router = AudioRouter::new(Arc::new(FakeCatalog::new(&["usb"], &[])));
+    fn a_failed_switch_keeps_the_current_device_and_is_tried_again() {
+        let (_, router) = router();
+        let refusals = Cell::new(2u32);
+        let pick = || choose(&router, Some("usb"));
+        let steps: Vec<Step<'_>> = std::iter::once::<Step<'_>>(&pick)
+            .chain(std::iter::repeat_n::<Step<'_>>(&idle, 10))
+            .collect();
 
-        let seen = streamed(&router, Some("usb"), &[&|| choose(&router, "usb")]);
-
-        assert_eq!(seen.expect("started"), ["default", "default"]);
-        assert_eq!(
-            router.outcomes().try_recv(),
-            Ok(SwitchOutcome::Failed(DeviceKind::Microphone))
+        let ran = run(
+            &router,
+            |name| name == "usb" && refusals.replace(refusals.get().saturating_sub(1)) > 0,
+            &steps,
         );
+
+        assert_eq!(ran.streamed[1], "default");
+        assert_eq!(ran.streamed.last().map(String::as_str), Some("usb"));
+        assert_eq!(outcomes(&router), [SWITCHED, FAILED, SWITCHED]);
+    }
+
+    #[test]
+    fn a_device_that_never_opens_is_retried_ever_less_often_and_reported_once() {
+        let (_, router) = router();
+        let pick = || choose(&router, Some("usb"));
+        let steps: Vec<Step<'_>> = std::iter::once::<Step<'_>>(&pick)
+            .chain(std::iter::repeat_n::<Step<'_>>(&idle, 99))
+            .collect();
+
+        let ran = run(&router, |name| name == "usb", &steps);
+
+        let attempts = ran.opened.iter().filter(|name| *name == "usb").count();
+        assert!((4..=20).contains(&attempts), "{attempts} attempts");
+        assert_eq!(outcomes(&router), [SWITCHED, FAILED]);
     }
 
     #[test]
     fn a_chosen_device_that_does_not_open_at_the_start_uses_the_default() {
-        let router = AudioRouter::new(Arc::new(FakeCatalog::new(&["usb"], &[])));
-        choose(&router, "usb");
+        let (_, router) = router();
+        choose(&router, Some("usb"));
+
+        let ran = run(&router, |name| name == "usb", &[]);
+        assert_eq!(ran.streamed, ["default"]);
+        assert_eq!(outcomes(&router), [FAILED]);
 
         assert_eq!(
-            streamed(&router, Some("usb"), &[]).expect("started"),
-            ["default"]
-        );
-        assert_eq!(
-            streamed(&router, Some("default"), &[]).expect("started"),
+            run(&router, |name| name == "default", &[]).streamed,
             ["usb"]
         );
-        router.choose(DeviceKind::Microphone, None).expect("choose");
+        choose(&router, None);
         assert_eq!(
-            streamed(&router, Some("default"), &[]),
+            run(&router, |name| name == "default", &[]).started,
             Err("default is broken".to_string())
         );
+    }
+
+    #[test]
+    fn a_stream_that_dies_is_opened_again() {
+        let (_, router) = router();
+
+        let ran = run(&router, |_| false, &[&|| Pumped::Lost, &idle]);
+
+        assert_eq!(ran.opened, ["default", "default"]);
+    }
+
+    #[test]
+    fn a_dead_stream_whose_device_will_not_reopen_moves_to_the_default() {
+        let (_, router) = router();
+        choose(&router, Some("usb"));
+        let opens = Cell::new(0);
+
+        let ran = run(
+            &router,
+            |name| name == "usb" && opens.replace(opens.get() + 1) > 0,
+            &[&|| Pumped::Lost, &idle],
+        );
+
+        assert_eq!(ran.streamed, ["usb", "default", "default"]);
+    }
+
+    #[test]
+    fn a_choice_that_changes_nothing_is_still_confirmed() {
+        let (_, router) = router();
+
+        run(&router, |_| false, &[&|| choose(&router, None)]);
+
+        assert_eq!(outcomes(&router), [SWITCHED, SWITCHED]);
     }
 }

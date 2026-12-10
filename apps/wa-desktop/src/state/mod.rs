@@ -2724,7 +2724,7 @@ impl AppState {
                 self.toast_error = Some(err.to_string());
             }
             BackendEvent::Feature(event) => self.handle_feature_event(*event),
-            BackendEvent::Call(event) => self.calls.apply(*event, wacore::time::now_millis()),
+            BackendEvent::Call(event) => self.apply_call_event(*event),
         }
     }
 }

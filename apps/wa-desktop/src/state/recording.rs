@@ -19,6 +19,10 @@ pub const PHOTO_CAPTION_ID: &str = "photo-caption";
 pub enum VoiceState {
     #[default]
     Idle,
+    /// Waiting for the sound server to say whether the chosen microphone is there.
+    Starting {
+        chat_id: ChatId,
+    },
     Recording {
         chat_id: ChatId,
         recording: VoiceRecording,
@@ -46,6 +50,7 @@ pub enum CameraState {
 #[derive(Debug, Clone)]
 pub enum CaptureAction {
     StartVoice,
+    MicrophoneFound(ChatId, Option<DeviceId>),
     CancelVoice,
     SendVoice,
     VoiceEncoded(ChatId, Result<VoiceClip, CaptureError>),
@@ -80,7 +85,7 @@ impl AppState {
     pub fn voice_elapsed_secs(&self) -> Option<u64> {
         match &self.voice {
             VoiceState::Recording { started_at, .. } => Some(started_at.elapsed().as_secs()),
-            VoiceState::Idle | VoiceState::Encoding { .. } => None,
+            VoiceState::Idle | VoiceState::Starting { .. } | VoiceState::Encoding { .. } => None,
         }
     }
 
@@ -90,7 +95,13 @@ impl AppState {
 
     pub(super) fn handle_capture(&mut self, action: CaptureAction) -> Task<Message> {
         match action {
-            CaptureAction::StartVoice => self.start_voice(),
+            CaptureAction::StartVoice => return self.start_voice(),
+            CaptureAction::MicrophoneFound(chat_id, microphone) => {
+                if matches!(&self.voice, VoiceState::Starting { chat_id: pending } if *pending == chat_id)
+                {
+                    self.record_voice(chat_id, microphone);
+                }
+            }
             CaptureAction::CancelVoice => {
                 self.cancel_voice();
                 return iced::widget::operation::focus(COMPOSER_ID);
@@ -137,16 +148,37 @@ impl AppState {
         }
     }
 
-    fn start_voice(&mut self) {
+    fn start_voice(&mut self) -> Task<Message> {
         if !matches!(self.voice, VoiceState::Idle) {
-            return;
+            return Task::none();
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
-            return;
+            return Task::none();
         };
         self.popup = Popup::None;
+        let router = self.audio.router().clone();
+        if router.choice().get(DeviceKind::Microphone).is_none() {
+            self.record_voice(chat_id, None);
+            return Task::none();
+        }
+        self.voice = VoiceState::Starting {
+            chat_id: chat_id.clone(),
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || router.target(DeviceKind::Microphone)).await
+            },
+            move |found| {
+                Message::Capture(CaptureAction::MicrophoneFound(
+                    chat_id.clone(),
+                    found.unwrap_or_default(),
+                ))
+            },
+        )
+    }
+
+    fn record_voice(&mut self, chat_id: ChatId, microphone: Option<DeviceId>) {
         let stem = format!("voice_{}", wacore::time::now_millis());
-        let microphone = self.audio.router().target(DeviceKind::Microphone);
         match VoiceRecording::start(
             self.launcher.as_ref(),
             &self.capture_dir(),
@@ -162,16 +194,18 @@ impl AppState {
                     started_at: Instant::now(),
                 };
             }
-            Err(err) => self.toast_error = Some(err.to_string()),
+            Err(err) => {
+                self.voice = VoiceState::Idle;
+                self.toast_error = Some(err.to_string());
+            }
         }
     }
 
     pub(super) fn cancel_voice(&mut self) {
-        if !self.is_recording_voice() {
-            return;
-        }
-        if let VoiceState::Recording { chat_id, .. } = std::mem::take(&mut self.voice) {
-            self.announce_recording(chat_id, false);
+        match std::mem::take(&mut self.voice) {
+            VoiceState::Recording { chat_id, .. } => self.announce_recording(chat_id, false),
+            VoiceState::Idle | VoiceState::Starting { .. } => {}
+            encoding @ VoiceState::Encoding { .. } => self.voice = encoding,
         }
     }
 

@@ -611,12 +611,18 @@ impl AppState {
     pub(super) fn handle_calls(&mut self, action: CallsMessage) {
         let commands = self.calls.update(action, wacore::time::now_millis());
         self.send_calls(commands);
-        self.close_stale_call_menu();
+        self.release_call_devices();
+    }
+
+    pub(super) fn apply_call_event(&mut self, event: CallEvent) {
+        self.calls.apply(event, wacore::time::now_millis());
+        self.release_call_devices();
     }
 
     pub(super) fn reset_calls(&mut self) {
         let commands = self.calls.reset();
         self.send_calls(commands);
+        self.release_call_devices();
     }
 
     pub(super) fn call_ticks(&self) -> Option<Subscription<Message>> {

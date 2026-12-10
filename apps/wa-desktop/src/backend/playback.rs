@@ -487,8 +487,10 @@ fn open_sink(target: Option<&DeviceId>) -> Result<Box<dyn AudioSink>, PlaybackEr
     let config = stream_config(supported, target, PLAYBACK_PERIODS_PER_SECOND);
     let sample_rate = config.sample_rate;
     let (producer, consumer) = HeapRb::<i16>::new((sample_rate as usize / 2).max(1)).split();
-    let stream = output_stream(&device, config, format, consumer)
-        .map_err(|e| PlaybackError::Device(e.to_string()))?;
+    let stream = output_stream(&device, config, format, consumer, |error| {
+        log::warn!("playback stream error: {error}")
+    })
+    .map_err(|e| PlaybackError::Device(e.to_string()))?;
     stream
         .play()
         .map_err(|e| PlaybackError::Device(e.to_string()))?;

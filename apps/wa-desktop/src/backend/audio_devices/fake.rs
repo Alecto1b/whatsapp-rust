@@ -2,9 +2,13 @@
 
 use super::{AudioDevice, DeviceCatalog, DeviceId, DeviceList};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug)]
-pub struct FakeCatalog(Mutex<DeviceList>);
+pub struct FakeCatalog {
+    devices: Mutex<DeviceList>,
+    queries: AtomicUsize,
+}
 
 fn listed(microphones: &[&str], speakers: &[&str]) -> DeviceList {
     let devices = |names: &[&str]| {
@@ -25,16 +29,25 @@ fn listed(microphones: &[&str], speakers: &[&str]) -> DeviceList {
 impl FakeCatalog {
     /// Each device is labelled `"<name> device"`.
     pub fn new(microphones: &[&str], speakers: &[&str]) -> Self {
-        Self(Mutex::new(listed(microphones, speakers)))
+        Self {
+            devices: Mutex::new(listed(microphones, speakers)),
+            queries: AtomicUsize::new(0),
+        }
     }
 
     pub fn set(&self, microphones: &[&str], speakers: &[&str]) {
-        *self.0.lock().expect("devices") = listed(microphones, speakers);
+        *self.devices.lock().expect("devices") = listed(microphones, speakers);
+    }
+
+    /// How often the devices were asked for.
+    pub fn queries(&self) -> usize {
+        self.queries.load(Ordering::Relaxed)
     }
 }
 
 impl DeviceCatalog for FakeCatalog {
     fn list(&self) -> DeviceList {
-        self.0.lock().expect("devices").clone()
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        self.devices.lock().expect("devices").clone()
     }
 }

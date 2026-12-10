@@ -14,7 +14,7 @@ const DOT_SIZE: f32 = 10.0;
 pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
     let mode = state.theme_mode;
     match &state.voice {
-        VoiceState::Idle => None,
+        VoiceState::Idle | VoiceState::Starting { .. } => None,
         VoiceState::Recording { chat_id, .. } => (state.active_chat_id.as_ref() == Some(chat_id))
             .then(|| recording(mode, state.voice_elapsed_secs().unwrap_or_default())),
         VoiceState::Encoding { chat_id } => {
