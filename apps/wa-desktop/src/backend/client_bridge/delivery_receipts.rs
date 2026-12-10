@@ -55,17 +55,26 @@ impl BridgeContext {
         } else {
             Arc::from(chat_id.as_str())
         };
+        let alternate: Option<Arc<str>> = source
+            .sender_alt
+            .as_ref()
+            .filter(|_| is_group)
+            .map(|jid| Arc::from(jid.to_non_ad_string()));
         let at = receipt.timestamp.as_secs();
         for message_id in &receipt.message_ids {
             let message_id: Arc<str> = Arc::from(message_id.as_str());
             let (store, chat, id) = (self.store.clone(), chat_id.clone(), Arc::clone(&message_id));
-            let recipient = Arc::clone(&recipient);
+            let (recipient, alternate) = (Arc::clone(&recipient), alternate.clone());
             let applied = off_thread(move || {
+                let recipient = match &alternate {
+                    Some(alternate) => store.audience_address(&chat, &id, &recipient, alternate)?,
+                    None => &recipient,
+                };
                 let recorded = from_recipient
                     && store.record_receipt(ReceiptFrom {
                         chat_id: &chat,
                         message_id: &id,
-                        recipient: &recipient,
+                        recipient,
                         status,
                         at,
                     })?;
@@ -153,11 +162,21 @@ mod tests {
 
     /// Shaped like the SDK's own receipts, which leave `source.is_group` unset.
     async fn receive(account: &mut Account, sender: &str, kind: ReceiptType) -> ReceiptStatus {
+        receive_as(account, sender, None, kind).await
+    }
+
+    async fn receive_as(
+        account: &mut Account,
+        sender: &str,
+        sender_alt: Option<&str>,
+        kind: ReceiptType,
+    ) -> ReceiptStatus {
         let receipt = Receipt::builder()
             .message_ids(vec!["g-1".into()])
             .source(MessageSource {
                 chat: GROUP.parse().expect("group"),
                 sender: sender.parse().expect("sender"),
+                sender_alt: sender_alt.map(|jid| jid.parse().expect("sender alt")),
                 ..MessageSource::default()
             })
             .timestamp(wacore::time::from_secs(1_800_000_100).expect("time"))
@@ -221,6 +240,41 @@ mod tests {
             );
             let info = message_info(&account).await;
             assert_eq!(info.members, Some(2));
+            assert_eq!(listed(&info), [ALICE, BOB]);
+        });
+    }
+
+    #[test]
+    fn a_member_known_by_number_is_recognised_when_the_receipt_names_a_hidden_identifier() {
+        let mut account = linked_account("receipts-sender-alt");
+        run(async {
+            publish(&account, &[ALICE, BOB]).await;
+            receive_as(
+                &mut account,
+                "200000000000013@lid",
+                Some(CAROL),
+                ReceiptType::Read,
+            )
+            .await;
+            receive(&mut account, ALICE, ReceiptType::Delivered).await;
+            receive_as(
+                &mut account,
+                "200000000000011@lid",
+                Some(ALICE),
+                ReceiptType::Read,
+            )
+            .await;
+            assert_eq!(
+                receive_as(
+                    &mut account,
+                    "200000000000012@lid",
+                    Some(BOB),
+                    ReceiptType::Read
+                )
+                .await,
+                ReceiptStatus::Read
+            );
+            let info = message_info(&account).await;
             assert_eq!(listed(&info), [ALICE, BOB]);
         });
     }

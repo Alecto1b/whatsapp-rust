@@ -118,6 +118,33 @@ impl UiCacheStore {
         Ok(changed > 0)
     }
 
+    /// The address a message's audience knows a receipt's sender by. A member can be remembered
+    /// under one address while the receipt names them by the other. The sender's own address wins,
+    /// and the alternate counts only when it points at exactly one member.
+    pub fn audience_address<'a>(
+        &self,
+        chat_id: &ChatId,
+        message_id: &str,
+        sender: &'a str,
+        alternate: &'a str,
+    ) -> Result<&'a str, AppError> {
+        let mut conn = self.conn()?;
+        let row: CountRow = sql_query(
+            "SELECT COUNT(*) AS count FROM message_audience_members
+             WHERE chat_jid = ?1 AND message_id = ?2 AND ?4 IN (member, alternate)
+               AND NOT EXISTS (
+                    SELECT 1 FROM message_audience_members
+                    WHERE chat_jid = ?1 AND message_id = ?2 AND ?3 IN (member, alternate))",
+        )
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Text, _>(message_id)
+        .bind::<Text, _>(sender)
+        .bind::<Text, _>(alternate)
+        .get_result(&mut conn)
+        .map_err(|e| AppError::Database(format!("audience_address: {e}")))?;
+        Ok(if row.count == 1 { alternate } else { sender })
+    }
+
     /// Once a message's audience is known, only its members are listed, each under one address.
     pub fn message_receipts(
         &self,
