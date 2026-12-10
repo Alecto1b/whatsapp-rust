@@ -1045,10 +1045,10 @@ fn apply_in_memory_label_commit(
         match op {
             LabelMutationOp::UpsertLabel(label) => {
                 let mut merged = label.clone();
-                if merged.order_index.is_none()
-                    && let Some(prev) = proj.chat_labels.get(&merged.id)
-                {
-                    merged.order_index = prev.order_index;
+                if let Some(prev) = proj.chat_labels.get(&merged.id) {
+                    merged.order_index = merged.order_index.or(prev.order_index);
+                    merged.is_immutable = merged.is_immutable.or(prev.is_immutable);
+                    merged.mute_end_time_ms = merged.mute_end_time_ms.or(prev.mute_end_time_ms);
                 }
                 proj.chat_labels.insert(merged.id.clone(), merged);
             }
@@ -4601,5 +4601,55 @@ mod tests {
             populated.memory_bytes.unwrap() - cleared.memory_bytes.unwrap()
                 >= size_of::<InMemoryLabelProjection>() as u64
         );
+    }
+
+    #[tokio::test]
+    async fn a_rename_keeps_the_stored_order_lock_and_mute() {
+        let backend = InMemoryBackend::new();
+        let mut stored = ChatLabel::new("7", "Work");
+        stored.list_type = Some(5);
+        stored.order_index = Some(3);
+        stored.is_immutable = Some(true);
+        stored.mute_end_time_ms = Some(9_000);
+        let mut renamed = ChatLabel::new("7", "Clients");
+        renamed.list_type = Some(5);
+        let state = |version| HashState {
+            version,
+            hash: [1; 128],
+            bootstrapped: true,
+            ..Default::default()
+        };
+        backend
+            .commit_snapshot_with_labels(
+                "regular",
+                state(1),
+                &[],
+                Some(LabelCommit {
+                    replace: true,
+                    ops: &[LabelMutationOp::UpsertLabel(stored)],
+                }),
+            )
+            .await
+            .unwrap();
+        backend
+            .commit_patch_with_labels(
+                "regular",
+                state(2),
+                &[],
+                &[],
+                Some(LabelCommit {
+                    replace: false,
+                    ops: &[LabelMutationOp::UpsertLabel(renamed)],
+                }),
+            )
+            .await
+            .unwrap();
+
+        let view = backend.read_chat_labels().await.unwrap();
+        let label = view.label("7").unwrap();
+        assert_eq!(label.name, "Clients");
+        assert_eq!(label.order_index, Some(3));
+        assert_eq!(label.is_immutable, Some(true));
+        assert_eq!(label.mute_end_time_ms, Some(9_000));
     }
 }

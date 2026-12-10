@@ -7,7 +7,7 @@ use waproto::whatsapp as wa;
 pub use waproto::whatsapp::message::event_response_message::EventResponseType;
 
 use crate::client::Client;
-use crate::send::{SendError, SendResult};
+use crate::send::{SendError, SendOptions, SendResult};
 
 super::creation::creation_types!(CreatedEvent, EventRef, event_ref);
 
@@ -51,6 +51,18 @@ impl<'a> Events<'a> {
         to: impl Into<Jid>,
         params: EventCreationParams,
     ) -> Result<CreatedEvent, SendError> {
+        self.create_with_options(to, params, SendOptions::default())
+            .await
+    }
+
+    /// [`Self::create`] with send options, for example the chat's disappearing timer through
+    /// [`SendOptions::with_ephemeral_expiration`] so the event expires like the chat's messages.
+    pub async fn create_with_options(
+        &self,
+        to: impl Into<Jid>,
+        params: EventCreationParams,
+        send_options: SendOptions,
+    ) -> Result<CreatedEvent, SendError> {
         let to = &to.into();
         if params.name.trim().is_empty() {
             return Err(SendError::InvalidRequest(
@@ -75,7 +87,10 @@ impl<'a> Events<'a> {
             proto
         });
 
-        let (result, creator) = self.client.send_creation_message(to, message).await?;
+        let (result, creator) = self
+            .client
+            .send_creation_message(to, message, send_options)
+            .await?;
         Ok(CreatedEvent::new(result, creator, message_secret))
     }
 

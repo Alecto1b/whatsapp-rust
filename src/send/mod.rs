@@ -1712,6 +1712,7 @@ impl Client {
         &self,
         to: &Jid,
         message: wa::Message,
+        options: SendOptions,
     ) -> Result<(SendResult, Jid), SendError> {
         // These references address E2E creations. Raw newsletter publication
         // remains available through send_message and the newsletter facade.
@@ -1724,7 +1725,7 @@ impl Client {
         let result = Box::pin(self.send_message_with_options_inner(
             to.clone(),
             std::sync::Arc::new(message),
-            SendOptions::default(),
+            options,
             Some(&mut creator),
         ))
         .await?;
@@ -10424,6 +10425,55 @@ mod tests {
                 .is_some(),
             "the secret the wire copy carries is still held for the message's add-ons"
         );
+    }
+
+    /// A poll or an event made in a chat with a disappearing timer expires with the chat's
+    /// other messages, because the timer passed in the send options reaches its contextInfo.
+    #[tokio::test]
+    async fn polls_and_events_carry_the_timer_they_are_sent_with() {
+        use wacore::proto_helpers::MessageExt;
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let (peer_pn, _peer_lid) = seed_dm_wire_namespace_state(&client).await;
+        let timer = || SendOptions::default().with_ephemeral_expiration(604_800);
+
+        let poll = client
+            .polls()
+            .create_with_options(
+                peer_pn.clone(),
+                "Lunch?",
+                &["Yes".to_owned(), "No".to_owned()],
+                1,
+                timer(),
+            )
+            .await
+            .expect("connected test client should send the poll");
+        assert_eq!(
+            poll.send_result().message.get_ephemeral_expiration(),
+            Some(604_800)
+        );
+
+        let event = client
+            .events()
+            .create_with_options(
+                peer_pn.clone(),
+                crate::EventCreationParams::builder()
+                    .name("Launch".into())
+                    .build(),
+                timer(),
+            )
+            .await
+            .expect("connected test client should send the event");
+        assert_eq!(
+            event.send_result().message.get_ephemeral_expiration(),
+            Some(604_800)
+        );
+
+        let plain = client
+            .polls()
+            .create(peer_pn, "Again?", &["Yes".to_owned(), "No".to_owned()], 1)
+            .await
+            .expect("connected test client should send the poll");
+        assert_eq!(plain.send_result().message.get_ephemeral_expiration(), None);
     }
 
     /// An edit's result describes the edit: the stanza it went out under and
