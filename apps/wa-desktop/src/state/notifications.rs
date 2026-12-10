@@ -1,8 +1,9 @@
+use super::calls::{CallInfo, CallState};
 use super::preferences::NotificationPrefs;
 use super::summarize_message_content;
 #[cfg(test)]
 use crate::backend::notifier::Notifier;
-use crate::model::{ChatId, ChatSummary, MessageContent, UiMessage};
+use crate::model::{ChatId, ChatSummary, MediaKind, MessageContent, ReactionAlert, UiMessage};
 use iced::Task;
 use std::hash::{Hash, Hasher};
 #[cfg(test)]
@@ -31,24 +32,10 @@ pub fn notification_for(
     prefs: NotificationPrefs,
     view: FocusContext,
 ) -> Option<NotificationRequest> {
-    if msg.from_me
-        || matches!(msg.content, MessageContent::System(_))
-        || chat.id.as_str().ends_with("@newsletter")
-    {
+    if msg.from_me || matches!(msg.content, MessageContent::System(_)) {
         return None;
     }
-    if chat.is_muted_at(wacore::time::now_secs()) {
-        return None;
-    }
-    let enabled = if chat.is_group {
-        prefs.groups
-    } else {
-        prefs.messages
-    };
-    if !enabled {
-        return None;
-    }
-    if view.window_focused && view.active_chat.as_ref() == Some(&chat.id) {
+    if !prefs.messages || stays_quiet(chat, &view) {
         return None;
     }
 
@@ -73,6 +60,99 @@ pub fn notification_for(
         body,
         play_sound: prefs.sounds,
     })
+}
+
+/// A reaction to one of my messages, worded like WA Web's `getNotificationPartsForChatReaction`.
+pub fn reaction_notification_for(
+    reaction: &ReactionAlert,
+    chat: &ChatSummary,
+    prefs: NotificationPrefs,
+    view: FocusContext,
+) -> Option<NotificationRequest> {
+    let target = &reaction.target;
+    if !target.from_me || reaction.emoji.is_empty() {
+        return None;
+    }
+    if !(prefs.messages && prefs.reactions) || stays_quiet(chat, &view) {
+        return None;
+    }
+    if chat.is_locked {
+        return Some(NotificationRequest {
+            chat_id: chat.id.clone(),
+            title: LOCKED_TITLE.to_string(),
+            body: GENERIC_BODY.to_string(),
+            play_sound: prefs.sounds,
+        });
+    }
+    let reacted = if prefs.show_previews {
+        Some(summarize_message_content(&target.content).0)
+    } else {
+        type_label(&target.content)
+    }
+    .map_or_else(|| "a message".to_string(), |body| format!("\"{body}\""));
+    let action = format!("Reacted {} to {reacted}", reaction.emoji);
+    let body = if chat.is_group {
+        format!("{}: {action}", reaction.reactor)
+    } else {
+        action
+    };
+    Some(NotificationRequest {
+        chat_id: chat.id.clone(),
+        title: chat.title.to_string(),
+        body,
+        play_sound: prefs.sounds,
+    })
+}
+
+/// What a reaction names its target as while previews are off. WA Web's
+/// `getNotificationMessageBody` drops captions and file names then, and says "a message" for
+/// text. It still quotes a poll's question; this names only its kind, so nothing typed leaks.
+fn type_label(content: &MessageContent) -> Option<String> {
+    let MessageContent::Media { attachment, .. } = content else {
+        return matches!(content, MessageContent::Poll { .. }).then(|| "Poll".to_string());
+    };
+    let timed = |label: &str| match attachment.duration_secs {
+        Some(secs) => format!("{label} ({}:{:02})", secs / 60, secs % 60),
+        None => label.to_string(),
+    };
+    Some(match attachment.kind {
+        MediaKind::Image => "Photo".to_string(),
+        MediaKind::Video => timed("Video"),
+        MediaKind::VoiceNote => timed("Voice message"),
+        MediaKind::Audio => timed("Audio"),
+        MediaKind::Document => "Document".to_string(),
+        MediaKind::Sticker => "Sticker".to_string(),
+    })
+}
+
+/// WA Web words a call alert this way in its closed-tab push content.
+pub fn call_notification_for(
+    info: &CallInfo,
+    caller: &str,
+    prefs: NotificationPrefs,
+    window_focused: bool,
+) -> Option<NotificationRequest> {
+    if !prefs.calls || window_focused {
+        return None;
+    }
+    let body = match (info.group, info.video) {
+        (false, false) => format!("Incoming voice call from {caller}"),
+        (false, true) => format!("Incoming video call from {caller}"),
+        (true, false) => format!("Incoming group voice call from {caller}"),
+        (true, true) => format!("Incoming group video call from {caller}"),
+    };
+    Some(NotificationRequest {
+        chat_id: info.peer.clone(),
+        title: LOCKED_TITLE.to_string(),
+        body,
+        play_sound: prefs.call_sounds,
+    })
+}
+
+fn stays_quiet(chat: &ChatSummary, view: &FocusContext) -> bool {
+    chat.id.as_str().ends_with("@newsletter")
+        || chat.is_muted_at(wacore::time::now_secs())
+        || (view.window_focused && view.active_chat.as_ref() == Some(&chat.id))
 }
 
 pub(super) struct NotificationClicks(pub(super) async_channel::Receiver<ChatId>);
@@ -118,6 +198,44 @@ impl super::AppState {
             active_chat: self.active_chat_id.clone(),
         };
         if let Some(request) = notification_for(msg, chat, self.account.notifications, view) {
+            self.alerted_chats.insert(chat.id.clone(), chat.clone());
+            self.notifier.show(request);
+        }
+    }
+
+    pub(super) fn notify_incoming_call(&mut self) {
+        let CallState::Incoming(info) = self.calls.state() else {
+            return;
+        };
+        let caller = self
+            .chats
+            .iter()
+            .find(|chat| chat.id == info.peer)
+            .map(|chat| chat.title.to_string())
+            .or_else(|| info.name_hint.clone())
+            .or_else(|| {
+                info.peer
+                    .as_str()
+                    .strip_suffix("@s.whatsapp.net")
+                    .map(|digits| format!("+{digits}"))
+            })
+            .unwrap_or_else(|| "Unknown".to_string());
+        let prefs = self.account.notifications;
+        if let Some(request) = call_notification_for(info, &caller, prefs, self.window_focused) {
+            self.notifier.show(request);
+        }
+    }
+
+    pub(super) fn notify_reaction(&mut self, reaction: &ReactionAlert) {
+        let Some(chat) = self.chats.iter().find(|c| c.id == reaction.target.chat_id) else {
+            return;
+        };
+        let view = FocusContext {
+            window_focused: self.window_focused,
+            active_chat: self.active_chat_id.clone(),
+        };
+        let prefs = self.account.notifications;
+        if let Some(request) = reaction_notification_for(reaction, chat, prefs, view) {
             self.alerted_chats.insert(chat.id.clone(), chat.clone());
             self.notifier.show(request);
         }
@@ -245,23 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_off_silences_groups_but_not_direct_chats() {
-        let prefs = NotificationPrefs {
-            groups: false,
-            ..NotificationPrefs::default()
-        };
-        let group = chat(CHAT_RUST_CORE, true);
-        let direct = chat(CHAT_MAYA, false);
-
-        assert_eq!(
-            notification_for(&incoming(&group, "hi"), &group, prefs, away()),
-            None
-        );
-        assert!(notification_for(&incoming(&direct, "hi"), &direct, prefs, away()).is_some());
-    }
-
-    #[test]
-    fn messages_off_silences_direct_chats_but_not_groups() {
+    fn messages_off_silences_direct_chats_and_groups() {
         let prefs = NotificationPrefs {
             messages: false,
             ..NotificationPrefs::default()
@@ -273,7 +375,179 @@ mod tests {
             notification_for(&incoming(&direct, "hi"), &direct, prefs, away()),
             None
         );
-        assert!(notification_for(&incoming(&group, "hi"), &group, prefs, away()).is_some());
+        assert_eq!(
+            notification_for(&incoming(&group, "hi"), &group, prefs, away()),
+            None
+        );
+    }
+
+    fn reaction_to(target: UiMessage, emoji: &str) -> ReactionAlert {
+        ReactionAlert {
+            target: Box::new(target),
+            reactor: Arc::from("Owen"),
+            emoji: emoji.to_string(),
+        }
+    }
+
+    fn mine(chat: &ChatSummary, text: &str) -> UiMessage {
+        UiMessage {
+            from_me: true,
+            ..incoming(chat, text)
+        }
+    }
+
+    #[test]
+    fn a_reaction_to_my_message_is_worded_like_wa_web() {
+        let direct = chat(CHAT_MAYA, false);
+        let group = chat(CHAT_RUST_CORE, true);
+        let prefs = NotificationPrefs::default();
+
+        let request = reaction_notification_for(
+            &reaction_to(mine(&direct, "ship it"), "👍"),
+            &direct,
+            prefs,
+            away(),
+        )
+        .expect("notification");
+        assert_eq!(request.title, "Maya Chen");
+        assert_eq!(request.body, "Reacted 👍 to \"ship it\"");
+
+        let request = reaction_notification_for(
+            &reaction_to(mine(&group, "ship it"), "🎉"),
+            &group,
+            prefs,
+            away(),
+        )
+        .expect("notification");
+        assert_eq!(request.body, "Owen: Reacted 🎉 to \"ship it\"");
+
+        let hidden = NotificationPrefs {
+            show_previews: false,
+            ..prefs
+        };
+        let request = reaction_notification_for(
+            &reaction_to(mine(&direct, "ship it"), "👍"),
+            &direct,
+            hidden,
+            away(),
+        )
+        .expect("notification");
+        assert_eq!(request.body, "Reacted 👍 to a message");
+    }
+
+    #[test]
+    fn with_previews_off_a_reaction_names_only_the_kind_of_message_it_landed_on() {
+        use crate::model::{LinkPreview, MediaAttachment, MediaDownloadState, PollOptionView};
+        let direct = chat(CHAT_MAYA, false);
+        let hidden = NotificationPrefs {
+            show_previews: false,
+            ..NotificationPrefs::default()
+        };
+        let media = |kind, file_name: &str, duration_secs| MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind,
+                mime_type: "application/octet-stream".to_string(),
+                file_name: Some(file_name.to_string()),
+                file_size_bytes: None,
+                duration_secs,
+                width: None,
+                height: None,
+                waveform: Vec::new(),
+                local_path: None,
+                thumb_path: None,
+                thumbnail: None,
+                download_state: MediaDownloadState::RemoteAvailable,
+                direct_path: None,
+                media_key: None,
+                file_sha256: None,
+                file_enc_sha256: None,
+            }),
+            caption: Some("secret caption".to_string()),
+        };
+        let cases = [
+            (
+                MessageContent::Link {
+                    text: "secret plan https://example.com".to_string(),
+                    preview: Box::new(LinkPreview {
+                        url: "https://example.com".to_string(),
+                        title: Some("secret title".to_string()),
+                        description: None,
+                        thumbnail: None,
+                    }),
+                },
+                "Reacted 👍 to a message",
+            ),
+            (
+                media(MediaKind::Image, "secret.jpg", None),
+                "Reacted 👍 to \"Photo\"",
+            ),
+            (
+                media(MediaKind::Video, "secret.mp4", Some(75)),
+                "Reacted 👍 to \"Video (1:15)\"",
+            ),
+            (
+                media(MediaKind::Document, "secret-salaries.pdf", None),
+                "Reacted 👍 to \"Document\"",
+            ),
+            (
+                media(MediaKind::VoiceNote, "ptt.ogg", Some(7)),
+                "Reacted 👍 to \"Voice message (0:07)\"",
+            ),
+            (
+                MessageContent::Poll {
+                    question: "secret vote".to_string(),
+                    options: vec![PollOptionView {
+                        name: "secret option".to_string(),
+                        votes: 0,
+                        selected_by_me: false,
+                    }],
+                    total_votes: 0,
+                },
+                "Reacted 👍 to \"Poll\"",
+            ),
+        ];
+
+        for (content, expected) in cases {
+            let target = UiMessage {
+                content,
+                ..mine(&direct, "unused")
+            };
+            let request =
+                reaction_notification_for(&reaction_to(target, "👍"), &direct, hidden, away())
+                    .expect("notification");
+            assert_eq!(request.body, expected);
+            assert!(!request.body.contains("secret"), "{}", request.body);
+        }
+    }
+
+    #[test]
+    fn only_reactions_to_my_messages_notify_and_only_while_both_settings_are_on() {
+        let direct = chat(CHAT_MAYA, false);
+        let prefs = NotificationPrefs::default();
+        let notifies = |alert: &ReactionAlert, prefs| {
+            reaction_notification_for(alert, &direct, prefs, away()).is_some()
+        };
+
+        assert!(!notifies(
+            &reaction_to(incoming(&direct, "hi"), "👍"),
+            prefs
+        ));
+        assert!(!notifies(&reaction_to(mine(&direct, "hi"), ""), prefs));
+        assert!(!notifies(
+            &reaction_to(mine(&direct, "hi"), "👍"),
+            NotificationPrefs {
+                reactions: false,
+                ..prefs
+            }
+        ));
+        assert!(!notifies(
+            &reaction_to(mine(&direct, "hi"), "👍"),
+            NotificationPrefs {
+                messages: false,
+                ..prefs
+            }
+        ));
+        assert!(notifies(&reaction_to(mine(&direct, "hi"), "👍"), prefs));
     }
 
     #[test]
@@ -475,6 +749,70 @@ mod tests {
         state.account.notifications.messages = false;
         receive(&mut state, event);
 
+        assert_eq!(notifier.shown().len(), 1);
+    }
+
+    #[test]
+    fn a_live_reaction_to_my_message_in_another_chat_notifies() {
+        let (mut state, notifier) = watched_state("notify_reaction");
+        let BackendEvent::LiveMessageReceived { message, .. } =
+            live_message(&state, CHAT_OWEN, "see you at 8")
+        else {
+            unreachable!()
+        };
+        let reaction = ReactionAlert {
+            target: Box::new(UiMessage {
+                from_me: true,
+                ..*message
+            }),
+            reactor: Arc::from("Owen"),
+            emoji: "❤️".to_string(),
+        };
+
+        receive(
+            &mut state,
+            BackendEvent::LiveReactionReceived(reaction.clone()),
+        );
+        state.account.notifications.reactions = false;
+        receive(&mut state, BackendEvent::LiveReactionReceived(reaction));
+
+        let shown = notifier.shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].chat_id, ChatId::from(CHAT_OWEN));
+        assert_eq!(shown[0].body, "Reacted ❤️ to \"see you at 8\"");
+    }
+
+    #[test]
+    fn an_incoming_call_notifies_only_while_the_window_is_in_the_background() {
+        use crate::backend::calls::{CallEvent, CallKey, IncomingOffer};
+        let (mut state, notifier) = watched_state("notify_call");
+        let ring = |key: &str| {
+            BackendEvent::Call(Box::new(CallEvent::Incoming(IncomingOffer {
+                key: CallKey(Arc::from(key)),
+                peer: ChatId::from(CHAT_OWEN),
+                name_hint: None,
+                video: true,
+                group: false,
+            })))
+        };
+
+        receive(&mut state, ring("call-1"));
+        assert!(notifier.shown().is_empty());
+
+        state.reset_calls();
+        let _ = state.update(Message::WindowFocusChanged(false));
+        state.account.notifications.call_sounds = false;
+        receive(&mut state, ring("call-2"));
+
+        let shown = notifier.shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title, "WhatsApp");
+        assert_eq!(shown[0].body, "Incoming video call from Owen Brooks");
+        assert!(!shown[0].play_sound);
+
+        state.reset_calls();
+        state.account.notifications.calls = false;
+        receive(&mut state, ring("call-3"));
         assert_eq!(notifier.shown().len(), 1);
     }
 

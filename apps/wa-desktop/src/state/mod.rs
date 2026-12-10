@@ -2535,6 +2535,7 @@ impl AppState {
                 }
                 self.notify_incoming(&message);
             }
+            BackendEvent::LiveReactionReceived(reaction) => self.notify_reaction(&reaction),
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {
                 if self.active_status_id.as_ref() == Some(&status_id) {
@@ -2717,7 +2718,13 @@ impl AppState {
                 self.toast_error = Some(err.to_string());
             }
             BackendEvent::Feature(event) => self.handle_feature_event(*event),
-            BackendEvent::Call(event) => self.calls.apply(*event, wacore::time::now_millis()),
+            BackendEvent::Call(event) => {
+                let ringing = matches!(*event, crate::backend::calls::CallEvent::Incoming(_));
+                self.calls.apply(*event, wacore::time::now_millis());
+                if ringing {
+                    self.notify_incoming_call();
+                }
+            }
         }
     }
 }

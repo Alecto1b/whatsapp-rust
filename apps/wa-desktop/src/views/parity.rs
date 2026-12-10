@@ -664,6 +664,35 @@ fn render_parity_snapshots_timeline_cues() {
 
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_notification_settings_snapshots() {
+    use crate::model::SettingsPage;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_notification_settings", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        let _ = state.update(Message::OpenSettingsPage(SettingsPage::Notifications));
+        let path = dir.join(format!(
+            "notifications_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+        state.account.notifications.messages = false;
+        let path = dir.join(format!(
+            "notifications_messages_off_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_new_chat_snapshots() {
     let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
         eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
