@@ -226,7 +226,7 @@ fn an_album_opens_on_a_cold_photo_keeps_its_order_and_refreshes_in_place() {
     act(
         &mut state,
         ViewerAction::OpenAlbum {
-            message_ids: ["cold-first", "mixed-video", "three"]
+            message_ids: ["cold-first", "mixed-video", "one", "two", "three"]
                 .map(Arc::from)
                 .to_vec(),
         },
@@ -243,11 +243,11 @@ fn an_album_opens_on_a_cold_photo_keeps_its_order_and_refreshes_in_place() {
             .shown,
         super::Shown::PhotoPending
     ));
-    assert_eq!(state.media_viewer.as_ref().unwrap().items.len(), 3);
-    act(&mut state, ViewerAction::Step(1));
-    assert_eq!(shown(&state), Some("mixed-video"));
-    act(&mut state, ViewerAction::Step(1));
-    assert_eq!(shown(&state), Some("three"));
+    assert_eq!(state.media_viewer.as_ref().unwrap().items.len(), 5);
+    for expected in ["mixed-video", "one", "two", "three"] {
+        act(&mut state, ViewerAction::Step(1));
+        assert_eq!(shown(&state), Some(expected));
+    }
     act(&mut state, ViewerAction::Show(0));
 
     let file = photo(&dir, "downloaded.png");
