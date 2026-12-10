@@ -322,6 +322,7 @@ pub enum EventKind {
     CallLogHistory,
     UnarchiveChatsSettingUpdate,
     LabelSublistUpdate,
+    ChatLockSettingsUpdate,
     // Append new kinds here. The list and capacity guard are generated/derived.
 }
 }
@@ -1307,6 +1308,10 @@ pub enum Event {
 
     /// A chat's sublist entry was upserted or removed (`label_sublist`).
     LabelSublistUpdate(LabelSublistUpdate),
+
+    /// The account's chat lock settings changed on a linked device
+    /// (`setting_chatLock` syncd mutation, `ChatLockSettings`).
+    ChatLockSettingsUpdate(ChatLockSettingsUpdate),
 }
 
 /// Payload for [`Event::PairPasskeyRequest`].
@@ -1428,6 +1433,7 @@ impl Event {
             Event::CallLogHistory(_) => EventKind::CallLogHistory,
             Event::UnarchiveChatsSettingUpdate(_) => EventKind::UnarchiveChatsSettingUpdate,
             Event::LabelSublistUpdate(_) => EventKind::LabelSublistUpdate,
+            Event::ChatLockSettingsUpdate(_) => EventKind::ChatLockSettingsUpdate,
             Event::ClientExpirationChanged(_) => EventKind::ClientExpirationChanged,
             Event::OfflineSyncInterrupted(_) => EventKind::OfflineSyncInterrupted,
             Event::LockChatUpdate(_) => EventKind::LockChatUpdate,
@@ -3063,6 +3069,33 @@ pub struct UnarchiveChatsSettingUpdate {
     pub from_full_sync: bool,
 }
 
+/// The account-wide chat lock settings changed on a linked device
+/// (`setting_chatLock`).
+///
+/// `action.secret_code` is the verifier of the code that opens locked chats, so
+/// `Debug` leaves it out.
+#[derive(Clone, Serialize, bon::Builder)]
+#[non_exhaustive]
+pub struct ChatLockSettingsUpdate {
+    /// `true` when the locked chats entry point is hidden until the secret code
+    /// is searched for. Only emitted when the wire carried the flag.
+    pub hide_locked_chats: bool,
+    pub timestamp: Timestamp,
+    pub action: Box<wa::ChatLockSettings>,
+    pub from_full_sync: bool,
+}
+
+impl fmt::Debug for ChatLockSettingsUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatLockSettingsUpdate")
+            .field("hide_locked_chats", &self.hide_locked_chats)
+            .field("has_secret_code", &self.action.secret_code.is_set())
+            .field("timestamp", &self.timestamp)
+            .field("from_full_sync", &self.from_full_sync)
+            .finish()
+    }
+}
+
 /// A saved contact was deleted on a linked device.
 ///
 /// Carries no action payload: the mutation is a syncd `Remove`, and WA Web's
@@ -3212,12 +3245,16 @@ mod tests {
         assert_eq!(EventKind::CallLogHistory as u8, 77);
         assert_eq!(EventKind::UnarchiveChatsSettingUpdate as u8, 78);
         assert_eq!(EventKind::LabelSublistUpdate as u8, 79);
+        assert_eq!(EventKind::ChatLockSettingsUpdate as u8, 80);
     }
 
     #[test]
     fn event_kind_list_is_discriminant_ordered() {
-        assert_eq!(EventKind::ALL.len(), 80);
-        assert_eq!(EventKind::ALL.last(), Some(&EventKind::LabelSublistUpdate));
+        assert_eq!(EventKind::ALL.len(), 81);
+        assert_eq!(
+            EventKind::ALL.last(),
+            Some(&EventKind::ChatLockSettingsUpdate)
+        );
         assert!(EventKind::ALL.len() <= EventKind::CAPACITY as usize);
         for (i, &kind) in EventKind::ALL.iter().enumerate() {
             assert_eq!(kind as u8 as usize, i);

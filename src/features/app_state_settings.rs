@@ -8,6 +8,8 @@
 //!   `regular`) -> `PrivacySettingDisableLinkPreviewsAction`
 //! - `setting_unarchiveChats` (index `["setting_unarchiveChats"]`,
 //!   `regular_low`) -> `UnarchiveChatsSetting`
+//! - `setting_chatLock` (index `["setting_chatLock"]`, `regular_low`) ->
+//!   `ChatLockSettings`
 
 use crate::appstate_sync::Mutation;
 use crate::client::AppStateDispatchOutcome;
@@ -15,7 +17,9 @@ use crate::client::Client;
 use crate::features::chat_actions::AppStateError;
 use log::debug;
 use wacore::appstate::schemas;
-use wacore::types::events::{DisableLinkPreviewsUpdate, Event, UnarchiveChatsSettingUpdate};
+use wacore::types::events::{
+    ChatLockSettingsUpdate, DisableLinkPreviewsUpdate, Event, UnarchiveChatsSettingUpdate,
+};
 use waproto::whatsapp as wa;
 
 /// Dispatch inbound syncd setting mutations synced from a linked device,
@@ -47,13 +51,11 @@ pub(crate) fn dispatch_app_state_setting_mutation_outcome_with_clock(
     let Some(name) = m.index.first() else {
         return AppStateDispatchOutcome::Unclaimed;
     };
-    let unarchive = if name == schemas::UNARCHIVE_CHATS_SETTING.name {
-        true
-    } else if name == schemas::DISABLE_LINK_PREVIEWS.name {
-        false
-    } else {
+    let unarchive = name == schemas::UNARCHIVE_CHATS_SETTING.name;
+    let chat_lock = name == schemas::CHAT_LOCK_SETTINGS.name;
+    if !unarchive && !chat_lock && name != schemas::DISABLE_LINK_PREVIEWS.name {
         return AppStateDispatchOutcome::Unclaimed;
-    };
+    }
 
     let ts = m
         .action_value
@@ -61,6 +63,26 @@ pub(crate) fn dispatch_app_state_setting_mutation_outcome_with_clock(
         .and_then(|v| v.timestamp)
         .unwrap_or(0);
     let time = wacore::time::from_millis(ts).unwrap_or_else(now);
+
+    if chat_lock {
+        // WA Web treats a value without `hideLockedChats` as malformed.
+        return if let Some(val) = &mut m.action_value
+            && let Some(act) = val.chat_lock_settings.take()
+            && let Some(hide_locked_chats) = act.hide_locked_chats
+        {
+            event_bus.dispatch(Event::ChatLockSettingsUpdate(
+                ChatLockSettingsUpdate::builder()
+                    .hide_locked_chats(hide_locked_chats)
+                    .timestamp(time)
+                    .action(Box::new(act))
+                    .from_full_sync(event_full_sync)
+                    .build(),
+            ));
+            AppStateDispatchOutcome::Event("ChatLockSettingsUpdate")
+        } else {
+            AppStateDispatchOutcome::Malformed("ChatLockSettingsUpdate")
+        };
+    }
 
     if unarchive {
         // Same rule as the link-preview flag below: with the flag absent there
@@ -351,6 +373,63 @@ mod tests {
         assert_eq!(
             outcome,
             AppStateDispatchOutcome::Malformed("UnarchiveChatsSettingUpdate")
+        );
+        assert!(events.is_empty());
+    }
+
+    fn chat_lock_mutation(hide_locked_chats: Option<bool>) -> Mutation {
+        Mutation {
+            index: vec!["setting_chatLock".into()],
+            operation: wa::syncd_mutation::SyncdOperation::Set,
+            action_value: Some({
+                let mut proto = wa::SyncActionValue::default();
+                proto.chat_lock_settings = waproto::protobuf::MessageField::some({
+                    let mut settings = wa::ChatLockSettings::default();
+                    settings.hide_locked_chats = hide_locked_chats;
+                    settings.secret_code = waproto::protobuf::MessageField::some({
+                        let mut code = wa::UserPassword::default();
+                        code.transformed_data = Some(vec![171, 205, 239]);
+                        code
+                    });
+                    settings
+                });
+                proto.timestamp = Some(1000);
+                proto
+            }),
+        }
+    }
+
+    #[test]
+    fn inbound_chat_lock_settings_dispatch_the_flag_and_the_secret_code() {
+        let (outcome, events) = run(&chat_lock_mutation(Some(true)));
+        assert_eq!(
+            outcome,
+            AppStateDispatchOutcome::Event("ChatLockSettingsUpdate")
+        );
+        match &*events[0] {
+            Event::ChatLockSettingsUpdate(u) => {
+                assert!(u.hide_locked_chats);
+                assert_eq!(
+                    u.action
+                        .secret_code
+                        .as_option()
+                        .and_then(|code| code.transformed_data.as_deref()),
+                    Some([171u8, 205, 239].as_slice())
+                );
+                let logged = format!("{u:?}");
+                assert!(logged.contains("has_secret_code: true"), "{logged}");
+                assert!(!logged.contains("171"), "{logged}");
+            }
+            other => panic!("expected ChatLockSettingsUpdate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chat_lock_settings_without_the_hide_flag_are_not_dispatched() {
+        let (outcome, events) = run(&chat_lock_mutation(None));
+        assert_eq!(
+            outcome,
+            AppStateDispatchOutcome::Malformed("ChatLockSettingsUpdate")
         );
         assert!(events.is_empty());
     }
