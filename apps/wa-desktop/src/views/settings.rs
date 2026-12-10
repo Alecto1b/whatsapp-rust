@@ -1,5 +1,7 @@
 use super::avatar::{AvatarSubject, avatar};
-use super::{FONT_BOLD, FONT_MEDIUM, account_settings, header_button, horizontal_divider};
+use super::{
+    FONT_BOLD, FONT_MEDIUM, account_settings, app_lock, header_button, horizontal_divider,
+};
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, Confirmation, DemoMode, MemoryStats, NavTab,
     SettingsPage, ThemeMode,
@@ -29,7 +31,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         SettingsPage::Privacy => (
             "Privacy",
             Some(SettingsPage::Root),
-            account_settings::privacy_page(state, blocked_row(state)),
+            account_settings::privacy_page(state, blocked_row(state), app_lock_row(state)),
+        ),
+        SettingsPage::AppLock => (
+            "App lock",
+            Some(SettingsPage::Privacy),
+            app_lock::settings_page(state),
         ),
         SettingsPage::Blocked => (
             "Blocked contacts",
@@ -163,6 +170,20 @@ fn blocked_row(state: &AppState) -> Element<'_, Message> {
         "Blocked contacts",
         count,
         Message::OpenSettingsPage(SettingsPage::Blocked),
+    )
+}
+
+fn app_lock_row(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let summary = text(state.app_lock.summary())
+        .size(typography::FILTER_CHIP)
+        .color(palette(mode).text_secondary);
+    settings_row(
+        mode,
+        Icon::Lock,
+        "App lock",
+        summary,
+        Message::OpenSettingsPage(SettingsPage::AppLock),
     )
 }
 

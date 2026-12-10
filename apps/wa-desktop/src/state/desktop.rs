@@ -257,7 +257,7 @@ impl AppState {
 
     /// A known chat opens directly; any other number starts a new contact with it filled in.
     fn open_pending_link(&mut self) -> Task<Message> {
-        if self.chats.is_empty() {
+        if self.chats.is_empty() || self.app_lock.is_locked() {
             return Task::none();
         }
         let Some(phone) = self.desktop.pending_link.take() else {
@@ -346,9 +346,13 @@ impl AppState {
         }
     }
 
-    fn tray_model(&self) -> TrayModel {
+    pub(super) fn tray_model(&self) -> TrayModel {
         TrayModel {
-            unread_chats: self.total_unread,
+            unread_chats: if self.app_lock.is_locked() {
+                0
+            } else {
+                self.total_unread
+            },
             window_visible: self.desktop.window.is_some(),
         }
     }

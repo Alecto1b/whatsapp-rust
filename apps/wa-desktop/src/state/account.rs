@@ -70,6 +70,7 @@ impl AppState {
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
             SettingsPage::Root
+            | SettingsPage::AppLock
             | SettingsPage::Profile
             | SettingsPage::Account
             | SettingsPage::Notifications

@@ -4,9 +4,10 @@ use crate::backend::test_support::temp_dir;
 use crate::model::{AppConfig, ChatId, DemoMode, ThemeMode};
 use crate::state::demo_seed::CHAT_MAYA;
 use crate::state::{AppState, Message};
+use iced::futures::StreamExt;
 use iced::keyboard::key::{Named, NativeCode, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
-use iced::{Element, Event};
+use iced::{Element, Event, Task};
 use iced_test::Simulator;
 use std::sync::Arc;
 
@@ -37,6 +38,24 @@ pub fn send_text(state: &mut AppState, text: &str) -> Arc<str> {
     state.type_draft(text);
     let _ = state.update(Message::SendComposerMessage);
     Arc::clone(&state.messages.last().expect("message").id)
+}
+
+/// Runs a task and applies everything it reports back, like the runtime does.
+pub fn finish(state: &mut AppState, task: Task<Message>) {
+    let Some(stream) = iced_test::runtime::task::into_stream(task) else {
+        return;
+    };
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    for action in runtime.block_on(stream.collect::<Vec<_>>()) {
+        if let iced_test::runtime::Action::Output(message) = action {
+            apply(state, message);
+        }
+    }
+}
+
+pub fn apply(state: &mut AppState, message: Message) {
+    let task = state.update(message);
+    finish(state, task);
 }
 
 pub fn interact(state: &mut AppState, view: View, drive: impl FnOnce(&mut Simulator<'_, Message>)) {

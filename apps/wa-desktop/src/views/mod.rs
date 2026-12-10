@@ -1,4 +1,5 @@
 mod account_settings;
+mod app_lock;
 mod avatar;
 pub mod calls;
 mod channels;
@@ -60,6 +61,18 @@ pub(super) const FONT_BOLD: Font = Font {
 };
 
 pub fn root(state: &AppState) -> Element<'_, Message> {
+    // Returns before anything else is built, so a locked window holds no content at all.
+    if let Some(entry) = state.app_lock.screen() {
+        let failed_logout = state
+            .toast_error
+            .as_deref()
+            .filter(|_| state.app_lock.is_logging_out())
+            .map(|message| overlays::toast(state.theme_mode, message));
+        return stack(std::iter::once(app_lock::lock_screen(state, entry)).chain(failed_logout))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let shell = shows_shell(&state.auth, !state.chats.is_empty());
     let base: Element<'_, Message> = if shell {
         authenticated_shell(state)
@@ -90,6 +103,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
             .confirm
             .as_ref()
             .map(|confirmation| scrimmed(state, overlays::confirm_dialog(state, confirmation))),
+        app_lock::dialog(state).map(|layer| scrimmed(state, layer)),
     ]
     .into_iter()
     .flatten()
@@ -675,6 +689,7 @@ mod tests {
                 Confirmation::LeaveGroup(chat_id.clone()),
                 Confirmation::DeleteList(Arc::from("1")),
                 Confirmation::Logout,
+                Confirmation::LockApp,
             ] {
                 state.confirm = Some(confirmation);
                 let _ = root(&state);
@@ -689,6 +704,7 @@ mod tests {
                 SettingsPage::Blocked,
                 SettingsPage::Notifications,
                 SettingsPage::Shortcuts,
+                SettingsPage::AppLock,
             ] {
                 state.settings_page = page;
                 let _ = root(&state);

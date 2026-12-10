@@ -78,7 +78,7 @@ impl CallState {
         }
     }
 
-    fn is_busy(&self) -> bool {
+    pub(super) fn is_busy(&self) -> bool {
         !matches!(self, Self::Idle | Self::Ended { .. })
     }
 }

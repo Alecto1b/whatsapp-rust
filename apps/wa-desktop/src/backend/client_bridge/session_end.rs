@@ -15,20 +15,20 @@ const ACCOUNT_CACHE_DIRS: [&str; 3] = ["stickers", "capture", super::own_photo::
 
 impl BridgeContext {
     pub(super) async fn log_out(&mut self) {
-        let linked = self
-            .client
-            .clone()
-            .filter(|client| client.is_logged_in())
-            .and_then(|client| client.pn().map(|jid| (client, jid)));
-        let Some((client, jid)) = linked else {
-            self.emit_error(AppError::Protocol(
+        let reason = "Logged out by user".to_string();
+        match self.client.clone().map(|client| (client.pn(), client)) {
+            // No account is linked, so the server has nothing to remove and no
+            // connection would ever change that.
+            Some((None, _)) => self.end_session(reason).await,
+            Some((Some(jid), client)) if client.is_logged_in() => {
+                match client.execute(RemoveCompanionDeviceSpec::new(&jid)).await {
+                    Ok(()) => self.end_session(reason).await,
+                    Err(err) => self.emit_error(AppError::Protocol(format!("log out: {err}"))),
+                }
+            }
+            _ => self.emit_error(AppError::Protocol(
                 "Connect to the internet before logging out".to_string(),
-            ));
-            return;
-        };
-        match client.execute(RemoveCompanionDeviceSpec::new(&jid)).await {
-            Ok(()) => self.end_session("Logged out by user".to_string()).await,
-            Err(err) => self.emit_error(AppError::Protocol(format!("log out: {err}"))),
+            )),
         }
     }
 
@@ -95,7 +95,14 @@ pub(super) mod tests {
     };
     use std::path::PathBuf;
     use std::sync::Arc;
+    use wacore::store::DeviceCommand;
     use wacore::types::events::{ConnectFailureReason, Event, LoggedOut};
+    use wacore_binary::Jid;
+    use whatsapp_rust::Client;
+    use whatsapp_rust::bot::Bot;
+    use whatsapp_rust::http::UreqHttpClient;
+    use whatsapp_rust::store::SqliteStore;
+    use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 
     pub(in crate::backend::client_bridge) struct Account {
         pub(in crate::backend::client_bridge) ctx: BridgeContext,
@@ -233,6 +240,75 @@ pub(super) mod tests {
             events[removed..]
                 .iter()
                 .any(|e| matches!(e, BackendEvent::AuthChanged(AuthState::LoggedOut { .. })))
+        );
+    }
+
+    /// A client over its own store that never connects, like one started offline.
+    async fn offline_client(label: &str, number: Option<Jid>) -> Arc<Client> {
+        let path = temp_dir(label).join("device.db");
+        let store = SqliteStore::open(path.to_string_lossy().as_ref())
+            .await
+            .expect("device store");
+        let bot = Bot::builder()
+            .with_backend(store)
+            .with_transport_factory(TokioWebSocketTransportFactory::new())
+            .with_http_client(UreqHttpClient::new())
+            .build()
+            .await
+            .expect("bot");
+        let client = bot.client();
+        if let Some(number) = number {
+            client
+                .persistence_manager()
+                .process_command(DeviceCommand::SetId(Some(number)))
+                .await;
+        }
+        client
+    }
+
+    #[test]
+    fn logging_out_with_no_linked_account_ends_the_session_here() {
+        let mut account = linked_account("logout_unlinked");
+
+        run(async {
+            account.ctx.client = Some(offline_client("logout_unlinked_device", None).await);
+            account.ctx.handle_command(BackendCommand::Logout).await;
+        });
+
+        assert_eq!(account.cached_rows(), (0, 0));
+        for file in account.account_files() {
+            assert!(!file.exists(), "{} survived", file.display());
+        }
+        let events = account.drain();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, BackendEvent::AccountRemoved))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, BackendEvent::ToastError(_)))
+        );
+    }
+
+    #[test]
+    fn a_linked_account_that_is_offline_is_not_removed() {
+        let mut account = linked_account("logout_linked_offline");
+        let number: Jid = "15550100001@s.whatsapp.net".parse().expect("jid");
+
+        run(async {
+            account.ctx.client =
+                Some(offline_client("logout_linked_offline_device", Some(number)).await);
+            account.ctx.handle_command(BackendCommand::Logout).await;
+        });
+
+        assert_eq!(account.cached_rows(), (1, 1));
+        assert!(
+            account
+                .drain()
+                .iter()
+                .any(|e| matches!(e, BackendEvent::ToastError(_)))
         );
     }
 
