@@ -1,5 +1,6 @@
 pub mod account;
 pub mod attach_preview;
+pub mod audio_devices;
 pub mod calls;
 mod chat_timer;
 pub mod chat_window;
@@ -276,6 +277,7 @@ pub enum Message {
     Account(AccountAction),
     Shortcut(Shortcut),
     Calls(CallsMessage),
+    AudioDevices(audio_devices::AudioDeviceAction),
     Video(VideoAction),
     Desktop(desktop::DesktopAction),
     Motion(motion::MotionAction),
@@ -351,6 +353,7 @@ pub struct AppState {
     pub reaction_details: Option<reactions::ReactionDetails>,
     pub account: AccountState,
     pub calls: CallsModel,
+    pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
     played_notes: HashSet<Arc<str>>,
     playback_engine: PlaybackEngine,
@@ -454,8 +457,9 @@ impl AppState {
         };
 
         let mut toast_error = None;
+        let audio = audio_devices::AudioDevices::system(config.demo_mode, &config.data_dir);
         let backend = match config.demo_mode {
-            DemoMode::Live => match BackendHandle::spawn(config.clone()) {
+            DemoMode::Live => match BackendHandle::spawn(config.clone(), audio.router().clone()) {
                 Ok(handle) => {
                     handle.send(BackendCommand::StartSession);
                     Some(handle)
@@ -496,7 +500,8 @@ impl AppState {
             }),
             playback: None,
             played_notes: HashSet::new(),
-            playback_engine: PlaybackEngine::system(),
+            playback_engine: PlaybackEngine::system(audio.router().clone()),
+            audio,
             video: None,
             video_decoder: VideoDecoder::default(),
             video_sessions: 0,
@@ -1089,6 +1094,7 @@ impl AppState {
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::Calls(action) => self.handle_calls(action),
+            Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
         }
@@ -1132,6 +1138,7 @@ impl AppState {
         subs.push(iced::event::listen_with(shortcuts::from_event));
         subs.extend(self.desktop_subscriptions());
         subs.extend(self.call_ticks());
+        subs.extend(self.audio_device_subscriptions());
         if self.is_recording_voice() {
             subs.push(
                 iced::time::every(Duration::from_secs(1))

@@ -1,5 +1,7 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::audio_devices::fake::FakeCatalog;
+use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
@@ -10,6 +12,8 @@ use crate::model::{
     ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
+use crate::state::audio_devices::AudioDeviceAction;
+use crate::state::calls::CallsMessage;
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
@@ -712,5 +716,57 @@ fn render_new_chat_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_audio_device_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let fake_devices = |state: &mut AppState, microphones: &[&str], speakers: &[&str]| {
+        let router = AudioRouter::new(Arc::new(FakeCatalog::new(microphones, speakers)));
+        state.set_audio_router(router.clone());
+        let listed = router.devices();
+        let _ = state.update(Message::AudioDevices(AudioDeviceAction::Listed(listed)));
+        router
+    };
+    let microphones = [
+        "Built-in",
+        "USB headset with a very long product name for testing",
+    ];
+    let speakers = ["Built-in", "HDMI", "USB headset"];
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let render = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+
+        let mut state = sized_demo_state("parity_audio_call", theme, true, size);
+        let router = fake_devices(&mut state, &microphones, &speakers);
+        router
+            .choose(DeviceKind::Speaker, Some(DeviceId::new("HDMI")))
+            .expect("choose");
+        let _ = state.update(Message::Calls(CallsMessage::SimulateIncoming(
+            ChatId::from(CHAT_MAYA),
+        )));
+        let _ = state.update(Message::Calls(CallsMessage::Accept));
+        render(&state, "call_card");
+        let _ = state.update(Message::AudioDevices(AudioDeviceAction::ToggleCallMenu));
+        render(&state, "call_device_menu");
+
+        let mut state = sized_demo_state("parity_audio_settings", theme, false, size);
+        fake_devices(&mut state, &microphones, &speakers);
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        render(&state, "settings_root");
+        let _ = state.update(Message::AudioDevices(AudioDeviceAction::OpenSettings));
+        render(&state, "settings_devices");
+        fake_devices(&mut state, &[], &[]);
+        render(&state, "settings_no_devices");
     }
 }

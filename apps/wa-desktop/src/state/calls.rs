@@ -611,6 +611,7 @@ impl AppState {
     pub(super) fn handle_calls(&mut self, action: CallsMessage) {
         let commands = self.calls.update(action, wacore::time::now_millis());
         self.send_calls(commands);
+        self.close_stale_call_menu();
     }
 
     pub(super) fn reset_calls(&mut self) {

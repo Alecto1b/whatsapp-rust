@@ -165,37 +165,19 @@ impl fmt::Debug for VoiceRecording {
 }
 
 impl VoiceRecording {
+    /// `microphone` is the sound server's name for it, `None` records the default one.
     pub fn start(
         launcher: &dyn ProcessLauncher,
         dir: &Path,
         stem: &str,
+        microphone: Option<&str>,
     ) -> Result<Self, CaptureError> {
         std::fs::create_dir_all(dir)?;
         let raw = RawVoice {
             pcm_path: dir.join(format!("{stem}.pcm")),
             ogg_path: dir.join(format!("{stem}.ogg")),
         };
-        let rate = SAMPLE_RATE.to_string();
-        let recorders = [
-            CommandSpec::new(
-                "pw-record",
-                &[
-                    "--raw",
-                    "--rate",
-                    &rate,
-                    "--channels",
-                    "1",
-                    "--format",
-                    "s16",
-                    "-",
-                ],
-            ),
-            CommandSpec::new(
-                "arecord",
-                &["-q", "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", "1"],
-            ),
-        ];
-        let process = recorders
+        let process = recorders(microphone)
             .iter()
             .find_map(|spec| launcher.spawn_to_file(spec, &raw.pcm_path).ok())
             .ok_or(CaptureError::NoRecorder)?;
@@ -220,6 +202,34 @@ impl Drop for VoiceRecording {
             let _ = std::fs::remove_file(&self.raw.pcm_path);
         }
     }
+}
+
+/// In the order they are tried.
+fn recorders(microphone: Option<&str>) -> [CommandSpec; 2] {
+    let rate = SAMPLE_RATE.to_string();
+    let target = microphone.map(|name| ["--target", name]);
+    let pipewire: Vec<&str> = [
+        "--raw",
+        "--rate",
+        &rate,
+        "--channels",
+        "1",
+        "--format",
+        "s16",
+    ]
+    .into_iter()
+    .chain(target.into_iter().flatten())
+    .chain(["-"])
+    .collect();
+    let device = microphone.map(|name| format!("pulse:DEVICE={name}"));
+    let alsa: Vec<&str> = ["-q", "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", "1"]
+        .into_iter()
+        .chain(device.iter().flat_map(|device| ["-D", device]))
+        .collect();
+    [
+        CommandSpec::new("pw-record", &pipewire),
+        CommandSpec::new("arecord", &alsa),
+    ]
 }
 
 pub fn duration_secs(pcm_bytes: usize) -> u32 {
@@ -347,6 +357,7 @@ pub mod fake {
         pub missing: Vec<&'static str>,
         pub pcm: Vec<u8>,
         pub log: Arc<Mutex<Vec<String>>>,
+        pub spawned: Arc<Mutex<Vec<CommandSpec>>>,
     }
 
     struct FakeProcess(Arc<Mutex<Vec<String>>>);
@@ -378,6 +389,9 @@ pub mod fake {
                 return Err(io::ErrorKind::NotFound.into());
             }
             self.record(spec.program);
+            if let Ok(mut spawned) = self.spawned.lock() {
+                spawned.push(spec.clone());
+            }
             std::fs::write(stdout, &self.pcm)?;
             Ok(Box::new(FakeProcess(Arc::clone(&self.log))))
         }
@@ -429,7 +443,8 @@ mod tests {
             pcm: pcm(std::iter::repeat_n(500, 32_000)),
             ..FakeLauncher::default()
         });
-        let recording = VoiceRecording::start(launcher.as_ref(), &dir, "note").expect("start");
+        let recording =
+            VoiceRecording::start(launcher.as_ref(), &dir, "note", None).expect("start");
         let clip = encode_voice(&launcher, &recording.stop().expect("stop")).expect("encode");
         assert_eq!(clip.duration_secs, 2);
         assert_eq!(clip.path, dir.join("note.ogg"));
@@ -442,9 +457,39 @@ mod tests {
         let dir = crate::backend::test_support::temp_dir("voice-drop");
         let launcher = FakeLauncher::default();
         let log = Arc::clone(&launcher.log);
-        drop(VoiceRecording::start(&launcher, &dir, "note").expect("start"));
+        drop(VoiceRecording::start(&launcher, &dir, "note", None).expect("start"));
         assert_eq!(*log.lock().expect("log"), ["pw-record", "stop"]);
         assert!(!dir.join("note.pcm").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn either_recorder_is_pointed_at_the_chosen_microphone() {
+        let dir = crate::backend::test_support::temp_dir("voice-device");
+        let args = |missing: Vec<&'static str>, microphone| {
+            let launcher = FakeLauncher {
+                missing,
+                ..FakeLauncher::default()
+            };
+            drop(VoiceRecording::start(&launcher, &dir, "note", microphone).expect("start"));
+            let spawned = launcher.spawned.lock().expect("spawned");
+            let args: Vec<String> = spawned[0]
+                .args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            args.join(" ")
+        };
+
+        let chosen = args(Vec::new(), Some("usb_mic"));
+        assert!(
+            chosen.contains("--target usb_mic") && chosen.ends_with(" -"),
+            "{chosen}"
+        );
+        let fallback = args(vec!["pw-record"], Some("usb_mic"));
+        assert!(fallback.contains("-D pulse:DEVICE=usb_mic"), "{fallback}");
+        assert!(!args(Vec::new(), None).contains("--target"));
+        assert!(!args(vec!["pw-record"], None).contains("-D"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -456,11 +501,11 @@ mod tests {
             ..FakeLauncher::default()
         };
         assert_eq!(
-            VoiceRecording::start(&none, &dir, "a").err(),
+            VoiceRecording::start(&none, &dir, "a", None).err(),
             Some(CaptureError::NoRecorder)
         );
         let silent: Arc<dyn ProcessLauncher> = Arc::new(FakeLauncher::default());
-        let recording = VoiceRecording::start(silent.as_ref(), &dir, "b").expect("start");
+        let recording = VoiceRecording::start(silent.as_ref(), &dir, "b", None).expect("start");
         assert_eq!(
             encode_voice(&silent, &recording.stop().expect("stop")),
             Err(CaptureError::NoAudio)

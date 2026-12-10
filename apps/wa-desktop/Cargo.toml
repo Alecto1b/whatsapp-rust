@@ -67,7 +67,7 @@ whatsapp-rust = { path = "../..", default-features = false, features = [
     "tokio-native",
     "voip",
 ] }
-cpal = "0.18"
+cpal = { version = "0.18", features = ["pulseaudio"] }
 ringbuf = "0.6"
 rubato = "5.1"
 

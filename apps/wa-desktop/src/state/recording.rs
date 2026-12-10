@@ -1,5 +1,6 @@
 use super::{AppState, COMPOSER_ID, Message};
 use crate::backend::api::{FeatureCommand, VoiceClip};
+use crate::backend::audio_devices::{DeviceId, DeviceKind};
 use crate::backend::capture::{
     CaptureError, ProcessLauncher, VoiceRecording, capture_photo, encode_voice,
 };
@@ -145,7 +146,13 @@ impl AppState {
         };
         self.popup = Popup::None;
         let stem = format!("voice_{}", wacore::time::now_millis());
-        match VoiceRecording::start(self.launcher.as_ref(), &self.capture_dir(), &stem) {
+        let microphone = self.audio.router().target(DeviceKind::Microphone);
+        match VoiceRecording::start(
+            self.launcher.as_ref(),
+            &self.capture_dir(),
+            &stem,
+            microphone.as_ref().map(DeviceId::as_str),
+        ) {
             Ok(recording) => {
                 self.stop_typing_if_needed();
                 self.announce_recording(chat_id.clone(), true);
