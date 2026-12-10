@@ -57,6 +57,11 @@ fn receipt_sender_alt(sender: &Jid, pn: Option<Jid>) -> Option<Jid> {
     })
 }
 
+/// The chats whose messages report `is_group`, so their receipts must too.
+fn has_participants(chat: &Jid) -> bool {
+    chat.is_group() || chat.is_broadcast_list() || chat.is_status_broadcast()
+}
+
 /// How a simple `<receipt>` is addressed once the author is known.
 struct ReceiptAddressing {
     chat: Jid,
@@ -853,6 +858,7 @@ impl Client {
                 let r = Receipt::builder()
                     .message_ids(vec![fan_out_id.clone()])
                     .source(crate::types::message::MessageSource {
+                        is_group: has_participants(&addressing.chat),
                         chat: addressing.chat,
                         sender: user.jid,
                         sender_alt,
@@ -894,6 +900,7 @@ impl Client {
         let receipt = Receipt::builder()
             .message_ids(message_ids)
             .source(crate::types::message::MessageSource {
+                is_group: has_participants(&addressing.chat),
                 chat: addressing.chat,
                 sender: default_sender,
                 is_from_me: addressing.is_from_me,
@@ -3141,11 +3148,41 @@ mod tests {
                 "fan-out events must use participants.message_id, not stanza id"
             );
             assert_eq!(r.source.chat.user, "120363000000000001");
+            assert!(r.source.is_group);
         }
         assert_eq!(receipts[0].r#type, ReceiptType::Delivered);
         assert_eq!(receipts[0].source.sender.user, "99000000000001");
         assert_eq!(receipts[1].r#type, ReceiptType::Read);
         assert_eq!(receipts[2].r#type, ReceiptType::Inactive);
+    }
+
+    #[tokio::test]
+    async fn simple_receipts_report_whether_their_chat_has_participants() {
+        for (from, participant, expected) in [
+            ("120363000000000001@g.us", Some("99000000000001@lid"), true),
+            ("15550000001@broadcast", Some("99000000000001@lid"), true),
+            ("status@broadcast", Some("99000000000001@lid"), true),
+            ("99000000000002@lid", None, false),
+        ] {
+            let (client, collector) = setup_client_with_collector().await;
+            let node = NodeBuilder::new("receipt")
+                .attr("from", from)
+                .attr("id", "STANZA-SOURCE")
+                .attr("type", "read")
+                .attr("t", "1700000000");
+            let node = match participant {
+                Some(participant) => node.attr("participant", participant),
+                None => node,
+            };
+            client.handle_receipt(node_to_arc(node.build())).await;
+
+            let events = collector.events();
+            let is_group = events.iter().find_map(|e| match &**e {
+                Event::Receipt(r) => Some(r.source.is_group),
+                _ => None,
+            });
+            assert_eq!(is_group, Some(expected), "{from}");
+        }
     }
 
     /// participant_pn must land in the Receipt event's sender_alt on both shapes.
