@@ -458,3 +458,47 @@ fn go_to_message_waits_for_the_page_of_a_chat_that_is_not_loaded() {
     assert_eq!(state.toast_error, None);
     assert!(state.quote_jump_row("far").is_some());
 }
+
+#[test]
+fn opening_a_video_with_an_evicted_file_requests_a_download() {
+    let (mut state, commands) = live("hub_evicted_video");
+    let dir = temp_dir("hub_evicted_video_files");
+    let path = dir.join("evicted.mp4");
+    let thumb = dir.join("thumbnail.jpg");
+    std::fs::write(&thumb, b"cached thumbnail").expect("thumbnail");
+    let mut content = media(MediaKind::Video, "evicted.mp4", Some(path));
+    let MessageContent::Media { attachment, .. } = &mut content else {
+        unreachable!();
+    };
+    attachment.thumb_path = Some(thumb);
+    attachment.download_state = MediaDownloadState::Ready;
+
+    act(&mut state, HubAction::Open);
+    let [(ticket, _)] = &requests(&commands)[..] else {
+        panic!("one request");
+    };
+    state.media_hub_loaded(
+        *ticket,
+        Ok(HubPage {
+            items: vec![HubItem {
+                chat_title: Arc::from("Maya"),
+                is_group: false,
+                expires_at: None,
+                message: message(CHAT_MAYA, "evicted", 10, content),
+            }],
+            next: None,
+        }),
+    );
+
+    act(&mut state, HubAction::View(Arc::from("evicted")));
+
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+            command,
+            BackendCommand::DownloadMedia { chat_id, message_id }
+                if chat_id.as_str() == CHAT_MAYA && message_id.as_ref() == "evicted"
+        )),
+        "the cached thumbnail cannot be played as a video"
+    );
+    assert!(state.video.is_none());
+}
