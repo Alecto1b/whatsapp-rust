@@ -714,3 +714,128 @@ fn render_new_chat_snapshots() {
         render_png(&state, size, &path).expect("render");
     }
 }
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_compose_block_snapshots() {
+    use crate::backend::api::{FeatureEvent, GroupControls, GroupEvent};
+    use crate::model::BackendEvent;
+    use crate::state::chats::LibraryDialog;
+    use crate::state::demo_seed::{CHAT_CYCLING, DEMO_SELF_JID};
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let controls = |state: &mut AppState, me: Option<Arc<str>>| {
+        let event = GroupEvent::Controls {
+            chat_id: ChatId::from(CHAT_CYCLING),
+            controls: GroupControls {
+                announce: true,
+                me,
+                ..GroupControls::default()
+            },
+        };
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
+            Box::new(FeatureEvent::Group(event)),
+        ))));
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let shot = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let mut state = sized_demo_state("parity_admins_only", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CYCLING)));
+        controls(&mut state, Some(Arc::from(DEMO_SELF_JID)));
+        shot(&state, "compose_admins_only");
+        state.library.dialog = Some(LibraryDialog::MessageAdmin);
+        shot(&state, "compose_message_admin");
+        state.library.dialog = None;
+        if let Some(details) = state.active_details.as_mut() {
+            details
+                .participants
+                .retain(|member| member.jid.as_ref() != DEMO_SELF_JID);
+        }
+        shot(&state, "compose_left_group");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_group_snapshots() {
+    use crate::model::Popup;
+    use crate::state::groups::GroupAction;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let shot = |state: &AppState, name: &str, theme_name: &str| {
+        let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(state, size, &path).expect("render");
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_new_group", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::NewChat));
+        shot(&state, "group_new_chat_rows", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::StartNewGroup));
+        for (id, name) in [(CHAT_MAYA, "Maya Lin"), (CHAT_CLARA, "Clara Reyes")] {
+            let _ = state.update(Message::Groups(GroupAction::TogglePick(
+                ChatId::from(id),
+                Arc::from(name),
+            )));
+        }
+        shot(&state, "group_new_members", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::Next));
+        let _ = state.update(Message::Groups(GroupAction::SubjectChanged(
+            "Trail Crew".to_string(),
+        )));
+        shot(&state, "group_new_subject", theme_name);
+
+        let mut state = sized_demo_state("parity_group_admin", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        let owen = Arc::from("15550100102@s.whatsapp.net");
+        let _ = state.update(Message::TogglePopup(Popup::ParticipantMenu(Arc::clone(
+            &owen,
+        ))));
+        shot(&state, "group_member_menu", theme_name);
+        let _ = state.update(Message::ClosePopup);
+        let _ = state.update(Message::Groups(GroupAction::ChangeMember(
+            owen,
+            crate::backend::api::MemberChange::Promote,
+        )));
+        shot(&state, "group_promote_confirm", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelConfirm));
+        let _ = state.update(Message::Groups(GroupAction::OpenAddMembers));
+        let _ = state.update(Message::Groups(GroupAction::TogglePick(
+            ChatId::from(CHAT_CLARA),
+            Arc::from("Clara Reyes"),
+        )));
+        shot(&state, "group_add_member", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CloseAddMembers));
+
+        shot(&state, "group_info_editable", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::EditInfo(
+            crate::state::group_info::InfoField::Subject,
+        )));
+        shot(&state, "group_edit_subject", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelInfoEdit));
+        let _ = state.update(Message::Groups(GroupAction::OpenInvite));
+        shot(&state, "group_invite_link", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::ResetInviteLink));
+        shot(&state, "group_reset_invite_confirm", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelConfirm));
+        let _ = state.update(Message::Groups(GroupAction::OpenPermissions));
+        let _ = state.update(Message::Groups(GroupAction::SetSetting(
+            crate::backend::api::GroupSetting::ApproveMembers,
+            true,
+        )));
+        shot(&state, "group_permissions", theme_name);
+    }
+}

@@ -34,6 +34,7 @@ pub enum LibraryDialog {
     EditList(Arc<str>),
     PickChat { purpose: PickPurpose, query: String },
     Mute(super::mute::MuteDialog),
+    MessageAdmin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -224,6 +225,7 @@ impl AppState {
             Popup::None
             | Popup::ListMenu
             | Popup::ListChipMenu(_)
+            | Popup::ParticipantMenu(_)
             | Popup::AttachMenu
             | Popup::EmojiPanel
             | Popup::CaptionEmoji

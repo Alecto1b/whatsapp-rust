@@ -3,6 +3,7 @@ use super::ellipsis::ellipsis;
 use super::{FONT_BOLD, FONT_MEDIUM, header_button};
 use crate::model::{ChatSummary, NavTab};
 use crate::state::chats::ChatsAction;
+use crate::state::groups::GroupAction;
 use crate::state::new_chat::NumberLookup;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
@@ -12,6 +13,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
+    if let Some(draft) = &state.groups.new_group {
+        return super::new_group::view(state, draft);
+    }
     let mode = state.theme_mode;
     let p = palette(mode);
 
@@ -87,26 +91,38 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
     };
 
-    let new_contact = container(
-        button(
-            row![
-                icon(Icon::PersonSilhouette, 22.0, p.accent),
-                text("New contact")
-                    .size(typography::CHAT_TITLE)
-                    .font(FONT_MEDIUM)
-                    .color(p.text_primary),
-            ]
-            .spacing(spacing::MD)
-            .align_y(Alignment::Center),
+    let action_row = |kind: Icon, label: &'static str, action: Message| {
+        container(
+            button(
+                row![
+                    icon(kind, 22.0, p.accent),
+                    text(label)
+                        .size(typography::CHAT_TITLE)
+                        .font(FONT_MEDIUM)
+                        .color(p.text_primary),
+                ]
+                .spacing(spacing::MD)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(spacing::MD)
+            .style(styles::chat_row(mode, false))
+            .on_press(action),
         )
-        .width(Length::Fill)
-        .padding(spacing::MD)
-        .style(styles::chat_row(mode, false))
-        .on_press(Message::Chats(ChatsAction::OpenContactForm(None))),
-    )
-    .padding(Padding::from([0.0, spacing::SM]));
+        .padding(Padding::from([0.0, spacing::SM]))
+    };
+    let new_group = action_row(
+        Icon::GroupSilhouette,
+        "New group",
+        Message::Groups(GroupAction::StartNewGroup),
+    );
+    let new_contact = action_row(
+        Icon::PersonSilhouette,
+        "New contact",
+        Message::Chats(ChatsAction::OpenContactForm(None)),
+    );
 
-    column![header, search, new_contact, list]
+    column![header, search, new_group, new_contact, list]
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

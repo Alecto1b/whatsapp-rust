@@ -31,6 +31,7 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod groups;
 mod inbound;
 mod media_job;
 #[cfg(test)]
@@ -1028,8 +1029,17 @@ impl BridgeContext {
         let Some(ref client) = self.client else {
             return;
         };
-        let Ok(meta) = client.groups().fetch_metadata(group_jid).await else {
-            return;
+        let meta = match client.groups().fetch_metadata(group_jid).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                if groups::refused_as_non_member(&err) {
+                    self.emit_group(crate::backend::api::GroupEvent::Controls {
+                        chat_id: chat_id.clone(),
+                        controls: crate::backend::api::GroupControls::default(),
+                    });
+                }
+                return;
+            }
         };
         let participants: Vec<GroupParticipantInfo> = meta
             .participants
@@ -1060,12 +1070,12 @@ impl BridgeContext {
         let subject = meta.subject.as_ref().map(|s| s.as_str().to_string());
         let description = meta.description.clone();
         let ephemeral_secs = meta.ephemeral.as_ref().and_then(|e| e.expiration);
-        let own = [client.pn(), client.lid()];
-        let is_me = |jid: &Jid| own.iter().flatten().any(|me| me.user == jid.user);
-        let can_change_settings = !meta.is_locked
-            || meta.participants.iter().any(|p| {
-                p.is_admin() && (is_me(&p.jid) || p.phone_number.as_ref().is_some_and(is_me))
-            });
+        let controls = groups::group_controls(&meta, &[client.pn(), client.lid()]);
+        let can_change_settings = !controls.locked || controls.i_am_admin;
+        self.emit_group(crate::backend::api::GroupEvent::Controls {
+            chat_id: chat_id.clone(),
+            controls,
+        });
 
         let store = self.store.clone();
         let cid = chat_id.clone();

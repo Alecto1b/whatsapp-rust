@@ -286,6 +286,129 @@ pub enum FeatureCommand {
     SetProfilePhoto {
         path: PathBuf,
     },
+    Group(GroupCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupCommand {
+    Create {
+        subject: String,
+        members: Vec<ChatId>,
+    },
+    AddMembers {
+        chat_id: ChatId,
+        members: Vec<ChatId>,
+    },
+    ChangeMember {
+        chat_id: ChatId,
+        member: ChatId,
+        change: MemberChange,
+    },
+    SetSubject {
+        chat_id: ChatId,
+        subject: String,
+    },
+    /// `None` deletes the description.
+    SetDescription {
+        chat_id: ChatId,
+        description: Option<String>,
+    },
+    InviteLink {
+        chat_id: ChatId,
+        reset: bool,
+    },
+    SetSetting {
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+    },
+}
+
+/// The switches of WhatsApp Web's Group permissions drawer. The first three grant members a
+/// right, so on means members may; Approve new members on means admins must approve joiners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GroupSetting {
+    EditInfo,
+    SendMessages,
+    AddMembers,
+    ApproveMembers,
+}
+
+impl GroupSetting {
+    pub const fn is_on(self, controls: &GroupControls) -> bool {
+        match self {
+            Self::EditInfo => !controls.locked,
+            Self::SendMessages => !controls.announce,
+            Self::AddMembers => controls.members_can_add,
+            Self::ApproveMembers => controls.approval,
+        }
+    }
+
+    pub fn applied(self, controls: GroupControls, on: bool) -> GroupControls {
+        match self {
+            Self::EditInfo => GroupControls {
+                locked: !on,
+                ..controls
+            },
+            Self::SendMessages => GroupControls {
+                announce: !on,
+                ..controls
+            },
+            Self::AddMembers => GroupControls {
+                members_can_add: on,
+                ..controls
+            },
+            Self::ApproveMembers => GroupControls {
+                approval: on,
+                ..controls
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberChange {
+    Promote,
+    Demote,
+    Remove,
+}
+
+/// What this account may do in a group, from its latest metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupControls {
+    pub i_am_admin: bool,
+    /// This account's entry in the participant list.
+    pub me: Option<Arc<str>>,
+    pub locked: bool,
+    pub announce: bool,
+    pub approval: bool,
+    pub members_can_add: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupEvent {
+    Created {
+        chat_id: ChatId,
+        subject: Arc<str>,
+    },
+    CreateFailed(String),
+    Controls {
+        chat_id: ChatId,
+        controls: GroupControls,
+    },
+    InviteLink {
+        chat_id: ChatId,
+        link: Arc<str>,
+        reset: bool,
+    },
+    /// The server's answer to turning `setting` to `on`, sent whether or not it reached the server and
+    /// before the refresh, whose `Controls` then wins.
+    SettingAnswered {
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+        applied: bool,
+    },
 }
 
 /// Which of WhatsApp's two security code conventions a code follows.
@@ -342,4 +465,5 @@ pub enum FeatureEvent {
         codes: Result<Vec<(CodeSet, Arc<str>)>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
+    Group(GroupEvent),
 }
