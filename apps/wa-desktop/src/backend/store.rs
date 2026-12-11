@@ -2271,7 +2271,7 @@ fn preserve_cached_media_tx(
     };
     if cached.kind != attachment.kind
         || cached.file_sha256.as_deref() != Some(hash)
-        || cached.local_path.is_none()
+        || !cached.local_path.as_deref().is_some_and(Path::is_file)
         || cached.download_state != MediaDownloadState::Ready
     {
         return Ok(None);
@@ -3332,6 +3332,8 @@ mod tests {
         store.upsert_message(&message, true).unwrap();
         let local = dir.join("image.png");
         let thumb = dir.join("image_thumb.png");
+        std::fs::write(&local, b"existing cached image").unwrap();
+        std::fs::write(&thumb, b"existing cached thumbnail").unwrap();
         store
             .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
             .unwrap();
@@ -3352,6 +3354,24 @@ mod tests {
         assert_eq!(media.local_path.as_deref(), Some(local.as_path()));
         assert_eq!(media.thumb_path.as_deref(), Some(thumb.as_path()));
         assert_eq!(media.download_state, MediaDownloadState::Ready);
+
+        // A cache eviction can leave the saved path behind. Replay must make
+        // the attachment downloadable again instead of publishing a Ready row.
+        std::fs::remove_file(&local).unwrap();
+        let (_, published) = store
+            .upsert_message_with_cached_media(&message, false, Some(&proto))
+            .unwrap();
+        assert!(published.is_none(), "do not preserve a missing original");
+        let missing = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
+            .unwrap();
+        assert!(missing.local_path.is_none());
+        assert_eq!(missing.download_state, MediaDownloadState::RemoteAvailable);
+        std::fs::write(&local, b"downloaded again").unwrap();
+        store
+            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+            .unwrap();
 
         // The same chat/message key is not sufficient to reuse a local file
         // when the incoming attachment describes different plaintext.
