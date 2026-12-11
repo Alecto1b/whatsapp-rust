@@ -887,6 +887,8 @@ pub enum BackendEvent {
         chat_id: ChatId,
         message_id: Arc<str>,
     },
+    /// Like `MessageRemoved`, for everything read from the chat so far.
+    ChatCleared(ChatId),
     /// The store no longer holds the message, so no page read before now may keep it on screen.
     MessageRemoved {
         chat_id: ChatId,

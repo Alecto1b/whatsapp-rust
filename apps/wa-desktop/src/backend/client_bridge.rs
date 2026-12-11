@@ -42,6 +42,7 @@ mod names;
 mod older_history;
 mod own_photo;
 mod read_receipts;
+mod removals;
 mod send;
 mod session_end;
 mod social;
@@ -910,27 +911,12 @@ impl BridgeContext {
             }
             Event::ClearChatUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let delete_starred = upd.delete_starred;
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.clear_chat(&cid, delete_starred))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                }
+                self.apply_remote_clear(chat_id, upd.delete_starred).await;
             }
             Event::DeleteMessageForMeUpdate(upd) => {
                 let chat_id = ChatId::new(upd.chat_jid.to_non_ad_string());
-                let mid = upd.message_id.clone();
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.delete_message(&cid, &mid))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                }
+                self.delete_cached_message(chat_id, Arc::from(upd.message_id.as_str()))
+                    .await;
             }
             Event::FavoritesUpdate(upd) => {
                 let jids: Vec<String> = upd
@@ -1604,17 +1590,7 @@ impl BridgeContext {
                         self.emit_error(AppError::Protocol(format!("delete for me: {err}")));
                     }
                 }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let mid = message_id.to_string();
-                match dispatch::off_thread(move || store.delete_message(&cid, &mid)).await {
-                    Ok(_) => self.emit(BackendEvent::MessageRemoved {
-                        chat_id: chat_id.clone(),
-                        message_id,
-                    }),
-                    Err(err) => self.emit_error(err),
-                }
-                self.emit_chat_upserted(&chat_id).await;
+                self.delete_cached_message(chat_id, message_id).await;
             }
             BackendCommand::SendReaction {
                 chat_id,
@@ -1933,16 +1909,7 @@ impl BridgeContext {
                     self.emit_error(AppError::Protocol(format!("clear chat: {err}")));
                     return true;
                 }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ = tokio::task::spawn_blocking(move || store.clear_chat(&cid, false)).await;
-                self.media_cache.clear_chat_previews(Some(&chat_id));
-                self.emit(BackendEvent::MessagesLoaded {
-                    chat_id: chat_id.clone(),
-                    messages: Vec::new(),
-                    has_more_local: false,
-                    before_ts: None,
-                });
+                self.clear_cached_chat(&chat_id, false).await;
                 self.emit_chat_upserted(&chat_id).await;
             }
             BackendCommand::DeleteChat { chat_id } => {
