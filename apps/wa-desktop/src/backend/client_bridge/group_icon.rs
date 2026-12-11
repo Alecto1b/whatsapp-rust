@@ -75,24 +75,23 @@ impl BridgeContext {
 
     /// The server already has the new icon, so a failure here only delays showing it.
     async fn keep_group_icon(&self, chat_id: &ChatId, picture_id: &str, jpeg: Vec<u8>) {
-        let path = match self
+        let ticket = self.media_cache.avatar_ticket(chat_id);
+        let store = self.store.clone();
+        let (key, id) = (chat_id.clone(), picture_id.to_string());
+        let stored = self
             .media_cache
-            .store_avatar_bytes(chat_id, picture_id, jpeg)
-            .await
-        {
-            Ok(path) => path,
+            .store_avatar_bytes(ticket, picture_id, jpeg, move |path| {
+                store.update_chat_avatar(&key, Some(path), Some(&id))
+            })
+            .await;
+        let path = match stored {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
             Err(err) => {
                 log::warn!("new group icon not cached: {err}");
                 return;
             }
         };
-        let (key, saved, id) = (chat_id.clone(), path.clone(), picture_id.to_string());
-        if let Err(err) = self
-            .with_store(move |store| store.update_chat_avatar(&key, Some(&saved), Some(&id)))
-            .await
-        {
-            log::warn!("new group icon not recorded: {err}");
-        }
         self.emit(BackendEvent::AvatarReady {
             chat_id: chat_id.clone(),
             path,

@@ -64,6 +64,38 @@ impl UiCacheStore {
             .map_err(|e| AppError::Database(format!("save_member_label: {e}")))
     }
 
+    /// This account's own edit, just accepted by the server. It is stamped after whatever
+    /// is kept for them, since a tag from another device may run ahead of this clock.
+    pub fn save_own_member_label(
+        &self,
+        group: &ChatId,
+        member: &str,
+        label: &str,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        sql_query(
+            "INSERT INTO group_member_labels (group_jid, participant_jid, label, labelled_at)
+             VALUES (?1, ?2, ?3, MAX(?4, COALESCE((
+                SELECT MAX(labelled_at) + 1 FROM group_member_labels
+                WHERE group_jid = ?1 AND (
+                    participant_jid = ?2
+                    OR participant_jid IN (SELECT pn_jid FROM lid_numbers WHERE lid_jid = ?2)
+                    OR participant_jid IN (SELECT lid_jid FROM lid_numbers WHERE pn_jid = ?2))
+             ), ?4)))
+             ON CONFLICT(group_jid, participant_jid) DO UPDATE SET
+                label = excluded.label,
+                labelled_at = excluded.labelled_at",
+        )
+        .bind::<Text, _>(group.as_str())
+        .bind::<Text, _>(member)
+        .bind::<Text, _>(label)
+        .bind::<BigInt, _>(now)
+        .execute(&mut conn)
+        .map(|_| ())
+        .map_err(|e| AppError::Database(format!("save_own_member_label: {e}")))
+    }
+
     /// The tags of the current participants, by the address the member list uses. A tag
     /// heard under a member's other address still counts.
     pub fn member_labels(&self, group: &ChatId) -> Result<ParticipantLabels, AppError> {
@@ -150,6 +182,27 @@ mod tests {
         store
             .save_member_label(&group, LID, "Chair", 200)
             .expect("late");
+        assert!(labels(&store).is_empty());
+    }
+
+    #[test]
+    fn your_own_edit_replaces_a_tag_stamped_ahead_of_this_clock() {
+        let store = store_with_member(LID);
+        let group = ChatId::new(GROUP);
+        store
+            .save_own_member_label(&group, LID, "Chair", 50)
+            .expect("clock behind");
+        assert_eq!(labels(&store), tagged(LID, "Chair"));
+
+        store
+            .save_lid_numbers(&[(LID.to_string(), PN.to_string())])
+            .expect("mapping");
+        store
+            .save_member_label(&group, PN, "From the phone", 500)
+            .expect("by number");
+        store
+            .save_own_member_label(&group, LID, "", 60)
+            .expect("removed here");
         assert!(labels(&store).is_empty());
     }
 

@@ -3,7 +3,7 @@
 use super::menus::{self, MenuEntry};
 use super::overlays::{dialog_header, modal, pill_button};
 use super::popover::{Anchor, popover};
-use crate::backend::api::{MEMBER_LABEL_MAX_CHARS, has_unsupported_label_char};
+use crate::backend::api::has_unsupported_label_char;
 use crate::model::{ChatDetails, GroupParticipantInfo, Popup};
 use crate::state::groups::GroupAction;
 use crate::state::member_labels::LabelDraft;
@@ -97,10 +97,7 @@ pub(super) fn dialog<'a>(state: &'a AppState, draft: &'a LabelDraft) -> Element<
     };
     let savable = state.member_label_savable(draft);
     let input = text_input("", &draft.text)
-        .on_input(|text| {
-            let capped = text.chars().take(MEMBER_LABEL_MAX_CHARS).collect();
-            Message::Groups(GroupAction::MemberLabelDraft(capped))
-        })
+        .on_input(|text| Message::Groups(GroupAction::MemberLabelDraft(text)))
         .on_submit(Message::Groups(GroupAction::SaveMemberLabel))
         .size(typography::MESSAGE_BODY)
         .padding(spacing::SM);

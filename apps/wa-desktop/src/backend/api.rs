@@ -367,6 +367,37 @@ pub enum JoinRequestError {
 
 pub const MEMBER_LABEL_MAX_CHARS: usize = 30;
 
+/// Someone else's tag as it may be drawn, or `None` when nothing visible is left. The
+/// direction marks, zero-width characters and separators go, which WhatsApp Web refuses
+/// and which can panic the text shaper.
+pub fn visible_member_label(label: &str) -> Option<String> {
+    let kept: String = label
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+        })
+        .collect();
+    let kept = kept.trim();
+    (!kept.is_empty()).then(|| kept.to_string())
+}
+
+/// The start of `text` that fits a member tag, counting UTF-16 units as the rule does.
+pub fn capped_member_label(text: &str) -> String {
+    text.chars()
+        .scan(0, |units, c| {
+            *units += c.len_utf16();
+            (*units <= MEMBER_LABEL_MAX_CHARS).then_some(c)
+        })
+        .collect()
+}
+
 /// Characters WhatsApp Web refuses in a member tag.
 pub fn has_unsupported_label_char(label: &str) -> bool {
     label

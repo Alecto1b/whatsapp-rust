@@ -178,6 +178,20 @@ fn admins_open_pending_requests_and_answer_them() {
 }
 
 #[test]
+fn a_request_that_failed_is_no_longer_counted() {
+    let (mut state, _commands) = reviewing("join-requests-failed");
+    group(&mut state, GroupAction::OpenRequests);
+    group(
+        &mut state,
+        GroupAction::AnswerRequest(ChatId::from(NOAH), true),
+    );
+    answered(&mut state, NOAH, Err(JoinRequestError::Person(404)));
+
+    let details = state.active_group_details().expect("details");
+    assert_eq!(state.pending_request_count(details), 1);
+}
+
+#[test]
 fn members_and_groups_without_approval_see_no_pending_requests() {
     let (mut state, commands) = reviewing("join-requests-hidden");
     assert!(shows(&state, "Pending requests"));

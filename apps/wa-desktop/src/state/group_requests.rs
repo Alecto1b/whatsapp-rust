@@ -19,7 +19,7 @@ pub enum RequestState {
 impl RequestState {
     /// Whether the person still waits to join, as far as this app knows.
     const fn is_waiting(self) -> bool {
-        matches!(self, Self::Pending | Self::Answering | Self::Failed)
+        matches!(self, Self::Pending | Self::Answering)
     }
 }
 

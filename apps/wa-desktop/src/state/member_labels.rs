@@ -2,7 +2,10 @@
 
 use super::AppState;
 use super::groups::GroupConfirm;
-use crate::backend::api::{FeatureCommand, GroupCommand, ParticipantLabels, is_valid_member_label};
+use crate::backend::api::{
+    FeatureCommand, GroupCommand, ParticipantLabels, capped_member_label, is_valid_member_label,
+    visible_member_label,
+};
 use crate::model::{BackendCommand, ChatId};
 use std::sync::Arc;
 
@@ -101,10 +104,18 @@ impl AppState {
         }
     }
 
+    pub(super) fn type_member_label(&mut self, text: &str) {
+        if let Some(draft) = &mut self.groups.label_draft {
+            draft.text = capped_member_label(text);
+        }
+    }
+
     pub(super) fn member_labels_loaded(&mut self, chat_id: ChatId, labels: ParticipantLabels) {
-        self.groups
-            .labels
-            .insert(chat_id, labels.into_iter().collect());
+        let visible = labels
+            .into_iter()
+            .filter_map(|(member, label)| Some((member, visible_member_label(&label)?.into())))
+            .collect();
+        self.groups.labels.insert(chat_id, visible);
     }
 
     pub(super) fn member_label_answered(&mut self, deleted: bool, applied: bool) {

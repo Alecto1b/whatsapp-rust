@@ -144,6 +144,34 @@ fn your_tag_is_deleted_after_a_confirmation_and_a_failure_is_said() {
 }
 
 #[test]
+fn invisible_characters_in_a_tag_are_not_shown() {
+    let (mut state, _commands) = live_participant("member-tags-invisible");
+
+    labels(
+        &mut state,
+        &[
+            (MAYA, "\u{202e}Trea\u{200b}su\u{2028}rer\u{2069}"),
+            (DEMO_SELF_JID, "\u{200f}\u{2029}\u{feff} "),
+        ],
+    );
+
+    assert!(shows(&state, "Treasurer"));
+    assert!(shows(&state, "Add member tag"));
+}
+
+#[test]
+fn the_input_stops_where_a_tag_gets_too_long_to_save() {
+    let (mut state, _commands) = live_participant("member-tags-long");
+    press(&mut state, "Add member tag");
+
+    draft(&mut state, &"\u{1f600}".repeat(20));
+
+    let typed = state.groups.label_draft.clone().expect("draft");
+    assert_eq!(typed.text, "\u{1f600}".repeat(15));
+    assert!(state.member_label_savable(&typed));
+}
+
+#[test]
 fn demo_groups_keep_your_tag_locally() {
     let mut state = rust_core_info("member-tags-demo");
     press(&mut state, "Add member tag");

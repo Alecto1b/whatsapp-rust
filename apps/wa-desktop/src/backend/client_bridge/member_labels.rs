@@ -70,9 +70,11 @@ impl BridgeContext {
         let deleted = label.is_empty();
         let applied = self.send_member_label(&chat_id, &label).await;
         if applied {
-            let sent_at = wacore::time::now_secs();
+            let (group, sent_at) = (chat_id.clone(), wacore::time::now_secs());
             if let Err(err) = self
-                .keep_member_label(&chat_id, member.as_str().to_string(), label, sent_at)
+                .with_store(move |store| {
+                    store.save_own_member_label(&group, member.as_str(), &label, sent_at)
+                })
                 .await
             {
                 log::warn!("own member tag not kept: {err}");

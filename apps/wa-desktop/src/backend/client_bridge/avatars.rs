@@ -74,6 +74,7 @@ impl AvatarFetcher {
         } else {
             ProfilePictureTarget::Contact(&jid)
         };
+        let ticket = self.media_cache.avatar_ticket(chat_id);
         let lookup = self
             .client
             .pictures()
@@ -94,19 +95,18 @@ impl AvatarFetcher {
         if response.status_code >= 400 || response.body.is_empty() {
             return Err(format!("download status {}", response.status_code));
         }
-        let path = self
+        let store = self.store.clone();
+        let (key, picture_id) = (chat_id.clone(), picture.id.clone());
+        let stored = self
             .media_cache
-            .store_avatar_bytes(chat_id, &picture.id, response.body)
+            .store_avatar_bytes(ticket, &picture.id, response.body, move |path| {
+                store.update_chat_avatar(&key, Some(path), Some(&picture_id))
+            })
             .await
             .map_err(|err| err.to_string())?;
-        let store = self.store.clone();
-        let (key, saved, picture_id) = (chat_id.clone(), path.clone(), picture.id.clone());
-        tokio::task::spawn_blocking(move || {
-            store.update_chat_avatar(&key, Some(&saved), Some(&picture_id))
-        })
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())?;
+        let Some(path) = stored else {
+            return Ok(());
+        };
         self.events
             .try_send(BackendEvent::AvatarReady {
                 chat_id: chat_id.clone(),

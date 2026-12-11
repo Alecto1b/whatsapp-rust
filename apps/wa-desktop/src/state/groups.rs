@@ -182,11 +182,7 @@ impl AppState {
                 self.answer_join_request(member, approve);
             }
             GroupAction::EditMemberLabel => self.edit_member_label(),
-            GroupAction::MemberLabelDraft(text) => {
-                if let Some(draft) = &mut self.groups.label_draft {
-                    draft.text = text;
-                }
-            }
+            GroupAction::MemberLabelDraft(text) => self.type_member_label(&text),
             GroupAction::SaveMemberLabel => self.save_member_label(),
             GroupAction::DeleteMemberLabel => self.ask_delete_member_label(),
             GroupAction::CloseMemberLabel => self.groups.label_draft = None,
