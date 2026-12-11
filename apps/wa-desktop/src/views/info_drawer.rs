@@ -48,6 +48,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Media => media_panel::drawer(state),
         RightDrawerMode::Disappearing => super::disappearing_drawer::view(state),
         RightDrawerMode::Encryption => super::encryption_drawer::view(state),
+        RightDrawerMode::GroupInvite => super::group_info::invite_drawer(state),
+        RightDrawerMode::GroupPermissions => super::group_permissions::drawer(state),
+        RightDrawerMode::GroupRequests => super::group_requests::drawer(state),
     };
 
     container(body)
@@ -362,10 +365,21 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
         "Contact info"
     };
 
+    let group_details = details.filter(|d| d.is_group);
     let mut sections = column![
-        profile_hero_section(mode, chat, details, is_group),
+        profile_hero_section(
+            mode,
+            chat,
+            details,
+            is_group,
+            group_details.and_then(|d| super::group_info::subject_title(state, d)),
+            group_details.map(|d| super::group_icon::hero_photo(state, chat, d)),
+        ),
         section_gap(mode),
-        about_section(mode, details, is_group),
+        match group_details {
+            Some(d) => super::group_info::description_section(state, d),
+            None => about_section(mode, details, is_group),
+        },
         section_gap(mode),
         media_preview_section(state, mode, details),
         section_gap(mode),
@@ -374,6 +388,12 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fill);
 
     if is_group {
+        if let Some(permissions) =
+            group_details.and_then(|d| super::group_permissions::entry_row(state, d))
+        {
+            sections = sections.push(section_gap(mode));
+            sections = sections.push(permissions);
+        }
         sections = sections.push(section_gap(mode));
         sections = sections.push(participants_section(state, mode, details));
     }
@@ -398,6 +418,8 @@ fn profile_hero_section<'a>(
     chat: &'a ChatSummary,
     details: Option<&'a ChatDetails>,
     is_group: bool,
+    title_override: Option<Element<'a, Message>>,
+    photo_override: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let title = details.map_or(chat.title.as_ref(), |d| d.title.as_ref());
@@ -427,21 +449,27 @@ fn profile_hero_section<'a>(
         peer_line(chat, title, &phone).unwrap_or_default()
     };
 
-    let hero_avatar = avatar(
-        mode,
-        AvatarSubject::of_summary(chat),
-        chat.avatar_path.as_deref(),
-        layout::AVATAR_HERO,
-    );
+    let hero_avatar = photo_override.unwrap_or_else(|| {
+        avatar(
+            mode,
+            AvatarSubject::of_summary(chat),
+            chat.avatar_path.as_deref(),
+            layout::AVATAR_HERO,
+        )
+    });
 
-    let hero = column![
-        hero_avatar,
+    let title_line = title_override.unwrap_or_else(|| {
         text(title)
             .size(typography::HERO_NAME)
             .font(medium_font())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
-            .align_x(Alignment::Center),
+            .align_x(Alignment::Center)
+            .into()
+    });
+    let hero = column![
+        hero_avatar,
+        title_line,
         text(subtitle)
             .size(typography::INFO_META)
             .color(p.text_secondary)
@@ -802,6 +830,9 @@ fn participants_section<'a>(
     ]
     .spacing(spacing::XS)
     .width(Length::Fill);
+    if let Some(details) = details {
+        col = col.push(super::group_admin::member_actions(state, details));
+    }
 
     if participants.is_empty() {
         col = col.push(
@@ -814,7 +845,14 @@ fn participants_section<'a>(
         );
     } else {
         for member in participants {
-            col = col.push(participant_row(mode, member, state.photo_of(&member.jid)));
+            let row = participant_row(mode, member, state.photo_of(&member.jid));
+            col = col.push(match details {
+                Some(details) => {
+                    let entry = super::group_admin::member_row(state, details, member, row);
+                    super::member_labels::tagged_row(state, details, member, entry)
+                }
+                None => row,
+            });
         }
     }
 
@@ -861,7 +899,7 @@ fn participant_row<'a>(
 
     if member.is_admin || member.is_super_admin {
         let badge = container(
-            text("Group Admin")
+            text("Group admin")
                 .size(11.0)
                 .font(medium_font())
                 .color(p.filter_active_fg),

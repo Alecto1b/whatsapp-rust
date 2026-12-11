@@ -74,6 +74,7 @@ impl AvatarFetcher {
         } else {
             ProfilePictureTarget::Contact(&jid)
         };
+        let ticket = self.media_cache.avatar_ticket(chat_id);
         let lookup = self
             .client
             .pictures()
@@ -94,19 +95,18 @@ impl AvatarFetcher {
         if response.status_code >= 400 || response.body.is_empty() {
             return Err(format!("download status {}", response.status_code));
         }
-        let path = self
+        let store = self.store.clone();
+        let (key, picture_id) = (chat_id.clone(), picture.id.clone());
+        let stored = self
             .media_cache
-            .store_avatar_bytes(chat_id, response.body)
+            .store_avatar_bytes(ticket, &picture.id, response.body, move |path| {
+                store.update_chat_avatar(&key, Some(path), Some(&picture_id))
+            })
             .await
             .map_err(|err| err.to_string())?;
-        let store = self.store.clone();
-        let (key, saved, picture_id) = (chat_id.clone(), path.clone(), picture.id.clone());
-        tokio::task::spawn_blocking(move || {
-            store.update_chat_avatar(&key, Some(&saved), Some(&picture_id))
-        })
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())?;
+        let Some(path) = stored else {
+            return Ok(());
+        };
         self.events
             .try_send(BackendEvent::AvatarReady {
                 chat_id: chat_id.clone(),
@@ -154,11 +154,14 @@ impl BridgeContext {
     /// under another one of the same contact.
     pub(super) async fn apply_picture_change(&self, jid: &str, removed: bool) {
         let key = jid.to_string();
+        let media = self.media_cache.clone();
         let applied = self
             .with_store(move |store| {
                 let chats = store.chats_of_contact(&key)?;
                 if removed {
+                    media.forget_avatar(&ChatId::new(key.as_str()));
                     chats.iter().try_for_each(|chat| {
+                        media.forget_avatar(&ChatId::new(chat.as_str()));
                         store.update_chat_avatar(&ChatId::new(chat.as_str()), None, None)
                     })?;
                 }
@@ -208,12 +211,9 @@ impl BridgeContext {
         };
         let media = self.media_cache.clone();
         let (cached, missing): (Vec<_>, Vec<_>) = tokio::task::spawn_blocking(move || {
-            fresh
+            media
+                .cached_avatars(fresh)
                 .into_iter()
-                .map(|id| {
-                    let path = media.avatar_path(&id);
-                    (id, path.is_file().then_some(path))
-                })
                 .partition(|(_, path)| path.is_some())
         })
         .await

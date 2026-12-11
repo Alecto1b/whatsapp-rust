@@ -111,6 +111,7 @@ impl BridgeContext {
                 Ok(())
             }
             FeatureCommand::SetProfilePhoto { path } => self.set_profile_photo(path).await,
+            FeatureCommand::Group(command) => self.run_group(command).await,
         }
     }
 

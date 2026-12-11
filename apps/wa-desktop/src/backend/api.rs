@@ -286,6 +286,248 @@ pub enum FeatureCommand {
     SetProfilePhoto {
         path: PathBuf,
     },
+    Group(GroupCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupCommand {
+    Create {
+        subject: String,
+        members: Vec<ChatId>,
+    },
+    AddMembers {
+        chat_id: ChatId,
+        members: Vec<ChatId>,
+    },
+    ChangeMember {
+        chat_id: ChatId,
+        member: ChatId,
+        change: MemberChange,
+    },
+    SetSubject {
+        chat_id: ChatId,
+        subject: String,
+    },
+    /// `None` deletes the description.
+    SetDescription {
+        chat_id: ChatId,
+        description: Option<String>,
+    },
+    InviteLink {
+        chat_id: ChatId,
+        reset: bool,
+    },
+    SetSetting {
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+    },
+    /// `None` removes the icon.
+    SetIcon {
+        chat_id: ChatId,
+        path: Option<PathBuf>,
+    },
+    /// This account's member tag. An empty one removes it.
+    SetMemberLabel {
+        chat_id: ChatId,
+        member: ChatId,
+        label: String,
+    },
+    LoadJoinRequests {
+        chat_id: ChatId,
+    },
+    AnswerJoinRequest {
+        chat_id: ChatId,
+        member: ChatId,
+        approve: bool,
+    },
+}
+
+/// Member tags of a group, each by participant address.
+pub type ParticipantLabels = Vec<(Arc<str>, Arc<str>)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub member: ChatId,
+    /// The saved or business name, else the number.
+    pub name: Arc<str>,
+    pub push_name: Option<Arc<str>>,
+    pub requested_at: Option<i64>,
+}
+
+/// Why a join request was not answered, with the server's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinRequestError {
+    /// The request was accepted by the server and refused for this person.
+    Person(u16),
+    /// The whole request was refused for the group.
+    Group(u16),
+    Unknown,
+}
+
+pub const MEMBER_LABEL_MAX_CHARS: usize = 30;
+
+/// Someone else's tag as it may be drawn, or `None` when nothing visible is left. The
+/// direction marks, zero-width characters and separators go, which WhatsApp Web refuses
+/// and which can panic the text shaper.
+pub fn visible_member_label(label: &str) -> Option<String> {
+    let kept: String = label
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+        })
+        .collect();
+    let kept = kept.trim();
+    (!kept.is_empty()).then(|| kept.to_string())
+}
+
+/// The start of `text` that fits a member tag, counting UTF-16 units as the rule does.
+pub fn capped_member_label(text: &str) -> String {
+    text.chars()
+        .scan(0, |units, c| {
+            *units += c.len_utf16();
+            (*units <= MEMBER_LABEL_MAX_CHARS).then_some(c)
+        })
+        .collect()
+}
+
+/// Characters WhatsApp Web refuses in a member tag.
+pub fn has_unsupported_label_char(label: &str) -> bool {
+    label
+        .chars()
+        .any(|c| c.is_control() || "·@#$%/~\\^`".contains(c))
+}
+
+/// WhatsApp Web's rule for a member tag that is not empty, counting UTF-16 units as it does.
+pub fn is_valid_member_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && (2..=MEMBER_LABEL_MAX_CHARS).contains(&label.encode_utf16().count())
+        && !has_unsupported_label_char(label)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconError {
+    TooSmall,
+    Failed,
+}
+
+/// The switches of WhatsApp Web's Group permissions drawer. The first three grant members a
+/// right, so on means members may; Approve new members on means admins must approve joiners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GroupSetting {
+    EditInfo,
+    SendMessages,
+    AddMembers,
+    ApproveMembers,
+}
+
+impl GroupSetting {
+    pub const fn is_on(self, controls: &GroupControls) -> bool {
+        match self {
+            Self::EditInfo => !controls.locked,
+            Self::SendMessages => !controls.announce,
+            Self::AddMembers => controls.members_can_add,
+            Self::ApproveMembers => controls.approval,
+        }
+    }
+
+    pub fn applied(self, controls: GroupControls, on: bool) -> GroupControls {
+        match self {
+            Self::EditInfo => GroupControls {
+                locked: !on,
+                ..controls
+            },
+            Self::SendMessages => GroupControls {
+                announce: !on,
+                ..controls
+            },
+            Self::AddMembers => GroupControls {
+                members_can_add: on,
+                ..controls
+            },
+            Self::ApproveMembers => GroupControls {
+                approval: on,
+                ..controls
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberChange {
+    Promote,
+    Demote,
+    Remove,
+}
+
+/// What this account may do in a group, from its latest metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupControls {
+    pub i_am_admin: bool,
+    /// This account's entry in the participant list.
+    pub me: Option<Arc<str>>,
+    pub locked: bool,
+    pub announce: bool,
+    pub approval: bool,
+    pub members_can_add: bool,
+    /// A community's announcement group, whose icon is the community's.
+    pub community_announcements: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupEvent {
+    Created {
+        chat_id: ChatId,
+        subject: Arc<str>,
+    },
+    CreateFailed(String),
+    Controls {
+        chat_id: ChatId,
+        controls: GroupControls,
+    },
+    IconAnswered {
+        chat_id: ChatId,
+        removed: bool,
+        result: Result<(), IconError>,
+    },
+    MemberLabels {
+        chat_id: ChatId,
+        labels: ParticipantLabels,
+    },
+    MemberLabelAnswered {
+        deleted: bool,
+        applied: bool,
+    },
+    JoinRequestsLoaded {
+        chat_id: ChatId,
+        requests: Result<Vec<JoinRequest>, String>,
+    },
+    JoinRequestAnswered {
+        chat_id: ChatId,
+        member: ChatId,
+        approve: bool,
+        result: Result<(), JoinRequestError>,
+    },
+    InviteLink {
+        chat_id: ChatId,
+        link: Arc<str>,
+        reset: bool,
+    },
+    /// The server's answer to turning `setting` to `on`, sent whether or not it reached the server and
+    /// before the refresh, whose `Controls` then wins.
+    SettingAnswered {
+        chat_id: ChatId,
+        setting: GroupSetting,
+        on: bool,
+        applied: bool,
+    },
 }
 
 /// Which of WhatsApp's two security code conventions a code follows.
@@ -342,4 +584,5 @@ pub enum FeatureEvent {
         codes: Result<Vec<(CodeSet, Arc<str>)>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
+    Group(GroupEvent),
 }

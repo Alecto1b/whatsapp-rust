@@ -14,13 +14,21 @@ mod emoji_panel;
 mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
+mod group_admin;
+mod group_icon;
+mod group_info;
+mod group_permissions;
+pub(crate) mod group_requests;
 pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
+mod member_labels;
+mod member_picker;
 mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod new_group;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]
@@ -85,6 +93,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         conversation_dialogs::view(state).map(|layer| scrimmed(state, layer)),
         conversation::attach_preview_prompt(state),
         dialogs::view(state).map(|layer| scrimmed(state, layer)),
+        group_admin::dialog(state).map(|layer| scrimmed(state, layer)),
         status_compose::view(state).map(|layer| scrimmed(state, layer)),
         state
             .confirm
@@ -627,6 +636,9 @@ mod tests {
                     RightDrawerMode::Media,
                     RightDrawerMode::Disappearing,
                     RightDrawerMode::Encryption,
+                    RightDrawerMode::GroupInvite,
+                    RightDrawerMode::GroupPermissions,
+                    RightDrawerMode::GroupRequests,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [

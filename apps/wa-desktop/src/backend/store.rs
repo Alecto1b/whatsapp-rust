@@ -1,3 +1,4 @@
+use crate::backend::api::is_valid_member_label;
 use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
@@ -24,11 +25,13 @@ mod chat_settings;
 mod extras;
 mod identity;
 mod link_preview;
+mod member_labels;
 mod reactions;
 
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
 };
+pub use identity::Requester;
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
@@ -557,6 +560,7 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(member_labels::MEMBER_LABEL_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
@@ -766,6 +770,13 @@ impl UiCacheStore {
                 .bind::<Integer, _>(i32::from(is_admin))
                 .bind::<Integer, _>(i32::from(is_super_admin))
                 .execute(conn)?;
+                if let Some(member_label) = participant.member_label.as_option()
+                    && let Some(labelled_at) = member_label.label_timestamp
+                    && let Some(label) = member_label.label.as_deref()
+                    && is_valid_member_label(label)
+                {
+                    member_labels::save_member_label_tx(conn, chat_jid, p_jid, label, labelled_at)?;
+                }
             }
 
             let mut newest: Option<(i64, String, bool, ReceiptStatus, Option<MediaBadge>)> = None;

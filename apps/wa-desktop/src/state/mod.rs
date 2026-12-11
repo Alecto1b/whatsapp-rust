@@ -12,11 +12,19 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod group_icon;
+pub mod group_info;
+pub mod group_members;
+pub mod group_permissions;
+pub mod group_requests;
+pub mod groups;
 pub(crate) mod media_send;
 pub mod media_viewer;
+pub mod member_labels;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
+mod new_group;
 pub mod notifications;
 pub(crate) mod open_chat;
 mod paste;
@@ -235,6 +243,7 @@ pub enum Message {
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
+    Groups(groups::GroupAction),
     Reactions(reactions::ReactionsAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
@@ -317,6 +326,7 @@ pub struct AppState {
     quote_jump: Option<quote_jump::QuoteJump>,
     pub animation_frame: u8,
     pub new_chat_query: String,
+    pub groups: groups::Groups,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
     pending_chat_timers: HashMap<ChatId, crate::backend::api::DisappearingTimer>,
@@ -552,6 +562,7 @@ impl AppState {
             quote_jump: None,
             animation_frame: 0,
             new_chat_query: String::new(),
+            groups: groups::Groups::default(),
             number_lookup: None,
             security_code: None,
             pending_chat_timers: HashMap::new(),
@@ -849,7 +860,7 @@ impl AppState {
 
     fn handle_message(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::BackendEvent(event) => self.handle_backend_event(*event),
+            Message::BackendEvent(event) => return self.handle_backend_event(*event),
             Message::WindowResized(width, height) => {
                 self.window_width = width;
                 self.window_height = height;
@@ -1005,6 +1016,7 @@ impl AppState {
             Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),
             Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
             Message::Mute(action) => self.handle_mute(action),
+            Message::Groups(action) => return self.handle_group(action),
             Message::Reactions(action) => self.handle_reactions(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
@@ -1154,6 +1166,7 @@ impl AppState {
         if self.loading_older_messages
             || self.has_media_upload_in_flight()
             || !self.pending_chat_timers.is_empty()
+            || self.group_work_pending()
         {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
@@ -1343,6 +1356,7 @@ impl AppState {
             self.popup = Popup::None;
         } else if self.confirm.is_some() {
             self.confirm = None;
+        } else if self.dismiss_group_layer() {
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
             selection.confirm_delete = false;
         } else if self.library.dialog.is_some() {
@@ -1391,9 +1405,15 @@ impl AppState {
         self.edit_draft = None;
         self.drafts = Drafts::default();
         self.library.media_index = None;
+        self.close_group_layers();
         if matches!(
             self.right_drawer,
-            RightDrawerMode::Media | RightDrawerMode::Encryption | RightDrawerMode::Disappearing
+            RightDrawerMode::Media
+                | RightDrawerMode::Encryption
+                | RightDrawerMode::Disappearing
+                | RightDrawerMode::GroupInvite
+                | RightDrawerMode::GroupPermissions
+                | RightDrawerMode::GroupRequests
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }
@@ -1463,7 +1483,10 @@ impl AppState {
                 self.refresh_local_memory_stats();
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
-            NavTab::NewChat => self.load_contacts(),
+            NavTab::NewChat => {
+                self.groups.new_group = None;
+                self.load_contacts();
+            }
             NavTab::Media => {
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     self.load_media_index(chat_id);
@@ -2366,7 +2389,7 @@ impl AppState {
         }
     }
 
-    fn handle_backend_event(&mut self, event: BackendEvent) {
+    fn handle_backend_event(&mut self, event: BackendEvent) -> Task<Message> {
         match event {
             BackendEvent::AuthChanged(auth) => {
                 let became_connected = matches!(auth, AuthState::Connected { .. })
@@ -2716,9 +2739,10 @@ impl AppState {
             BackendEvent::ToastError(err) => {
                 self.toast_error = Some(err.to_string());
             }
-            BackendEvent::Feature(event) => self.handle_feature_event(*event),
+            BackendEvent::Feature(event) => return self.handle_feature_event(*event),
             BackendEvent::Call(event) => self.calls.apply(*event, wacore::time::now_millis()),
         }
+        Task::none()
     }
 }
 

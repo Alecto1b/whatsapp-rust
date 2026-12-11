@@ -159,7 +159,23 @@ pub struct MediaCache {
     files_dir: PathBuf,
     thumbs_dir: PathBuf,
     avatars_dir: PathBuf,
+    avatar_turns: AvatarTurns,
     lru: Arc<Mutex<MediaImageLru>>,
+}
+
+/// Taken when a chat's photo is asked for. Only the newest one may store it.
+pub struct AvatarTicket {
+    chat_id: ChatId,
+    turn: u64,
+}
+
+/// The latest ticket of each chat, locked while a photo is written or removed.
+type AvatarTurns = Arc<Mutex<HashMap<ChatId, u64>>>;
+
+fn next_turn(turns: &mut HashMap<ChatId, u64>, chat_id: &ChatId) -> u64 {
+    let turn = turns.entry(chat_id.clone()).or_default();
+    *turn += 1;
+    *turn
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +202,7 @@ impl MediaCache {
             files_dir,
             thumbs_dir,
             avatars_dir,
+            avatar_turns: AvatarTurns::default(),
             lru: Arc::new(Mutex::new(MediaImageLru::new(MEDIA_LRU_BUDGET_BYTES))),
         })
     }
@@ -319,31 +336,92 @@ impl MediaCache {
         })
     }
 
-    pub fn avatar_path(&self, chat_id: &ChatId) -> PathBuf {
-        self.avatars_dir
-            .join(format!("{}.png", sanitize_key(chat_id.as_str())))
+    /// Named after the picture as well as the chat, because the renderer caches
+    /// images by path and would keep showing a replaced photo.
+    fn avatar_path(&self, chat_id: &ChatId, picture_id: &str) -> PathBuf {
+        self.avatars_dir.join(format!(
+            "{}.{}.png",
+            sanitize_key(chat_id.as_str()),
+            sanitize_key(picture_id)
+        ))
     }
 
+    /// The photo kept for each of `ids`, reading the folder once.
+    pub fn cached_avatars(&self, ids: Vec<ChatId>) -> Vec<(ChatId, Option<PathBuf>)> {
+        let kept: HashMap<String, PathBuf> = std::fs::read_dir(&self.avatars_dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                Some((avatar_stem(&path)?.to_string(), path))
+            })
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                let path = kept.get(&sanitize_key(id.as_str())).cloned();
+                (id, path)
+            })
+            .collect()
+    }
+
+    pub fn forget_avatar(&self, chat_id: &ChatId) {
+        let mut turns = self
+            .avatar_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        next_turn(&mut turns, chat_id);
+        remove_pictures(&self.avatars_dir, &sanitize_key(chat_id.as_str()), None);
+    }
+
+    pub fn avatar_ticket(&self, chat_id: &ChatId) -> AvatarTicket {
+        let mut turns = self
+            .avatar_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        AvatarTicket {
+            chat_id: chat_id.clone(),
+            turn: next_turn(&mut turns, chat_id),
+        }
+    }
+
+    /// `None` for a ticket that a newer one or a removal has replaced. `record` runs
+    /// with the stored file, and nothing newer can slip in before it ends.
     pub async fn store_avatar_bytes(
         &self,
-        chat_id: &ChatId,
+        ticket: AvatarTicket,
+        picture_id: &str,
         raw_bytes: Vec<u8>,
-    ) -> Result<PathBuf, AppError> {
-        let dest = self.avatar_path(chat_id);
+        record: impl FnOnce(&Path) -> Result<(), AppError> + Send + 'static,
+    ) -> Result<Option<PathBuf>, AppError> {
+        let AvatarTicket { chat_id, turn } = ticket;
+        let dest = self.avatar_path(&chat_id, picture_id);
         let dest_clone = dest.clone();
+        let stem = sanitize_key(chat_id.as_str());
+        let dir = self.avatars_dir.clone();
         let lru = Arc::clone(&self.lru);
-        let key = MediaCacheKey::Avatar(chat_id.clone());
+        let turns = Arc::clone(&self.avatar_turns);
 
-        let (width, height, rgba) = tokio::task::spawn_blocking(move || {
-            downscale_bytes_to_png(&raw_bytes, &dest_clone, AVATAR_MAX_DIM, AVATAR_MAX_DIM)
+        let stored = tokio::task::spawn_blocking(move || {
+            let turns = turns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if turns.get(&chat_id) != Some(&turn) {
+                return Ok(false);
+            }
+            let (width, height, rgba) =
+                downscale_bytes_to_png(&raw_bytes, &dest_clone, AVATAR_MAX_DIM, AVATAR_MAX_DIM)?;
+            remove_pictures(&dir, &stem, Some(&dest_clone));
+            record(&dest_clone)?;
+            lru.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert_rgba(MediaCacheKey::Avatar(chat_id), width, height, rgba);
+            Ok::<_, AppError>(true)
         })
         .await
         .map_err(|e| AppError::Media(format!("avatar resize join error: {e}")))??;
 
-        lru.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert_rgba(key, width, height, rgba);
-        Ok(dest)
+        Ok(stored.then_some(dest))
     }
 
     pub async fn load_image_into_lru(
@@ -468,6 +546,26 @@ fn downscale_bytes_to_png(
     Ok((w, h, rgba.into_raw()))
 }
 
+/// The chat part of an avatar file name.
+fn avatar_stem(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.split('.').next()
+}
+
+fn remove_pictures(dir: &Path, stem: &str, keep: Option<&Path>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| Some(path.as_path()) != keep && avatar_stem(path) == Some(stem))
+        .for_each(|path| {
+            if let Err(err) = std::fs::remove_file(&path) {
+                log::debug!("old avatar not removed: {err}");
+            }
+        });
+}
+
 fn sanitize_key(raw: &str) -> String {
     raw.chars()
         .map(|c| {
@@ -574,6 +672,77 @@ mod tests {
         );
         assert!(!oversized);
         assert!(lru.stats().used_bytes <= 64 * 1024);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_avatar_gets_a_new_path_and_leaves_no_old_file() {
+        let cache = MediaCache::new(&crate::backend::test_support::temp_dir("avatar-replace"))
+            .expect("cache");
+        let group = ChatId::new("120363000000000001@g.us");
+        let other = ChatId::new("120363000000000002@g.us");
+        let png = || {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgba8(4, 4)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .expect("png");
+            bytes.into_inner()
+        };
+        let kept = |id: &ChatId| cache.cached_avatars(vec![id.clone()]).remove(0).1;
+
+        let store = |id: &ChatId, picture: &'static str| {
+            cache.store_avatar_bytes(cache.avatar_ticket(id), picture, png(), |_| Ok(()))
+        };
+        let first = store(&group, "111").await.expect("first").expect("kept");
+        let neighbour = store(&other, "111").await.expect("other").expect("kept");
+        let second = store(&group, "222").await.expect("second").expect("kept");
+
+        assert_ne!(first, second);
+        assert!(!first.exists());
+        assert_eq!(kept(&group), Some(second));
+        cache.forget_avatar(&group);
+        assert_eq!(kept(&group), None);
+        assert_eq!(kept(&other), Some(neighbour));
+    }
+
+    #[tokio::test]
+    async fn a_photo_asked_for_before_a_newer_one_or_a_removal_is_dropped() {
+        let cache = MediaCache::new(&crate::backend::test_support::temp_dir("avatar-stale"))
+            .expect("cache");
+        let group = ChatId::new("120363000000000001@g.us");
+        let png = || {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgba8(4, 4)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .expect("png");
+            bytes.into_inner()
+        };
+        let kept = || cache.cached_avatars(vec![group.clone()]).remove(0).1;
+        let slow = cache.avatar_ticket(&group);
+        let quick = cache.avatar_ticket(&group);
+
+        let newer = cache
+            .store_avatar_bytes(quick, "222", png(), |_| Ok(()))
+            .await
+            .expect("newer");
+        let late = cache
+            .store_avatar_bytes(slow, "111", png(), |_| {
+                Err(AppError::Media("a stale photo was recorded".to_string()))
+            })
+            .await
+            .expect("late");
+
+        assert_eq!(late, None);
+        assert_eq!(kept(), newer);
+
+        let before_removal = cache.avatar_ticket(&group);
+        cache.forget_avatar(&group);
+        let after_removal = cache
+            .store_avatar_bytes(before_removal, "111", png(), |_| Ok(()))
+            .await
+            .expect("removed");
+
+        assert_eq!(after_removal, None);
+        assert_eq!(kept(), None);
     }
 
     #[test]

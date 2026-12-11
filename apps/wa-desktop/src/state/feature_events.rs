@@ -1,8 +1,9 @@
-use super::AppState;
+use super::{AppState, Message};
 use crate::backend::api::FeatureEvent;
+use iced::Task;
 
 impl AppState {
-    pub(super) fn handle_feature_event(&mut self, event: FeatureEvent) {
+    pub(super) fn handle_feature_event(&mut self, event: FeatureEvent) -> Task<Message> {
         match event {
             FeatureEvent::MessageContentChanged {
                 chat_id,
@@ -63,6 +64,8 @@ impl AppState {
                 self.save_preferences();
             }
             FeatureEvent::ProfilePhotoChanged(path) => self.account.profile_photo = path,
+            FeatureEvent::Group(event) => return self.group_event(event),
         }
+        Task::none()
     }
 }
