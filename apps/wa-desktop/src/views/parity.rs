@@ -6,13 +6,14 @@ use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
     AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
-    ThemeMode, UiMessage,
+    MediaKind, MessageContent, NavTab, Popup, QuotedMessage, ReceiptStatus, RightDrawerMode,
+    SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
+use crate::state::pins::PinAction;
 use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
@@ -585,7 +586,7 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             "preview_caption_emoji",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(Message::TogglePopup(crate::model::Popup::CaptionEmoji)),
+            Some(Message::TogglePopup(Popup::CaptionEmoji)),
         ),
     ];
     for (name, send_as, paths, then) in cases {
@@ -712,5 +713,51 @@ fn render_new_chat_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_pin_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let shot = |state: &AppState, name: &str, theme_name: &str| {
+        let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(state, size, &path).expect("render");
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_pins", theme, true, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let now = wacore::time::now_secs();
+        assert!(state.banner_pin(now).is_some(), "demo chat shows a pin");
+        shot(&state, "pin_banner", theme_name);
+
+        let _ = state.update(Message::TogglePopup(Popup::PinnedBannerMenu));
+        shot(&state, "pin_banner_menu", theme_name);
+        let _ = state.update(Message::ClosePopup);
+
+        let target = state
+            .messages
+            .iter()
+            .rfind(|m| matches!(m.content, MessageContent::Text(_)) && !state.is_pinned(&m.id, now))
+            .map(|m| Arc::clone(&m.id))
+            .expect("unpinned text message");
+        let _ = state.update(Message::TogglePopup(Popup::MessageMenu(Arc::clone(
+            &target,
+        ))));
+        shot(&state, "pin_message_menu", theme_name);
+        let _ = state.update(Message::ClosePopup);
+
+        let _ = state.update(Message::Pins(PinAction::Pin(target)));
+        shot(&state, "pin_dialog", theme_name);
+
+        let _ = state.update(Message::Pins(PinAction::ConfirmPin));
+        assert_eq!(state.banner_pin(now).map(|shown| shown.count), Some(3));
+        shot(&state, "pin_confirmed", theme_name);
     }
 }

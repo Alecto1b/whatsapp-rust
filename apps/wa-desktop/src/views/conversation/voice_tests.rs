@@ -5,6 +5,7 @@ use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine};
 use crate::model::{ChatId, ThemeMode, UiMessage};
 use crate::state::demo_seed::CHAT_RUST_CORE;
+use crate::state::pins::Pins;
 use crate::state::playback::{NotePlayback, PlaybackState};
 use crate::state::{AppState, Message};
 use crate::theme::palette;
@@ -35,6 +36,8 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
             ..note
         });
     }
+    // The demo chat's pinned banner would push the note out of the test viewport.
+    state.pins = Pins::default();
     state.playback = Some(PlaybackState {
         message_id: Arc::from(VOICE),
         chat_id: ChatId::from(CHAT_RUST_CORE),

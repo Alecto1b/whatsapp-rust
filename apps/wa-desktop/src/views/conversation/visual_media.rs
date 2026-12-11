@@ -1,7 +1,8 @@
 //! Photo and video bubbles, sized like WA Web's `WAWebMessageCropping`.
 
 use super::{
-    MetaInk, format_duration, format_file_size, media_download_pill, metadata_row_in, upload_state,
+    MetaInk, MetaMarks, format_duration, format_file_size, media_download_pill, metadata_row_in,
+    upload_state,
 };
 use crate::model::{MediaAttachment, MediaDownloadState, MediaKind, ThemeMode, UiMessage};
 use crate::state::Message;
@@ -84,7 +85,7 @@ pub(super) fn bubble_body<'a>(
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
-    spinner_frame: u8,
+    (spinner_frame, marks): (u8, MetaMarks),
 ) -> Element<'a, Message> {
     let size = frame_size(attachment.kind, attachment.width.zip(attachment.height));
     let frame = match attachment.kind {
@@ -93,7 +94,7 @@ pub(super) fn bubble_body<'a>(
     };
     let frame = upload_state::over_card(msg, attachment.kind, spinner_frame, frame);
     let Some(caption) = caption.filter(|caption| !caption.trim().is_empty()) else {
-        return stack![frame, shaded_meta(mode, msg, size)].into();
+        return stack![frame, shaded_meta(mode, msg, size, marks)].into();
     };
     let p = palette(mode);
     column![
@@ -106,7 +107,7 @@ pub(super) fn bubble_body<'a>(
                     .color(p.text_primary)
                     .shaping(text::Shaping::Advanced)
                     .wrapping(text::Wrapping::WordOrGlyph),
-                metadata_row_in(mode, msg, MetaInk::Bubble),
+                metadata_row_in(mode, msg, MetaInk::Bubble, marks),
             ]
             .spacing(spacing::MD)
             .align_y(Alignment::End)
@@ -120,7 +121,12 @@ pub(super) fn bubble_body<'a>(
     .into()
 }
 
-fn shaded_meta<'a>(mode: ThemeMode, msg: &'a UiMessage, size: FrameSize) -> Element<'a, Message> {
+fn shaded_meta<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    size: FrameSize,
+    marks: MetaMarks,
+) -> Element<'a, Message> {
     let shade = container(space())
         .width(Length::Fill)
         .height(Length::Fixed(SHADE_HEIGHT))
@@ -138,7 +144,7 @@ fn shaded_meta<'a>(mode: ThemeMode, msg: &'a UiMessage, size: FrameSize) -> Elem
             .width(Length::Fixed(size.width))
             .height(Length::Fixed(size.height))
             .align_y(Alignment::End),
-        container(metadata_row_in(mode, msg, MetaInk::OverMedia))
+        container(metadata_row_in(mode, msg, MetaInk::OverMedia, marks))
             .width(Length::Fixed(size.width))
             .height(Length::Fixed(size.height))
             .padding(META_OVER_MEDIA)

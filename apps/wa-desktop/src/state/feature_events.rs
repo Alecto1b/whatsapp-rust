@@ -10,6 +10,7 @@ impl AppState {
                 content,
             } => self.patch_content(&chat_id, &message_id, &content),
             FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
+            FeatureEvent::PinsChanged(pins) => self.pins_changed(pins),
             FeatureEvent::ReactorsLoaded {
                 chat_id,
                 message_id,
