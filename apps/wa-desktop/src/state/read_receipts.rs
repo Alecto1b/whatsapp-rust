@@ -81,6 +81,17 @@ impl PendingReads {
         (next, due)
     }
 
+    /// Drops what waits on messages that are gone.
+    pub(crate) fn retaining(&self, kept: impl Fn(&Arc<str>) -> bool) -> Self {
+        let only = |ids: &[Arc<str>]| ids.iter().filter(|id| kept(id)).cloned().collect();
+        Self {
+            held: only(&self.held),
+            mentioned: only(&self.mentioned),
+            unread_on_open: 0,
+            ..self.clone()
+        }
+    }
+
     fn with_mention(&self, chat_id: &ChatId, id: &Arc<str>) -> Self {
         if !self.holds(chat_id, id) || self.mentioned.contains(id) {
             return self.clone();

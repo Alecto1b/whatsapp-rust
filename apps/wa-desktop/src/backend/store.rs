@@ -1,10 +1,10 @@
 use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
-    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState, QuotedMessage,
-    ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, ClearScope,
+    CommunitySummary, GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState,
+    MediaKind, MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState,
+    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
     avatar_color_index_for,
 };
 use diesel::connection::SimpleConnection;
@@ -1495,32 +1495,37 @@ impl UiCacheStore {
     pub fn clear_chat(
         &self,
         chat_id: &ChatId,
-        delete_starred: bool,
+        scope: ClearScope,
     ) -> Result<(), crate::model::AppError> {
+        // `ClearScope::takes`, in SQL.
+        const TAKEN: &str = "chat_jid = ?1 AND timestamp <= ?2 AND NOT (?3 AND is_starred = 1)
+             AND NOT (from_me = 1 AND receipt = ?4)";
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
-            if delete_starred {
-                sql_query("DELETE FROM reactions WHERE chat_jid = ?1")
-                    .bind::<Text, _>(chat_id.as_str())
-                    .execute(conn)?;
-                sql_query("DELETE FROM messages WHERE chat_jid = ?1")
-                    .bind::<Text, _>(chat_id.as_str())
-                    .execute(conn)?;
-            } else {
-                sql_query(
+            for delete in [
+                format!(
                     "DELETE FROM reactions WHERE chat_jid = ?1
-                     AND message_id IN (SELECT id FROM messages WHERE chat_jid = ?1 AND is_starred = 0)",
-                )
-                .bind::<Text, _>(chat_id.as_str())
-                .execute(conn)?;
-                sql_query("DELETE FROM messages WHERE chat_jid = ?1 AND is_starred = 0")
+                     AND message_id IN (SELECT id FROM messages WHERE {TAKEN})"
+                ),
+                format!("DELETE FROM messages WHERE {TAKEN}"),
+            ] {
+                sql_query(delete)
                     .bind::<Text, _>(chat_id.as_str())
+                    .bind::<BigInt, _>(scope.through)
+                    .bind::<Integer, _>(i32::from(scope.keep_starred))
+                    .bind::<Text, _>(receipt_to_str(ReceiptStatus::Pending))
                     .execute(conn)?;
             }
             refresh_chat_last_message_tx(conn, chat_id.as_str())?;
-            sql_query("UPDATE chats SET unread_count = 0 WHERE jid = ?1")
-                .bind::<Text, _>(chat_id.as_str())
-                .execute(conn)?;
+            sql_query(
+                "UPDATE chats SET unread_count = MIN(unread_count,
+                    (SELECT COUNT(*) FROM messages
+                     WHERE chat_jid = ?1 AND from_me = 0 AND timestamp > ?2))
+                 WHERE jid = ?1",
+            )
+            .bind::<Text, _>(chat_id.as_str())
+            .bind::<BigInt, _>(scope.through)
+            .execute(conn)?;
             Ok(())
         })
         .map_err(|e| crate::model::AppError::Database(format!("clear_chat: {e}")))
@@ -3511,7 +3516,11 @@ mod tests {
         assert_eq!(after_ops[0].content, MessageContent::Revoked);
         assert_eq!(after_ops[1].reactions.len(), 1);
 
-        store.clear_chat(&chat, false).unwrap();
+        let everything_but_starred = ClearScope {
+            through: i64::MAX,
+            keep_starred: true,
+        };
+        store.clear_chat(&chat, everything_but_starred).unwrap();
         let (remaining, _) = store.query_messages(&chat, None, 10).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id.as_ref(), "id-5");

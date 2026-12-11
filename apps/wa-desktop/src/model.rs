@@ -559,6 +559,22 @@ pub struct UiMessage {
     pub reactions: Vec<ReactionSummary>,
 }
 
+/// Which of a chat's messages a clear takes. Whatever is still being sent stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearScope {
+    /// Unix seconds of the newest message covered.
+    pub through: i64,
+    pub keep_starred: bool,
+}
+
+impl ClearScope {
+    pub fn takes(self, message: &UiMessage) -> bool {
+        message.timestamp <= self.through
+            && !(self.keep_starred && message.is_starred)
+            && !(message.from_me && message.receipt == ReceiptStatus::Pending)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ComposerMode {
     #[default]
@@ -887,8 +903,11 @@ pub enum BackendEvent {
         chat_id: ChatId,
         message_id: Arc<str>,
     },
-    /// Like `MessageRemoved`, for everything read from the chat so far.
-    ChatCleared(ChatId),
+    /// Like `MessageRemoved`, for every message `scope` takes.
+    ChatCleared {
+        chat_id: ChatId,
+        scope: ClearScope,
+    },
     /// The store no longer holds the message, so no page read before now may keep it on screen.
     MessageRemoved {
         chat_id: ChatId,

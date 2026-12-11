@@ -1,6 +1,6 @@
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, ChatId, MediaDownloadState, MessageContent, ReactionSummary,
-    ReceiptStatus, UiMessage,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, ChatId, ClearScope, MediaDownloadState, MessageContent,
+    ReactionSummary, ReceiptStatus, UiMessage,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -147,6 +147,13 @@ impl ChatWindow {
     pub fn clear(&mut self) {
         self.messages.clear();
         self.messages.shrink_to_fit();
+        self.has_more_local = false;
+        self.loading_older = false;
+        self.has_newer = false;
+    }
+
+    pub fn drop_cleared(&mut self, scope: ClearScope) {
+        self.messages.retain(|msg| !scope.takes(msg));
         self.has_more_local = false;
         self.loading_older = false;
         self.has_newer = false;

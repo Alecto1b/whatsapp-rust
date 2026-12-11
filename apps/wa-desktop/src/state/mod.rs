@@ -54,11 +54,11 @@ use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState, MemoryStats,
-    MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage, ReceiptStatus,
-    RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
-    avatar_color_index_for,
+    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, ClearScope,
+    CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState,
+    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
+    ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -2120,7 +2120,11 @@ impl AppState {
     }
 
     fn handle_clear_chat(&mut self, chat_id: ChatId) {
-        self.drop_chat_messages(&chat_id);
+        let scope = ClearScope {
+            through: i64::MAX,
+            keep_starred: false,
+        };
+        self.drop_chat_messages(&chat_id, scope);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview.clear();
             chat.last_message_media_tag = None;
@@ -2458,6 +2462,7 @@ impl AppState {
                 self.drop_draft(&chat_id);
                 self.chats.retain(|c| c.id != chat_id);
                 self.warm.remove(&chat_id);
+                self.drop_starred(|item| item.chat_id == chat_id);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
             }
@@ -2626,7 +2631,9 @@ impl AppState {
                 chat_id,
                 message_id,
             } => self.drop_message(&chat_id, &message_id),
-            BackendEvent::ChatCleared(chat_id) => self.drop_chat_messages(&chat_id),
+            BackendEvent::ChatCleared { chat_id, scope } => {
+                self.handle_chat_cleared(&chat_id, scope);
+            }
             BackendEvent::MessageStarred {
                 chat_id,
                 message_id,

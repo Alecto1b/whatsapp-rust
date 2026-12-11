@@ -206,6 +206,11 @@ impl AppState {
         self.history_nav.reloading_latest = false;
     }
 
+    /// The next latest page may lack bubbles on screen that the store has not written yet.
+    pub(super) fn expect_latest_reload(&mut self) {
+        self.history_nav.reloading_latest = true;
+    }
+
     /// Nothing asked for or aimed at the open chat's messages may land once they are gone.
     pub(super) fn abandon_history(&mut self) {
         self.supersede_history();
@@ -364,7 +369,7 @@ impl AppState {
         if self.demo_store.is_some() {
             return;
         }
-        self.history_nav.reloading_latest = true;
+        self.expect_latest_reload();
         self.send_backend(BackendCommand::LoadMessages {
             chat_id,
             before_ts: None,

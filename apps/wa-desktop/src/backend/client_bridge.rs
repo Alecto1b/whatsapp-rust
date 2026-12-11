@@ -8,9 +8,9 @@ use crate::backend::store::{
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, StatusItem, UiMessage,
-    avatar_color_index_for,
+    CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, ClearScope, CommunitySummary,
+    GroupParticipantInfo, MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus,
+    StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -897,27 +897,9 @@ impl BridgeContext {
                     self.emit_current_chats_page().await;
                 }
             }
-            Event::DeleteChatUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.delete_chat(&cid))
-                    .await
-                    .is_ok()
-                {
-                    self.emit(BackendEvent::ChatRemoved(chat_id));
-                    self.emit_current_chats_page().await;
-                }
-            }
-            Event::ClearChatUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                self.apply_remote_clear(chat_id, upd.delete_starred).await;
-            }
-            Event::DeleteMessageForMeUpdate(upd) => {
-                let chat_id = ChatId::new(upd.chat_jid.to_non_ad_string());
-                self.delete_cached_message(chat_id, Arc::from(upd.message_id.as_str()))
-                    .await;
-            }
+            Event::DeleteChatUpdate(upd) => self.apply_remote_chat_delete(upd).await,
+            Event::ClearChatUpdate(upd) => self.apply_remote_clear(upd).await,
+            Event::DeleteMessageForMeUpdate(upd) => self.apply_remote_delete_for_me(upd).await,
             Event::FavoritesUpdate(upd) => {
                 let jids: Vec<String> = upd
                     .action
@@ -1909,7 +1891,12 @@ impl BridgeContext {
                     self.emit_error(AppError::Protocol(format!("clear chat: {err}")));
                     return true;
                 }
-                self.clear_cached_chat(&chat_id, false).await;
+                let everything_but_starred = ClearScope {
+                    through: i64::MAX,
+                    keep_starred: true,
+                };
+                self.clear_cached_chat(&chat_id, everything_but_starred)
+                    .await;
                 self.emit_chat_upserted(&chat_id).await;
             }
             BackendCommand::DeleteChat { chat_id } => {

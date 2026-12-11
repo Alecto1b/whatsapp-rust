@@ -1,59 +1,80 @@
 //! A window and a bridge over one store, exchanging real commands and events.
 
+use super::super::local_attachment;
 use super::super::session_end::tests::{Account, linked_account, run};
 use crate::backend::BackendHandle;
 use crate::backend::test_support::temp_dir;
-use crate::model::{BackendCommand, ChatId, MessageContent, ThemeMode, UiMessage};
+use crate::model::{
+    BackendCommand, BackendEvent, ChatId, MessageContent, NavTab, ReceiptStatus, SendAs, ThemeMode,
+    UiMessage,
+};
+use crate::state::chats::ChatsAction;
 use crate::state::history_jump::HistoryJumpAction;
+use crate::state::read_receipts::JumpBadge;
 use crate::state::selection::SelectionAction;
+use crate::state::unread_divider::UnreadDivider;
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state_with;
 use async_channel::Receiver;
+use std::path::Path;
 use std::sync::Arc;
-use wacore::types::events::{ClearChatUpdate, DeleteMessageForMeUpdate, Event};
+use wacore::types::events::{ClearChatUpdate, DeleteChatUpdate, DeleteMessageForMeUpdate, Event};
 use wacore_binary::Jid;
+use waproto::whatsapp as wa;
 
 const CHAT: &str = "15550100001@s.whatsapp.net";
+const HIDDEN: &str = "100000000000001@lid";
 const PLAIN: &str = "m-1";
 const STARRED: &str = "m-2";
+/// Covers both messages every desk opens on.
+const THROUGH: i64 = 1_800_000_001;
+const LATER: i64 = 1_800_000_100;
 
 struct Desk {
     account: Account,
     state: AppState,
     commands: Receiver<BackendCommand>,
+    chat: ChatId,
 }
 
-fn chat() -> ChatId {
-    ChatId::from(CHAT)
-}
-
-fn jid() -> Jid {
-    CHAT.parse().expect("jid")
+fn jid(address: &str) -> Jid {
+    address.parse().expect("jid")
 }
 
 impl Desk {
     /// The chat open on a plain and a starred message.
     fn open(label: &str) -> Self {
+        Self::open_at(label, CHAT)
+    }
+
+    fn open_at(label: &str, address: &str) -> Self {
         let account = linked_account(label);
         let first = account
             .ctx
             .store
-            .query_messages(&chat(), None, 1)
+            .query_messages(&ChatId::from(CHAT), None, 1)
             .expect("messages")
             .0
             .remove(0);
-        let starred = UiMessage {
-            id: Arc::from(STARRED),
-            timestamp: first.timestamp + 1,
-            content: MessageContent::Text("hi again".to_string()),
-            is_starred: true,
+        let chat = ChatId::from(address);
+        let plain = UiMessage {
+            chat_id: chat.clone(),
             ..first
         };
-        account
-            .ctx
-            .store
-            .upsert_message(&starred, false)
-            .expect("starred message");
+        let starred = UiMessage {
+            id: Arc::from(STARRED),
+            timestamp: THROUGH,
+            content: MessageContent::Text("hi again".to_string()),
+            is_starred: true,
+            ..plain.clone()
+        };
+        for message in [&plain, &starred] {
+            account
+                .ctx
+                .store
+                .upsert_message(message, false)
+                .expect("message");
+        }
         let mut state = demo_state_with(label, ThemeMode::Dark, false);
         let (backend, commands) =
             BackendHandle::with_command_receiver(&temp_dir(&format!("{label}_window")))
@@ -63,11 +84,56 @@ impl Desk {
             account,
             state,
             commands,
+            chat,
         };
-        let _ = desk.state.update(Message::SelectChat(chat()));
+        let _ = desk.state.update(Message::SelectChat(desk.chat.clone()));
         desk.settle();
         assert_eq!(desk.shown(), [PLAIN, STARRED]);
         desk
+    }
+
+    fn message(&self, id: &str, timestamp: i64) -> UiMessage {
+        UiMessage {
+            id: Arc::from(id),
+            timestamp,
+            content: MessageContent::Text(format!("hi {id}")),
+            is_starred: false,
+            ..self.state.messages[0].clone()
+        }
+    }
+
+    fn pending(&self, id: &str) -> UiMessage {
+        UiMessage {
+            from_me: true,
+            receipt: ReceiptStatus::Pending,
+            ..self.message(id, THROUGH)
+        }
+    }
+
+    fn file(&self, id: &str, name: &str, send_as: SendAs) -> UiMessage {
+        UiMessage {
+            content: MessageContent::Media {
+                attachment: Box::new(local_attachment(Path::new(name), send_as, None)),
+                caption: None,
+            },
+            ..self.message(id, THROUGH)
+        }
+    }
+
+    /// Puts a message on screen that the store has not written.
+    fn show(&mut self, message: UiMessage) {
+        let _ = self.state.update(Message::BackendEvent(Box::new(
+            BackendEvent::MessageUpserted(Box::new(message)),
+        )));
+    }
+
+    fn arrive(&mut self, message: UiMessage) {
+        self.account
+            .ctx
+            .store
+            .upsert_message(&message, !message.from_me)
+            .expect("message");
+        self.show(message);
     }
 
     /// Lets the bridge work through what the window asked for, leaving its answers in flight.
@@ -90,6 +156,8 @@ impl Desk {
 
     fn another_device(&mut self, event: Event) {
         run(self.account.ctx.handle_sdk_event(Arc::new(event)));
+        self.deliver();
+        self.settle();
     }
 
     fn search(&mut self) {
@@ -103,6 +171,16 @@ impl Desk {
         self.state.messages.iter().map(|m| m.id.as_ref()).collect()
     }
 
+    fn stored(&self) -> Vec<String> {
+        let (messages, _) = self
+            .account
+            .ctx
+            .store
+            .query_messages(&self.chat, None, 50)
+            .expect("messages");
+        messages.iter().map(|m| m.id.to_string()).collect()
+    }
+
     fn found(&self) -> Vec<&str> {
         self.state
             .search_in_chat_results
@@ -110,14 +188,55 @@ impl Desk {
             .map(|m| m.id.as_ref())
             .collect()
     }
+
+    /// The ids listed under the media panel's tabs and in the Starred tab.
+    fn listed(&self) -> [Vec<&str>; 4] {
+        let index = self
+            .state
+            .library
+            .media_index
+            .as_ref()
+            .expect("media index");
+        [
+            index.media.iter().map(|m| m.id.as_ref()).collect(),
+            index.docs.iter().map(|m| m.id.as_ref()).collect(),
+            index.links.iter().map(|l| l.message_id.as_ref()).collect(),
+            self.state
+                .starred_messages
+                .iter()
+                .map(|item| item.message.id.as_ref())
+                .collect(),
+        ]
+    }
+}
+
+fn cleared_at(address: &str, delete_starred: bool, range: Option<i64>, mutated: i64) -> Event {
+    let mut action = wa::sync_action_value::ClearChatAction::default();
+    action.message_range = range
+        .map(|through| whatsapp_rust::message_range(through, None, []))
+        .into();
+    Event::ClearChatUpdate(
+        ClearChatUpdate::builder()
+            .jid(jid(address))
+            .delete_starred(delete_starred)
+            .delete_media(false)
+            .timestamp(wacore::time::from_secs(mutated).expect("timestamp"))
+            .action(Box::new(action))
+            .from_full_sync(false)
+            .build(),
+    )
 }
 
 fn cleared(delete_starred: bool) -> Event {
-    Event::ClearChatUpdate(
-        ClearChatUpdate::builder()
-            .jid(jid())
-            .delete_starred(delete_starred)
-            .delete_media(false)
+    cleared_at(CHAT, delete_starred, Some(THROUGH), LATER + 1)
+}
+
+fn deleted_for_me_at(address: &str, message_id: &str) -> Event {
+    Event::DeleteMessageForMeUpdate(
+        DeleteMessageForMeUpdate::builder()
+            .chat_jid(jid(address))
+            .message_id(message_id.to_string())
+            .from_me(false)
             .timestamp(wacore::time::now_utc())
             .action(Box::default())
             .from_full_sync(false)
@@ -126,11 +245,14 @@ fn cleared(delete_starred: bool) -> Event {
 }
 
 fn deleted_for_me(message_id: &str) -> Event {
-    Event::DeleteMessageForMeUpdate(
-        DeleteMessageForMeUpdate::builder()
-            .chat_jid(jid())
-            .message_id(message_id.to_string())
-            .from_me(false)
+    deleted_for_me_at(CHAT, message_id)
+}
+
+fn chat_deleted_at(address: &str) -> Event {
+    Event::DeleteChatUpdate(
+        DeleteChatUpdate::builder()
+            .jid(jid(address))
+            .delete_media(false)
             .timestamp(wacore::time::now_utc())
             .action(Box::default())
             .from_full_sync(false)
@@ -147,11 +269,206 @@ fn a_clear_made_on_another_device_leaves_the_open_chat_with_what_the_store_kept(
         assert_eq!(desk.found(), [STARRED, PLAIN]);
 
         desk.another_device(cleared(delete_starred));
-        desk.deliver();
 
         assert_eq!(desk.shown(), kept, "delete starred: {delete_starred}");
-        assert!(desk.found().is_empty(), "delete starred: {delete_starred}");
+        assert_eq!(desk.found(), kept, "delete starred: {delete_starred}");
     }
+}
+
+#[test]
+fn a_clear_takes_nothing_newer_than_what_it_covered() {
+    let ways = [
+        ("range", Some(THROUGH), LATER + 1),
+        ("mutation_time", None, THROUGH),
+    ];
+    for (way, range, mutated) in ways {
+        let mut desk = Desk::open(&format!("remote_clear_bound_{way}"));
+        let _ = desk.state.update(Message::WindowFocusChanged(false));
+        let newer = UiMessage {
+            from_me: false,
+            ..desk.message("m-3", LATER)
+        };
+        desk.arrive(newer);
+        desk.account
+            .ctx
+            .store
+            .upsert_reaction(&desk.chat, "m-3", CHAT, "👍", false, LATER)
+            .expect("reaction");
+
+        desk.another_device(cleared_at(CHAT, true, range, mutated));
+
+        assert_eq!(desk.shown(), ["m-3"], "{way}");
+        assert_eq!(desk.state.messages[0].reactions.len(), 1, "{way}");
+        let chat = desk.account.ctx.store.get_chat_summary(&desk.chat);
+        let unread = chat.expect("chat").map(|chat| chat.unread_count);
+        assert_eq!(unread, Some(1), "{way}");
+    }
+}
+
+#[test]
+fn messages_still_being_sent_outlive_a_clear_made_elsewhere() {
+    let mut desk = Desk::open("remote_clear_pending");
+    let uploading = desk.pending("up-1");
+    desk.arrive(uploading);
+    let queued = desk.pending("temp-1");
+    desk.show(queued);
+
+    desk.another_device(cleared(true));
+
+    assert_eq!(desk.shown(), ["temp-1", "up-1"]);
+    assert_eq!(desk.stored(), ["up-1"]);
+}
+
+#[test]
+fn messages_still_being_sent_outlive_a_clear_made_here() {
+    let mut desk = Desk::open("local_clear_pending");
+    let uploading = desk.pending("up-1");
+    desk.arrive(uploading);
+
+    let _ = desk.state.update(Message::ClearChat(desk.chat.clone()));
+    assert_eq!(desk.shown(), ["up-1"]);
+    desk.settle();
+
+    assert_eq!(desk.shown(), ["up-1"]);
+    assert!(desk.stored().contains(&"up-1".to_string()));
+}
+
+#[test]
+fn a_clear_leaves_nothing_scrolled_to_or_waiting_to_be_read() {
+    let mut desk = Desk::open("remote_clear_scroll");
+    let _ = desk.state.update(Message::WindowFocusChanged(false));
+    let _ = desk.state.update(Message::TimelineScrolled(500.0));
+    let unseen = UiMessage {
+        from_me: false,
+        ..desk.message("m-3", THROUGH)
+    };
+    desk.arrive(unseen);
+    assert_eq!(desk.state.jump_badge().unseen, 1);
+    desk.state.unread_divider = Some(UnreadDivider {
+        first_unread: Arc::from("m-3"),
+        count: 1,
+    });
+
+    desk.another_device(cleared(false));
+
+    assert_eq!(desk.state.scrolled_from_bottom, 0.0);
+    assert_eq!(desk.state.jump_badge(), JumpBadge::default());
+    assert_eq!(desk.state.unread_divider, None);
+}
+
+fn with_listed_messages(label: &str) -> Desk {
+    let mut desk = Desk::open(label);
+    let photo = desk.file("p-1", "photo.png", SendAs::Detect);
+    let doc = desk.file("d-1", "report.pdf", SendAs::Document);
+    let link = UiMessage {
+        content: MessageContent::Text("https://example.com".to_string()),
+        ..desk.message("l-1", THROUGH)
+    };
+    for message in [photo, doc, link] {
+        desk.arrive(message);
+    }
+    let _ = desk.state.update(Message::SelectNavTab(NavTab::Starred));
+    let _ = desk
+        .state
+        .update(Message::Chats(ChatsAction::LoadMediaIndex(
+            desk.chat.clone(),
+        )));
+    desk.settle();
+    assert_eq!(
+        desk.listed(),
+        [vec!["p-1"], vec!["d-1"], vec!["l-1"], vec![STARRED]]
+    );
+    desk
+}
+
+#[test]
+fn what_another_device_deletes_leaves_the_media_panel_and_the_starred_list() {
+    let mut desk = with_listed_messages("remote_delete_listed");
+
+    for id in ["p-1", "d-1", "l-1", STARRED] {
+        desk.another_device(deleted_for_me(id));
+    }
+
+    assert_eq!(desk.listed(), [Vec::<&str>::new(), vec![], vec![], vec![]]);
+}
+
+#[test]
+fn a_clear_made_elsewhere_empties_the_media_panel_and_the_starred_list() {
+    for (delete_starred, starred) in [(false, vec![STARRED]), (true, Vec::new())] {
+        let mut desk = with_listed_messages(&format!("remote_clear_listed_{delete_starred}"));
+
+        desk.another_device(cleared(delete_starred));
+
+        assert_eq!(desk.listed(), [vec![], vec![], vec![], starred]);
+    }
+}
+
+#[test]
+fn a_chat_deleted_elsewhere_leaves_the_starred_list() {
+    let mut desk = with_listed_messages("remote_delete_chat_listed");
+
+    desk.another_device(chat_deleted_at(CHAT));
+
+    assert!(desk.state.starred_messages.is_empty());
+}
+
+#[test]
+fn a_removal_addressed_by_the_other_address_of_a_chat_applies_to_it() {
+    for (filed, addressed) in [(CHAT, HIDDEN), (HIDDEN, CHAT)] {
+        let label = if filed == CHAT { "by_lid" } else { "by_pn" };
+        let open = |name: &str| {
+            let desk = Desk::open_at(&format!("{name}_{label}"), filed);
+            desk.account
+                .ctx
+                .store
+                .save_lid_numbers(&[(HIDDEN.to_string(), CHAT.to_string())])
+                .expect("mapping");
+            desk
+        };
+
+        let mut desk = open("other_address_delete");
+        desk.another_device(deleted_for_me_at(addressed, PLAIN));
+        assert_eq!(desk.shown(), [STARRED], "{label}");
+
+        let mut desk = open("other_address_clear");
+        desk.another_device(cleared_at(addressed, true, Some(THROUGH), THROUGH));
+        assert!(desk.shown().is_empty(), "{label}");
+        assert!(desk.stored().is_empty(), "{label}");
+
+        let mut desk = open("other_address_delete_chat");
+        desk.another_device(chat_deleted_at(addressed));
+        assert!(desk.state.active_chat_id.is_none(), "{label}");
+        assert!(desk.stored().is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn a_delete_confirmation_closes_once_nothing_selected_is_left() {
+    let mut desk = Desk::open("remote_delete_confirming");
+    let _ = desk
+        .state
+        .update(Message::Selection(SelectionAction::Start(Some(Arc::from(
+            PLAIN,
+        )))));
+    let _ = desk
+        .state
+        .update(Message::Selection(SelectionAction::RequestDelete));
+    assert!(
+        desk.state
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.confirm_delete)
+    );
+
+    desk.another_device(deleted_for_me(PLAIN));
+
+    assert!(
+        !desk
+            .state
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.confirm_delete)
+    );
 }
 
 #[test]
@@ -165,7 +482,6 @@ fn answers_still_on_the_way_when_another_device_clears_the_chat_list_nothing_old
     desk.serve();
 
     desk.another_device(cleared(true));
-    desk.deliver();
 
     assert!(desk.shown().is_empty());
     assert!(desk.found().is_empty());
@@ -175,12 +491,12 @@ fn answers_still_on_the_way_when_another_device_clears_the_chat_list_nothing_old
 fn a_search_asked_for_just_before_a_clear_made_here_lists_nothing_old() {
     let mut desk = Desk::open("local_clear_in_flight");
     desk.search();
-    let _ = desk.state.update(Message::ClearChat(chat()));
+    let _ = desk.state.update(Message::ClearChat(desk.chat.clone()));
 
     desk.settle();
 
     assert!(desk.shown().is_empty());
-    assert!(desk.found().is_empty());
+    assert_eq!(desk.found(), [STARRED], "only what the store kept");
 }
 
 #[test]
@@ -195,7 +511,6 @@ fn a_delete_for_me_made_on_another_device_takes_the_message_off_screen() {
     desk.serve();
 
     desk.another_device(deleted_for_me(PLAIN));
-    desk.deliver();
 
     assert_eq!(desk.shown(), [STARRED]);
     assert_eq!(desk.found(), [STARRED]);
