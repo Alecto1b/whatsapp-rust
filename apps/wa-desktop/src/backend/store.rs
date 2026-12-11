@@ -215,7 +215,6 @@ pub enum HistoryScope {
 const SNAPSHOT_CHAT_UPDATE: &str = "
     title = CASE WHEN chats.title = '' OR chats.title = chats.jid THEN excluded.title ELSE COALESCE(NULLIF(excluded.title, excluded.jid), chats.title) END,
     is_group = excluded.is_group,
-    is_archived = excluded.is_archived,
     is_pinned = excluded.is_pinned,
     is_muted = excluded.is_muted,
     mute_until_ts = excluded.mute_until_ts,
@@ -869,6 +868,7 @@ impl UiCacheStore {
                 }
             }
 
+            let newest_ts = newest.as_ref().map_or(conv_ts, |(ts, ..)| conv_ts.max(*ts));
             if let Some((ts, preview, from_me, receipt, badge)) = newest {
                 sql_query(
                     "UPDATE chats SET
@@ -886,6 +886,10 @@ impl UiCacheStore {
                 .bind::<Nullable<Text>, _>(Some(receipt_to_str(receipt)))
                 .bind::<Nullable<Text>, _>(badge.map(media_badge_to_str))
                 .execute(conn)?;
+            }
+
+            if let (HistoryScope::Snapshot, Some(archived)) = (scope, conv.archived) {
+                archive_setting::apply_history_archive_tx(conn, chat_jid, archived, newest_ts)?;
             }
 
             Ok(())
@@ -1187,6 +1191,9 @@ impl UiCacheStore {
             .bind::<Nullable<Text>, _>(Some(receipt_to_str(msg.receipt)))
             .bind::<Nullable<Text>, _>(badge.map(media_badge_to_str))
             .execute(conn)?;
+            if !already_stored {
+                archive_setting::unarchive_for_new_message_tx(conn, chat_jid, msg.timestamp)?;
+            }
 
             let row: ChatRow = sql_query(
                 "SELECT jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts,
@@ -1382,7 +1389,7 @@ impl UiCacheStore {
         .map_err(|e| crate::model::AppError::Database(format!("upsert_reaction: {e}")))
     }
 
-    /// `range_end_ts` is the archive action's `lastMessageTimestamp`; without one the chat's
+    /// `range_end_ts` is where the archive action's message range ends; without one the chat's
     /// newest stored message bounds the archive, as WA Web does for its own archive actions.
     pub fn update_chat_archive(
         &self,
@@ -1391,17 +1398,19 @@ impl UiCacheStore {
         range_end_ts: Option<i64>,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        sql_query(
-            "UPDATE chats SET is_archived = ?2,
-                 archive_range_end_ts = CASE WHEN ?2 = 1 THEN COALESCE(?3, last_message_ts) END
-             WHERE jid = ?1",
-        )
-        .bind::<Text, _>(chat_id.as_str())
-        .bind::<Integer, _>(i32::from(archived))
-        .bind::<Nullable<BigInt>, _>(range_end_ts)
-        .execute(&mut conn)
-        .map_err(|e| crate::model::AppError::Database(format!("update_chat_archive: {e}")))?;
-        Ok(())
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            sql_query(
+                "UPDATE chats SET is_archived = ?2,
+                     archive_range_end_ts = CASE WHEN ?2 = 1 THEN COALESCE(?3, last_message_ts) END
+                 WHERE jid = ?1",
+            )
+            .bind::<Text, _>(chat_id.as_str())
+            .bind::<Integer, _>(i32::from(archived))
+            .bind::<Nullable<BigInt>, _>(range_end_ts)
+            .execute(conn)?;
+            archive_setting::unarchive_past_range_tx(conn, Some(chat_id.as_str()))
+        })
+        .map_err(|e| crate::model::AppError::Database(format!("update_chat_archive: {e}")))
     }
 
     pub fn update_chat_pin(

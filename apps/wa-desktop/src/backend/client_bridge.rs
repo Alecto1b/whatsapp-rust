@@ -433,6 +433,7 @@ impl BridgeContext {
                 self.pairing = PairingUiState::default();
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
                 self.refresh_own_photo();
+                self.resync_archive_setting().await;
                 self.emit_current_chats_page().await;
             }
             Event::Disconnected(disc) => {
@@ -632,10 +633,6 @@ impl BridgeContext {
                                 if let Some((jid, pn)) = push_name_update {
                                     let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                 }
-                                store.unarchive_for_new_message(
-                                    &msg_clone.chat_id,
-                                    msg_clone.timestamp,
-                                )?;
                                 let summary =
                                     store.upsert_message(&msg_clone, !msg_clone.from_me)?;
                                 store.save_payload(&msg_clone.chat_id, &msg_clone.id, &payload)?;
@@ -881,6 +878,9 @@ impl BridgeContext {
             Event::MarkChatAsReadUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let read = upd.action.read.unwrap_or(true);
+                if self.is_stale_read_replay(upd).await {
+                    return;
+                }
                 let store = self.store.clone();
                 let cid = chat_id.clone();
                 if tokio::task::spawn_blocking(move || store.update_chat_read(&cid, read))
