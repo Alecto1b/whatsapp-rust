@@ -256,6 +256,8 @@ impl BridgeContext {
         if let Err(err) = self.learn_lid_numbers().await {
             log::warn!("could not resolve chat names: {err}");
         }
+        // After learning, since a new link can change who is hidden.
+        self.emit_hidden_statuses().await;
         if let Err(err) = self.learn_business_names().await {
             log::warn!("could not look up business names: {err}");
         }
@@ -314,7 +316,6 @@ impl BridgeContext {
         self.emit(BackendEvent::AuthChanged(AuthState::Connecting));
         self.emit_current_chats_page().await;
         self.emit_statuses_loaded().await;
-        self.emit_hidden_statuses().await;
 
         let wa_db_path = self.config.data_dir.join("whatsapp.db");
         let sqlite_store = match SqliteStore::open(wa_db_path.to_string_lossy().as_ref()).await {
