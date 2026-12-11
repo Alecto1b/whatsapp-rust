@@ -14,6 +14,7 @@ pub struct AccountState {
     pub default_timer: DisappearingTimer,
     pub notifications: NotificationPrefs,
     pub profile_photo: Option<PathBuf>,
+    pub view_once_intro_seen: bool,
 }
 
 impl AccountState {
@@ -165,6 +166,7 @@ impl AppState {
             notifications: self.account.notifications,
             default_timer: self.account.default_timer,
             reduce_motion: self.motion.preference(),
+            view_once_intro_seen: self.account.view_once_intro_seen,
         };
         if let Err(err) = preferences.save(&self.config.data_dir) {
             self.toast_error = Some(err.to_string());

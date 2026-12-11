@@ -478,6 +478,7 @@ impl AppState {
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
+                view_once_intro_seen: preferences.view_once_intro_seen,
                 ..AccountState::default()
             },
             selection: None,
@@ -2682,6 +2683,12 @@ impl AppState {
                 thumb_path,
             } => {
                 self.patch_media_index(
+                    &chat_id,
+                    message_id.as_ref(),
+                    &local_path,
+                    thumb_path.as_deref(),
+                );
+                self.patch_viewer_media_ready(
                     &chat_id,
                     message_id.as_ref(),
                     &local_path,

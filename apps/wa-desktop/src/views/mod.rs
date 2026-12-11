@@ -652,7 +652,9 @@ mod tests {
             state.media_viewer = Some(crate::state::media_viewer::MediaViewer {
                 items: vec![crate::state::media_viewer::ViewerItem {
                     message: None,
-                    path: PathBuf::from("/tmp/sample.png"),
+                    shown: crate::state::media_viewer::Shown::Photo(PathBuf::from(
+                        "/tmp/sample.png",
+                    )),
                 }],
                 index: 0,
                 zoomed: false,

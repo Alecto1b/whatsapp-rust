@@ -249,3 +249,44 @@ fn clicking_a_quoted_reply_jumps_to_the_message_it_quotes() {
     });
     assert!(state.quote_jump_row(&quoted.message_id).is_some());
 }
+
+#[test]
+fn a_quote_of_an_earlier_photo_in_an_album_finds_the_album_row() {
+    let mut state = demo_state("quote_jump_album_child");
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    state.unread_divider = None;
+    let start = state.messages.len() - 4;
+    let first_at = state.messages[start].timestamp;
+    let sender = Arc::clone(&state.messages[start].sender_jid);
+    for (n, msg) in state.messages[start..].iter_mut().enumerate() {
+        msg.from_me = false;
+        msg.is_forwarded = false;
+        msg.sender_jid = Arc::clone(&sender);
+        msg.quoted = None;
+        msg.timestamp = first_at + n as i64;
+        msg.content = crate::model::MessageContent::Media {
+            attachment: Box::new(crate::backend::client_bridge::local_attachment(
+                std::path::Path::new("ridge.jpg"),
+                crate::model::SendAs::Detect,
+                None,
+            )),
+            caption: None,
+        };
+    }
+    let first_child = Arc::clone(&state.messages[start].id);
+    jump_to(&mut state, &first_child);
+
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        (1200.0, 800.0),
+        crate::views::conversation::view(&state),
+    );
+    let row = ui
+        .find(Id::new(QUOTE_TARGET_ID))
+        .expect("the album row is the jump target")
+        .bounds();
+    assert!(
+        row.height > crate::theme::layout::MEDIA_FRAME_WIDTH,
+        "the target is the whole album grid, {row:?}"
+    );
+}

@@ -163,6 +163,8 @@ fn a_sticker_is_picked_from_its_own_segment_and_sent() {
             media_key: None,
             file_sha256: None,
             file_enc_sha256: None,
+            view_once: false,
+            album_parent: None,
         },
         is_animated: false,
         is_favorite: false,

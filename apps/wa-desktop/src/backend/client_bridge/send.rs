@@ -63,6 +63,8 @@ pub(super) fn uploaded_attachment(
         media_key: Some(upload.media_key.to_vec()),
         file_sha256: Some(upload.file_sha256.to_vec()),
         file_enc_sha256: Some(upload.file_enc_sha256.to_vec()),
+        view_once: false,
+        album_parent: None,
     }
 }
 

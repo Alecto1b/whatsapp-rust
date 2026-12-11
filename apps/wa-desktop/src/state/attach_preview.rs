@@ -1,7 +1,8 @@
 //! The screen between picking files and sending them: one caption per file,
-//! removing and adding files, and the photo quality choice. Like WA Web, each
+//! removing and adding files, the photo quality choice and view once. Like WA Web, each
 //! chat keeps its own selection while the user looks at other chats.
 
+use super::media_send::SendChoice;
 use super::{AppState, Message};
 use crate::backend::client_bridge::local_attachment;
 use crate::backend::media_prep::{PhotoPreview, photo_preview};
@@ -29,9 +30,15 @@ pub struct PreviewItem {
     pub thumb: Option<image::Handle>,
     pub caption: String,
     pub quality: MediaQuality,
+    pub view_once: bool,
 }
 
 impl PreviewItem {
+    /// WA Web offers view once for photos and videos, not for documents.
+    pub fn can_view_once(&self) -> bool {
+        matches!(self.kind, MediaKind::Image | MediaKind::Video)
+    }
+
     pub fn hd_capable(&self) -> bool {
         self.dimensions
             .is_some_and(|(w, h)| w.max(h) >= HD_MIN_SIDE)
@@ -43,6 +50,7 @@ pub enum PreviewPrompt {
     Discard,
     NotHd,
     Quality,
+    ViewOnceIntro,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +88,7 @@ pub enum PreviewAction {
     KeepEditing,
     QualityButton,
     SetQuality(MediaQuality),
+    ToggleViewOnce,
     AppendToCaption(&'static str),
     Send,
 }
@@ -128,6 +137,7 @@ fn read_item(path: PathBuf, send_as: SendAs) -> PreviewItem {
         dimensions,
         caption: String::new(),
         quality: MediaQuality::Standard,
+        view_once: false,
         path,
     }
 }
@@ -146,6 +156,20 @@ impl AppState {
             return None;
         }
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
+    }
+
+    pub(crate) fn active_preview_item_can_view_once(&self, item: &PreviewItem) -> bool {
+        // Web hides the control for photos in Message yourself. Leave video
+        // unchanged until that path has been compared separately.
+        item.can_view_once()
+            && !(item.kind == MediaKind::Image
+                && self.active_chat_id.as_ref().is_some_and(|chat| {
+                    self.self_identity().is_some_and(|(jid, _, _)| {
+                        chat.as_str() == jid
+                            || self.chat_of_person(chat.clone())
+                                == self.chat_of_person(ChatId::new(jid))
+                    })
+                }))
     }
 
     pub(super) fn shows_conversation_pane(&self) -> bool {
@@ -215,6 +239,15 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return Task::none();
         };
+        if matches!(action, PreviewAction::ToggleViewOnce)
+            && !self
+                .active_attach_preview()
+                .and_then(AttachPreview::current)
+                .is_some_and(|item| self.active_preview_item_can_view_once(item))
+        {
+            return Task::none();
+        }
+        let intro_seen = self.account.view_once_intro_seen;
         let Some(preview) = self.active_attach_preview_mut() else {
             return Task::none();
         };
@@ -225,6 +258,7 @@ impl AppState {
                     | PreviewAction::CaptionChanged(_)
                     | PreviewAction::AppendToCaption(_)
                     | PreviewAction::AddMore
+                    | PreviewAction::ToggleViewOnce
             )
         {
             return Task::none();
@@ -249,6 +283,17 @@ impl AppState {
             PreviewAction::Send => {
                 self.close_caption_emoji();
                 self.send_attach_preview(chat_id);
+            }
+            PreviewAction::ToggleViewOnce => {
+                let Some(item) = preview.items.get_mut(preview.selected) else {
+                    return Task::none();
+                };
+                item.view_once = !item.view_once;
+                if item.view_once && !intro_seen {
+                    preview.prompt = Some(PreviewPrompt::ViewOnceIntro);
+                    self.account.view_once_intro_seen = true;
+                    self.save_preferences();
+                }
             }
             PreviewAction::Discard => {
                 self.close_caption_emoji();
@@ -306,16 +351,22 @@ impl AppState {
         let Some(preview) = self.attach_previews.remove(&chat_id) else {
             return;
         };
-        for item in preview.items {
-            let caption = Some(item.caption.trim().to_string()).filter(|c| !c.is_empty());
-            self.handle_send_attachment(
-                chat_id.clone(),
-                item.path,
-                caption,
-                preview.send_as,
-                item.quality,
-            );
-        }
+        let files = preview
+            .items
+            .into_iter()
+            .map(|item| {
+                let caption = Some(item.caption.trim().to_string()).filter(|c| !c.is_empty());
+                (
+                    item.path,
+                    caption,
+                    SendChoice {
+                        quality: item.quality,
+                        view_once: item.view_once,
+                    },
+                )
+            })
+            .collect();
+        self.send_media_files(chat_id, preview.send_as, files);
     }
 }
 

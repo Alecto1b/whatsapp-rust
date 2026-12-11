@@ -108,6 +108,16 @@ pub enum SendAs {
     Document,
 }
 
+/// One file of [`BackendCommand::SendMediaFiles`], already shown as a pending bubble.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedMedia {
+    pub path: PathBuf,
+    pub caption: Option<String>,
+    pub quality: MediaQuality,
+    pub view_once: bool,
+    pub temp_id: Arc<str>,
+}
+
 /// Standard photos are scaled down before upload; HD keeps more pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MediaQuality {
@@ -382,6 +392,12 @@ pub struct MediaAttachment {
     pub media_key: Option<Vec<u8>>,
     pub file_sha256: Option<Vec<u8>>,
     pub file_enc_sha256: Option<Vec<u8>>,
+    /// Sent to be opened once; WhatsApp Web shows only a labelled bubble for it.
+    #[serde(default)]
+    pub view_once: bool,
+    /// Id of the `albumMessage` this photo or video belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_parent: Option<Arc<str>>,
 }
 
 /// Who a one-to-one chat is with, as far as this device knows.
@@ -757,7 +773,14 @@ pub enum BackendCommand {
         caption: Option<String>,
         send_as: SendAs,
         quality: MediaQuality,
+        view_once: bool,
         temp_id: Arc<str>,
+    },
+    /// Files sent together from the preview, which may go out as an album.
+    SendMediaFiles {
+        chat_id: ChatId,
+        send_as: SendAs,
+        files: Vec<QueuedMedia>,
     },
     DownloadMedia {
         chat_id: ChatId,

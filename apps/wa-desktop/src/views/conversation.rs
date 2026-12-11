@@ -1,3 +1,4 @@
+mod album;
 mod attach_preview;
 mod link_preview;
 mod message_menu;
@@ -8,6 +9,7 @@ mod selectable;
 mod selection_tests;
 mod timeline_cues;
 mod upload_state;
+mod view_once;
 mod visual_media;
 mod voice;
 #[cfg(test)]
@@ -137,6 +139,7 @@ struct RowExtras<'a> {
     sender_photo: Option<&'a Path>,
     reactors: Option<Element<'a, Message>>,
     motion: &'a Motion,
+    album: Option<&'a [UiMessage]>,
     /// Whether clicking the quoted reply jumps to the message it quotes.
     quote_jumps: bool,
 }
@@ -153,7 +156,7 @@ fn quote_art<'a>(messages: &'a [UiMessage], quoted: Option<&QuotedMessage>) -> Q
         .iter()
         .find(|message| message.id == quoted.message_id)
         .and_then(|message| match &message.content {
-            MessageContent::Media { attachment, .. } => {
+            MessageContent::Media { attachment, .. } if !attachment.view_once => {
                 attachment.thumb_path.as_deref().or_else(|| {
                     (attachment.kind == MediaKind::Image)
                         .then_some(attachment.local_path.as_deref())
@@ -564,8 +567,23 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
     let mut prev_day = None;
     let mut prev_sender: Option<(&str, bool)> = None;
     let mut above_divider = None;
+    let album_slots = match &state.selection {
+        Some(_) => Vec::new(),
+        None => album::slots(
+            &state.messages,
+            state
+                .unread_divider
+                .as_ref()
+                .map(|divider| divider.first_unread.as_ref()),
+        ),
+    };
 
-    for msg in &state.messages {
+    for (index, msg) in state.messages.iter().enumerate() {
+        let album_items = match album_slots.get(index) {
+            Some(album::AlbumSlot::Inside) => continue,
+            Some(album::AlbumSlot::Starts(len)) => state.messages.get(index..index + len),
+            Some(album::AlbumSlot::Single) | None => None,
+        };
         let msg_time = timefmt::wall_clock(msg.timestamp);
         let msg_day = msg_time.date();
         if prev_day != Some(msg_day) {
@@ -626,10 +644,9 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         } else {
             spacing::XXS
         };
+        let msg = album_items.and_then(<[UiMessage]>::last).unwrap_or(msg);
 
-        let menu = state
-            .selection
-            .is_none()
+        let menu = (state.selection.is_none() && album_items.is_none())
             .then(|| message_menu::layer_for(state, &msg.id));
         let row_widget = message_row(
             mode,
@@ -647,6 +664,7 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .flatten(),
                 reactors: reactors::layer(state, &msg.id),
                 motion: &state.motion,
+                album: album_items,
                 quote_jumps: state.selection.is_none(),
             },
         );
@@ -670,7 +688,10 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             TimelineRow::Message(msg.id.clone()),
             jump_target(
                 mode,
-                state.quote_jump_row(&msg.id),
+                album_items
+                    .unwrap_or(std::slice::from_ref(msg))
+                    .iter()
+                    .find_map(|item| state.quote_jump_row(&item.id)),
                 container(row_widget)
                     .width(Length::Fill)
                     .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
@@ -771,6 +792,7 @@ fn message_row<'a>(
         sender_photo,
         reactors: reactors_panel,
         motion,
+        album,
         quote_jumps,
     } = extras;
     let bubble = message_bubble(
@@ -786,6 +808,7 @@ fn message_row<'a>(
             sender_photo,
             reactors: None,
             motion,
+            album,
             quote_jumps,
         },
     );
@@ -882,6 +905,7 @@ fn message_bubble<'a>(
         sender_photo: _,
         reactors: _,
         motion: _,
+        album,
         quote_jumps,
     } = extras;
     let p = palette(mode);
@@ -892,7 +916,12 @@ fn message_bubble<'a>(
     );
     let is_visual = matches!(
         &msg.content,
-        MessageContent::Media { attachment, .. } if visual_media::is_visual(attachment.kind)
+        MessageContent::Media { attachment, .. }
+            if visual_media::is_visual(attachment.kind) && !view_once::is_view_once(attachment)
+    );
+    let is_view_once = matches!(
+        &msg.content,
+        MessageContent::Media { attachment, .. } if view_once::is_view_once(attachment)
     );
     let link = match &msg.content {
         MessageContent::Link { preview, .. } => Some(preview.as_ref()),
@@ -991,7 +1020,8 @@ fn message_bubble<'a>(
     } else if matches!(
         msg.content,
         MessageContent::Text(_) | MessageContent::Link { .. }
-    ) {
+    ) || is_view_once
+    {
         sections.push(
             container(
                 row![
@@ -1008,7 +1038,10 @@ fn message_bubble<'a>(
             .into(),
         );
     } else if is_visual {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(match album {
+            Some(items) => album::body(mode, items, spinner_frame),
+            None => message_content_view(mode, msg, playback, spinner_frame),
+        });
     } else {
         sections.push(message_content_view(mode, msg, playback, spinner_frame));
         sections.push(
@@ -1260,6 +1293,9 @@ fn media_content_view<'a>(
     (playback, spinner_frame): (NotePlayback<'a>, u8),
 ) -> Element<'a, Message> {
     let p = palette(mode);
+    if view_once::is_view_once(attachment) {
+        return view_once::card(mode, msg, attachment, spinner_frame);
+    }
     let card: Element<'a, Message> = match attachment.kind {
         MediaKind::Image | MediaKind::Video => {
             return visual_media::bubble_body(mode, msg, attachment, caption, spinner_frame);
@@ -1739,6 +1775,8 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
+                album_parent: None,
             }),
             caption: None,
         };
@@ -1751,13 +1789,21 @@ mod tests {
             sender_jid: None,
             origin_chat: None,
         };
-        let loaded = [original];
+        let mut loaded = [original];
         let id = Arc::clone(&loaded[0].id);
         let missing: Arc<str> = Arc::from("not-loaded");
 
         assert_eq!(
             quote_art(&loaded, Some(&quoted(&id, Some(MediaBadge::Image)))),
             QuoteArt::Picture(Path::new("photo.jpg"))
+        );
+        let MessageContent::Media { attachment, .. } = &mut loaded[0].content else {
+            panic!("expected a photo");
+        };
+        attachment.view_once = true;
+        assert_eq!(
+            quote_art(&loaded, Some(&quoted(&id, Some(MediaBadge::Image)))),
+            QuoteArt::None
         );
         assert_eq!(
             quote_art(&loaded, Some(&quoted(&missing, Some(MediaBadge::Image)))),
@@ -1845,6 +1891,8 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
+                album_parent: None,
             }),
             caption: None,
         };
