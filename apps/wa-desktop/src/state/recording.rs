@@ -4,8 +4,7 @@ use crate::backend::capture::{
     CaptureError, ProcessLauncher, VoiceRecording, capture_photo, encode_voice,
 };
 use crate::model::{
-    ChatId, MediaAttachment, MediaDownloadState, MediaKind, MediaQuality, MessageContent, Popup,
-    SendAs,
+    ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup, SendAs,
 };
 use iced::Task;
 use std::path::{Path, PathBuf};
@@ -227,6 +226,8 @@ impl AppState {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
+                album_parent: None,
             }),
             caption: None,
         };
@@ -291,7 +292,7 @@ impl AppState {
                     path,
                     caption,
                     SendAs::Detect,
-                    MediaQuality::Standard,
+                    super::media_send::SendChoice::default(),
                 );
             }
             other => self.camera = other,

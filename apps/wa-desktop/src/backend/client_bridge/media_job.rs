@@ -1,5 +1,6 @@
 use super::BridgeContext;
 use super::dispatch::{off_thread, parse_jid, send_failed, send_options};
+use super::media_album::AlbumRules;
 use super::media_send::{self, LocalMedia, MediaMeta, OutboundMedia};
 use super::send::uploaded_attachment;
 use crate::backend::store::UiCacheStore;
@@ -11,6 +12,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use wacore::proto_helpers::wrap_as_album_child;
 use wacore_binary::Jid;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
@@ -32,13 +34,24 @@ pub(super) struct SentMedia {
 pub(super) trait MediaUploader: Send + Sync {
     fn new_message_id(&self) -> Arc<str>;
 
+    /// `album` names the album parent the sent message joins.
     fn upload_and_send(
         &self,
         to: Jid,
         options: SendOptions,
         upload: (Vec<u8>, MediaType),
         build: BuildMessage,
+        album: Option<wa::MessageKey>,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>>;
+
+    fn album_rules(&self) -> BoxFuture<'_, AlbumRules>;
+
+    fn send_message(
+        &self,
+        to: Jid,
+        options: SendOptions,
+        message: wa::Message,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
 }
 
 impl MediaUploader for Client {
@@ -52,6 +65,7 @@ impl MediaUploader for Client {
         options: SendOptions,
         (bytes, media_type): (Vec<u8>, MediaType),
         build: BuildMessage,
+        album: Option<wa::MessageKey>,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>> {
         Box::pin(async move {
             let upload = self
@@ -59,12 +73,32 @@ impl MediaUploader for Client {
                 .await
                 .map_err(|err| AppError::Media(format!("upload failed: {err}")))?;
             let (message, attachment) = build(upload);
+            let message = match album {
+                Some(parent) => wrap_as_album_child(message, parent),
+                None => message,
+            };
             let request = SendRequest::new(&to, message).with_options(options);
             let sent = self.send(request).await.map_err(send_failed)?;
             Ok(SentMedia {
                 message: sent.message,
                 attachment,
             })
+        })
+    }
+
+    fn album_rules(&self) -> BoxFuture<'_, AlbumRules> {
+        Box::pin(AlbumRules::read(self))
+    }
+
+    fn send_message(
+        &self,
+        to: Jid,
+        options: SendOptions,
+        message: wa::Message,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let request = SendRequest::new(&to, message).with_options(options);
+            self.send(request).await.map(|_| ()).map_err(send_failed)
         })
     }
 }
@@ -77,6 +111,8 @@ pub(super) struct MediaSendJob {
     pub caption: Option<String>,
     pub send_as: SendAs,
     pub quality: MediaQuality,
+    pub view_once: bool,
+    pub album: Option<wa::MessageKey>,
 }
 
 #[derive(Clone)]
@@ -97,7 +133,7 @@ impl MediaSendDeps {
 
 impl BridgeContext {
     pub(super) fn start_media_send(&mut self, job: MediaSendJob) {
-        let Some(client) = self.client.clone() else {
+        let Some(deps) = self.media_send_deps() else {
             self.emit(BackendEvent::MessageSendFailed {
                 chat_id: job.chat_id,
                 temp_id: job.temp_id,
@@ -105,13 +141,17 @@ impl BridgeContext {
             });
             return;
         };
-        let deps = MediaSendDeps {
+        self.spawn_media_send(job, deps);
+    }
+
+    pub(super) fn media_send_deps(&self) -> Option<MediaSendDeps> {
+        let client = self.client.clone()?;
+        Some(MediaSendDeps {
             own_jid: Arc::from(self.own_jid_string().unwrap_or_else(|| "me".to_string())),
             uploader: client,
             store: self.store.clone(),
             evt_tx: self.evt_tx.clone(),
-        };
-        self.spawn_media_send(job, deps);
+        })
     }
 
     pub(super) fn spawn_media_send(&mut self, job: MediaSendJob, deps: MediaSendDeps) {
@@ -123,7 +163,7 @@ impl BridgeContext {
 /// The message id is fixed before the upload starts and the bubble takes it
 /// at once, so a receipt that races the end of the send still finds its row.
 /// A retry keeps the id of the attempt that never reached the server.
-async fn send_media_job(job: MediaSendJob, deps: MediaSendDeps) {
+pub(super) async fn send_media_job(job: MediaSendJob, deps: MediaSendDeps) {
     let message_id = if is_optimistic_id(&job.temp_id) {
         deps.uploader.new_message_id()
     } else {
@@ -169,11 +209,14 @@ async fn deliver(
         job,
         deps,
         (Arc::clone(&message_id), timestamp),
-        meta.describe(media_send::local_attachment(
-            &job.path,
-            job.send_as,
-            Some(bytes.len() as u64),
-        )),
+        MediaAttachment {
+            view_once: job.view_once,
+            ..meta.describe(media_send::local_attachment(
+                &job.path,
+                job.send_as,
+                Some(bytes.len() as u64),
+            ))
+        },
         ReceiptStatus::Pending,
     );
     let store = deps.store.clone();
@@ -205,6 +248,7 @@ async fn deliver(
             options,
             (bytes, media_type),
             outbound_builder(job, kind, mime_type, meta),
+            job.album.clone(),
         )
         .await
         .map_err(|err| (err, Arc::clone(&message_id)))?;
@@ -243,15 +287,23 @@ fn outbound_builder(
     mime_type: String,
     meta: MediaMeta,
 ) -> BuildMessage {
-    let (path, caption) = (job.path.clone(), job.caption.clone());
+    let (path, caption, view_once) = (job.path.clone(), job.caption.clone(), job.view_once);
     Box::new(move |upload| {
-        let attachment = meta.describe(uploaded_attachment(kind, &mime_type, &upload, path));
+        let attachment = MediaAttachment {
+            view_once,
+            ..meta.describe(uploaded_attachment(kind, &mime_type, &upload, path))
+        };
         let file_name = attachment
             .file_name
             .clone()
             .unwrap_or_else(|| "attachment".to_string());
         let proto = OutboundMedia::new(kind, &mime_type, &file_name, caption.as_deref(), &meta)
             .into_message(upload);
+        let proto = if view_once {
+            media_send::as_view_once(proto)
+        } else {
+            proto
+        };
         (proto, attachment)
     })
 }
@@ -272,7 +324,14 @@ fn own_message(
         from_me: true,
         timestamp,
         content: MessageContent::Media {
-            attachment: Box::new(attachment),
+            attachment: Box::new(MediaAttachment {
+                album_parent: job
+                    .album
+                    .as_ref()
+                    .and_then(|parent| parent.id.as_deref())
+                    .map(Arc::from),
+                ..attachment
+            }),
             caption: job.caption.clone(),
         },
         receipt,

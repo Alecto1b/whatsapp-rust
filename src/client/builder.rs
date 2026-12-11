@@ -1854,6 +1854,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watched_int_ab_props_are_readable() {
+        use wacore::iq::abprops::web::{
+            ALBUM_V2_MIN_ITEMS_TO_SEND_ALBUM_WITH_CAPTION,
+            ALBUM_V2_MIN_ITEMS_TO_SEND_AS_ALBUM_ENABLED,
+        };
+
+        let client = complete_builder()
+            .await
+            .with_watched_ab_props([
+                ALBUM_V2_MIN_ITEMS_TO_SEND_AS_ALBUM_ENABLED,
+                ALBUM_V2_MIN_ITEMS_TO_SEND_ALBUM_WITH_CAPTION,
+            ])
+            .build()
+            .await
+            .expect("build")
+            .into_client();
+        assert_eq!(
+            client
+                .ab_prop_int(ALBUM_V2_MIN_ITEMS_TO_SEND_AS_ALBUM_ENABLED)
+                .await,
+            None
+        );
+
+        client
+            .ab_props()
+            .apply_props(
+                false,
+                [
+                    (ALBUM_V2_MIN_ITEMS_TO_SEND_AS_ALBUM_ENABLED.code, "6".into()),
+                    (
+                        ALBUM_V2_MIN_ITEMS_TO_SEND_ALBUM_WITH_CAPTION.code,
+                        "many".into(),
+                    ),
+                ]
+                .into_iter(),
+            )
+            .await;
+        assert_eq!(
+            client
+                .ab_prop_int(ALBUM_V2_MIN_ITEMS_TO_SEND_AS_ALBUM_ENABLED)
+                .await,
+            Some(6)
+        );
+        assert_eq!(
+            client
+                .ab_prop_int(ALBUM_V2_MIN_ITEMS_TO_SEND_ALBUM_WITH_CAPTION)
+                .await,
+            None
+        );
+        client.signal_shutdown_sync();
+    }
+
+    #[tokio::test]
     async fn history_sync_admission_reaches_the_built_client() {
         let decisions = Arc::new(AtomicUsize::new(0));
         let client = complete_builder()

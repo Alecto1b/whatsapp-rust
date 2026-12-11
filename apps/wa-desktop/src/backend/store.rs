@@ -2747,6 +2747,22 @@ pub fn extract_proto_message(
     let Some(content) = content else {
         return ExtractedProtoAction::Ignore;
     };
+    let content = match (content, album_parent(message)) {
+        (
+            MessageContent::Media {
+                attachment,
+                caption,
+            },
+            Some(parent),
+        ) => MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                album_parent: Some(parent),
+                ..*attachment
+            }),
+            caption,
+        },
+        (content, _) => content,
+    };
 
     let is_forwarded = ctx_info.is_some_and(|ctx| {
         ctx.is_forwarded.unwrap_or(false) || ctx.forwarding_score.unwrap_or(0) > 0
@@ -2770,6 +2786,44 @@ pub fn extract_proto_message(
         quoted,
         reactions: Vec::new(),
     }))
+}
+
+/// The `albumMessage` a photo or video names as its parent. The association
+/// sits on whichever wrapper the sender put the `MessageContextInfo` on.
+fn album_parent(message: &wa::Message) -> Option<Arc<str>> {
+    fn inner(layer: &wa::Message) -> Option<&wa::Message> {
+        layer
+            .device_sent_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .or_else(|| {
+                layer
+                    .associated_child_message
+                    .as_option()
+                    .and_then(|wrapper| wrapper.message.as_option())
+            })
+    }
+    std::iter::successors(Some(message), |layer| inner(layer))
+        .take(waproto::protobuf::RECURSION_LIMIT as usize)
+        .find_map(|layer| {
+            let association = layer
+                .message_context_info
+                .as_option()?
+                .message_association
+                .as_option()?;
+            if association.association_type
+                != Some(wa::message_association::AssociationType::MEDIA_ALBUM)
+            {
+                return None;
+            }
+            association
+                .parent_message_key
+                .as_option()?
+                .id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(Arc::from)
+        })
 }
 
 fn extract_web_message_info(
@@ -2977,6 +3031,8 @@ fn extract_content_and_context(
             media_key: img.media_key.clone(),
             file_sha256: img.file_sha256.clone(),
             file_enc_sha256: img.file_enc_sha256.clone(),
+            view_once: img.view_once == Some(true),
+            album_parent: None,
         };
         return (
             Some(MessageContent::Media {
@@ -3010,6 +3066,8 @@ fn extract_content_and_context(
             media_key: vid.media_key.clone(),
             file_sha256: vid.file_sha256.clone(),
             file_enc_sha256: vid.file_enc_sha256.clone(),
+            view_once: vid.view_once == Some(true),
+            album_parent: None,
         };
         return (
             Some(MessageContent::Media {
@@ -3045,6 +3103,8 @@ fn extract_content_and_context(
             media_key: aud.media_key.clone(),
             file_sha256: aud.file_sha256.clone(),
             file_enc_sha256: aud.file_enc_sha256.clone(),
+            view_once: aud.view_once == Some(true),
+            album_parent: None,
         };
         return (
             Some(MessageContent::Media {
@@ -3075,6 +3135,8 @@ fn extract_content_and_context(
             media_key: doc.media_key.clone(),
             file_sha256: doc.file_sha256.clone(),
             file_enc_sha256: doc.file_enc_sha256.clone(),
+            view_once: false,
+            album_parent: None,
         };
         return (
             Some(MessageContent::Media {
@@ -3105,6 +3167,8 @@ fn extract_content_and_context(
             media_key: stk.media_key.clone(),
             file_sha256: stk.file_sha256.clone(),
             file_enc_sha256: stk.file_enc_sha256.clone(),
+            view_once: false,
+            album_parent: None,
         };
         return (
             Some(MessageContent::Media {
@@ -3287,6 +3351,8 @@ mod tests {
             media_key: None,
             file_sha256: None,
             file_enc_sha256: None,
+            view_once: false,
+            album_parent: None,
         };
         let mut message = sample_msg(chat, "m1", 100, true, "");
         message.content = MessageContent::Media {
@@ -3569,6 +3635,8 @@ mod tests {
                     media_key: None,
                     file_sha256: None,
                     file_enc_sha256: None,
+                    view_once: false,
+                    album_parent: None,
                 }),
                 caption: Some("Architecture".to_string()),
             },
@@ -3650,6 +3718,68 @@ mod tests {
             .search_messages_in_chat(&chat_id, "history", 10)
             .unwrap();
         assert_eq!(search.len(), 1);
+    }
+
+    #[test]
+    fn album_children_keep_their_parent_through_the_cache() {
+        let chat = "15550100001@s.whatsapp.net";
+        let mut parent = wa::MessageKey::default();
+        parent.remote_jid = Some(chat.to_string());
+        parent.id = Some("album-parent-1".to_string());
+        let photo = {
+            let mut image = wa::message::ImageMessage::default();
+            image.mimetype = Some("image/jpeg".to_string());
+            let mut message = wa::Message::default();
+            message.image_message = waproto::protobuf::MessageField::some(image);
+            message
+        };
+        let child = wacore::proto_helpers::wrap_as_album_child(photo.clone(), parent);
+        let from_other_device = {
+            let mut sent = wa::message::DeviceSentMessage::default();
+            sent.destination_jid = Some(chat.to_string());
+            sent.message = waproto::protobuf::MessageField::some(child.clone());
+            let mut message = wa::Message::default();
+            message.device_sent_message = waproto::protobuf::MessageField::some(sent);
+            message
+        };
+        let extract = |id: &str, message: &wa::Message| {
+            let meta = ProtoMessageMeta {
+                chat_id: ChatId::new(chat),
+                message_id: Arc::from(id),
+                sender_jid: Arc::from(chat),
+                sender_name: Arc::from("Maya"),
+                from_me: false,
+                timestamp: 1_700_000_000,
+                receipt: ReceiptStatus::Delivered,
+                is_starred: false,
+            };
+            match extract_proto_message(meta, message) {
+                ExtractedProtoAction::Message(message) => *message,
+                other => panic!("expected a message, got {other:?}"),
+            }
+        };
+        let store = UiCacheStore::open_in_memory().unwrap();
+        for (id, message) in [
+            ("child", &child),
+            ("device-sent", &from_other_device),
+            ("loose", &photo),
+        ] {
+            store.upsert_message(&extract(id, message), false).unwrap();
+        }
+
+        let (stored, _) = store.query_messages(&ChatId::new(chat), None, 10).unwrap();
+        let parent_of = |id: &str| {
+            stored
+                .iter()
+                .find(|msg| msg.id.as_ref() == id)
+                .and_then(|msg| match &msg.content {
+                    MessageContent::Media { attachment, .. } => attachment.album_parent.clone(),
+                    _ => None,
+                })
+        };
+        assert_eq!(parent_of("child").as_deref(), Some("album-parent-1"));
+        assert_eq!(parent_of("device-sent").as_deref(), Some("album-parent-1"));
+        assert_eq!(parent_of("loose"), None);
     }
 
     #[test]

@@ -123,6 +123,58 @@ fn replying_from_the_viewer_closes_it_and_quotes_the_photo() {
     ));
 }
 
+fn video_message(template: &UiMessage, id: &str, path: &Path) -> UiMessage {
+    let mut message = photo_message(template, id, path);
+    if let MessageContent::Media { attachment, .. } = &mut message.content {
+        attachment.kind = crate::model::MediaKind::Video;
+        attachment.local_path = None;
+    }
+    message
+}
+
+#[test]
+fn an_album_opened_from_its_count_steps_through_every_photo_and_video() {
+    use crate::state::video::VideoAction;
+    let dir = temp_dir("viewer-album");
+    let mut state = demo_state_with("viewer-album", ThemeMode::Dark, true);
+    let template = state.messages[0].clone();
+    let album = ["a1", "a2", "a3", "a4", "a5"].map(|id| {
+        let path = photo(&dir, &format!("{id}.png"));
+        match id {
+            "a2" | "a4" => video_message(&template, id, &dir.join(format!("{id}.mp4"))),
+            _ => photo_message(&template, id, &path),
+        }
+    });
+    state.messages.extend(album);
+
+    open(&mut state, "a1");
+    let reached: Vec<String> = (0..5)
+        .map(|_| {
+            let id = shown(&state).unwrap_or_default().to_string();
+            let _ = state.update(Message::Shortcut(Shortcut::MediaNext));
+            id
+        })
+        .collect();
+    assert_eq!(reached, ["a1", "a2", "a3", "a4", "a5"]);
+
+    act(&mut state, ViewerAction::Step(-1));
+    act(&mut state, ViewerAction::ToggleZoom);
+    assert_eq!(shown(&state), Some("a4"));
+    assert!(!state.media_viewer.as_ref().is_some_and(|v| v.zoomed));
+    let saved = state
+        .media_viewer
+        .as_ref()
+        .and_then(|viewer| viewer.current())
+        .and_then(|item| item.saved_file());
+    assert_eq!(saved, None, "a video not downloaded has nothing to save");
+
+    act(
+        &mut state,
+        ViewerAction::Then(Box::new(Message::Video(VideoAction::Open(Arc::from("a4"))))),
+    );
+    assert!(state.media_viewer.is_none());
+}
+
 #[test]
 fn a_photo_whose_file_is_gone_is_left_out_of_the_viewer() {
     let mut state = chat_with_photos("viewer-missing");
@@ -150,4 +202,90 @@ fn switching_chats_closes_the_viewer() {
         crate::state::demo_seed::CHAT_OWEN,
     )));
     assert!(state.media_viewer.is_none());
+}
+
+#[test]
+fn an_album_opens_on_a_cold_photo_keeps_its_order_and_refreshes_in_place() {
+    let mut state = chat_with_photos("viewer-cold-album");
+    let dir = temp_dir("viewer-cold-album-files");
+    let template = state.messages[0].clone();
+    let mut cold = photo_message(&template, "cold-first", &dir.join("cold.png"));
+    let MessageContent::Media { attachment, .. } = &mut cold.content else {
+        panic!("a photo message");
+    };
+    attachment.local_path = None;
+    attachment.thumb_path = None;
+    attachment.download_state = crate::model::MediaDownloadState::RemoteAvailable;
+
+    let mut video = photo_message(&template, "mixed-video", &dir.join("clip.mp4"));
+    let MessageContent::Media { attachment, .. } = &mut video.content else {
+        panic!("a video message");
+    };
+    attachment.local_path = None;
+    state.messages.extend([cold, video]);
+    act(
+        &mut state,
+        ViewerAction::OpenAlbum {
+            message_ids: ["cold-first", "mixed-video", "one", "two", "three"]
+                .map(Arc::from)
+                .to_vec(),
+        },
+    );
+
+    assert_eq!(shown(&state), Some("cold-first"));
+    assert!(matches!(
+        state
+            .media_viewer
+            .as_ref()
+            .unwrap()
+            .current()
+            .unwrap()
+            .shown,
+        super::Shown::PhotoPending
+    ));
+    assert_eq!(state.media_viewer.as_ref().unwrap().items.len(), 5);
+    for expected in ["mixed-video", "one", "two", "three"] {
+        act(&mut state, ViewerAction::Step(1));
+        assert_eq!(shown(&state), Some(expected));
+    }
+    act(&mut state, ViewerAction::Show(0));
+
+    let file = photo(&dir, "downloaded.png");
+    state.patch_viewer_media_ready(&template.chat_id, "cold-first", &file, None);
+    assert_eq!(shown(&state), Some("cold-first"));
+    assert_eq!(
+        state
+            .media_viewer
+            .as_ref()
+            .unwrap()
+            .current()
+            .unwrap()
+            .saved_file(),
+        Some(file.as_path())
+    );
+}
+
+#[test]
+fn a_view_once_item_with_a_cached_file_is_excluded_from_album_navigation() {
+    let mut state = chat_with_photos("album-view-once");
+    let private = state
+        .messages
+        .iter_mut()
+        .find(|message| message.id.as_ref() == "two")
+        .unwrap();
+    let MessageContent::Media { attachment, .. } = &mut private.content else {
+        panic!("expected a photo")
+    };
+    attachment.view_once = true;
+    open(&mut state, "two");
+    assert!(state.media_viewer.is_none());
+    act(
+        &mut state,
+        ViewerAction::OpenAlbum {
+            message_ids: ["one", "two", "three"].map(Arc::from).to_vec(),
+        },
+    );
+    assert_eq!(shown(&state), Some("one"));
+    act(&mut state, ViewerAction::Step(1));
+    assert_eq!(shown(&state), Some("three"));
 }

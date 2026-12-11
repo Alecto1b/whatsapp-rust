@@ -59,14 +59,18 @@ impl Live {
 
     fn sends(&self) -> Vec<(PathBuf, Option<String>, MediaQuality)> {
         std::iter::from_fn(|| self.commands.try_recv().ok())
-            .filter_map(|cmd| match cmd {
+            .flat_map(|cmd| match cmd {
                 BackendCommand::SendMediaFile {
                     path,
                     caption,
                     quality,
                     ..
-                } => Some((path, caption, quality)),
-                _ => None,
+                } => vec![(path, caption, quality)],
+                BackendCommand::SendMediaFiles { files, .. } => files
+                    .into_iter()
+                    .map(|file| (file.path, file.caption, file.quality))
+                    .collect(),
+                _ => Vec::new(),
             })
             .collect()
     }
@@ -291,6 +295,51 @@ fn a_file_dropped_on_an_open_chat_starts_loading_its_preview() {
 
 fn prompt(live: &Live) -> Option<PreviewPrompt> {
     live.state.active_attach_preview().and_then(|p| p.prompt)
+}
+
+#[test]
+fn view_once_is_explained_the_first_time_and_goes_out_with_that_photo_only() {
+    let mut live = live_chat("preview_view_once");
+    let once = live.photo("once.png", (40, 30));
+    let kept = live.photo("kept.png", (40, 30));
+    let notes = live.dir.join("notes.pdf");
+    std::fs::write(&notes, b"%PDF").expect("write document");
+    live.load(
+        SendAs::Detect,
+        vec![once.clone(), kept.clone(), notes.clone()],
+    );
+
+    live.act(PreviewAction::ToggleViewOnce);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::ViewOnceIntro));
+    live.act(PreviewAction::KeepEditing);
+    live.act(PreviewAction::ToggleViewOnce);
+    live.act(PreviewAction::ToggleViewOnce);
+    assert_eq!(prompt(&live), None, "the explanation shows only once");
+    live.act(PreviewAction::Select(2));
+    live.act(PreviewAction::ToggleViewOnce);
+    live.act(PreviewAction::Send);
+
+    let Some(BackendCommand::SendMediaFiles { files, .. }) =
+        std::iter::from_fn(|| live.commands.try_recv().ok())
+            .find(|command| matches!(command, BackendCommand::SendMediaFiles { .. }))
+    else {
+        panic!("expected a batch of three files");
+    };
+    let sent: Vec<_> = files
+        .into_iter()
+        .map(|file| (file.path, file.view_once))
+        .collect();
+    assert_eq!(sent, vec![(once, true), (kept, false), (notes, false)]);
+    let pending_view_once = live
+        .state
+        .messages
+        .iter()
+        .filter(|m| {
+            matches!(&m.content, crate::model::MessageContent::Media { attachment, .. }
+                if attachment.view_once)
+        })
+        .count();
+    assert_eq!(pending_view_once, 1);
 }
 
 #[test]

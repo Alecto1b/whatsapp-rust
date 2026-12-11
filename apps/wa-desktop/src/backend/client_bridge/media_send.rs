@@ -4,6 +4,7 @@ use crate::model::{
     AppError, MediaAttachment, MediaDownloadState, MediaKind, MediaQuality, SendAs,
 };
 use std::path::Path;
+use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::media::{
@@ -89,6 +90,8 @@ pub(crate) fn local_attachment(
         media_key: None,
         file_sha256: None,
         file_enc_sha256: None,
+        view_once: false,
+        album_parent: None,
     }
 }
 
@@ -282,6 +285,24 @@ fn sized(message: wa::Message, size: Option<(u32, u32)>) -> wa::Message {
     message
 }
 
+/// WA Web flags the media itself, drops its preview and wraps it in `viewOnceMessage`.
+pub(super) fn as_view_once(message: wa::Message) -> wa::Message {
+    let mut inner = message;
+    if let Some(image) = inner.image_message.as_option_mut() {
+        image.view_once = Some(true);
+        image.jpeg_thumbnail = None;
+    }
+    if let Some(video) = inner.video_message.as_option_mut() {
+        video.view_once = Some(true);
+        video.jpeg_thumbnail = None;
+    }
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    let mut outer = wa::Message::default();
+    outer.view_once_message = MessageField::some(wrapper);
+    outer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,6 +410,50 @@ mod tests {
         assert_eq!((image.width, image.height), (Some(720), Some(1280)));
         let video = video.video_message.as_option().expect("video");
         assert_eq!((video.width, video.height), (Some(1920), Some(1080)));
+    }
+
+    #[test]
+    fn a_view_once_photo_is_wrapped_flagged_and_sent_without_its_preview() {
+        let mut photo = wa::message::ImageMessage::default();
+        photo.jpeg_thumbnail = Some(THUMB.to_vec());
+        photo.caption = Some("once".to_string());
+        let mut message = wa::Message::default();
+        message.image_message = MessageField::some(photo);
+
+        let sent = as_view_once(message);
+
+        assert!(sent.image_message.as_option().is_none());
+        let inner = sent
+            .view_once_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .and_then(|inner| inner.image_message.as_option())
+            .expect("wrapped photo");
+        assert_eq!(inner.view_once, Some(true));
+        assert_eq!(inner.jpeg_thumbnail, None);
+        assert_eq!(inner.caption.as_deref(), Some("once"));
+    }
+
+    #[test]
+    fn a_view_once_video_is_wrapped_flagged_and_sent_without_its_preview() {
+        let mut clip = wa::message::VideoMessage::default();
+        clip.jpeg_thumbnail = Some(THUMB.to_vec());
+        clip.seconds = Some(12);
+        let mut message = wa::Message::default();
+        message.video_message = MessageField::some(clip);
+
+        let sent = as_view_once(message);
+
+        assert!(sent.video_message.as_option().is_none());
+        let inner = sent
+            .view_once_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .and_then(|inner| inner.video_message.as_option())
+            .expect("wrapped video");
+        assert_eq!(inner.view_once, Some(true));
+        assert_eq!(inner.jpeg_thumbnail, None);
+        assert_eq!(inner.seconds, Some(12));
     }
 
     #[test]
