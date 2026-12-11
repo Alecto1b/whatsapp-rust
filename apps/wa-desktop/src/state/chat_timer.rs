@@ -1,6 +1,6 @@
 use super::AppState;
 use crate::backend::api::{DisappearingTimer, FeatureCommand};
-use crate::model::ChatId;
+use crate::model::{BackendCommand, ChatId};
 
 impl AppState {
     /// The timer of the open chat, when it is one WhatsApp Web lets the user pick.
@@ -30,8 +30,19 @@ impl AppState {
             self.chat_timer_changed(&chat_id, timer);
             return;
         }
-        self.pending_chat_timers.insert(chat_id.clone(), timer);
-        self.send_feature(FeatureCommand::SetChatTimer { chat_id, timer });
+        let command = BackendCommand::Feature(Box::new(FeatureCommand::SetChatTimer {
+            chat_id: chat_id.clone(),
+            timer,
+        }));
+        if !self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.try_send(command))
+        {
+            self.toast_error = Some("Couldn't send the timer change. Try again.".into());
+            return;
+        }
+        self.pending_chat_timers.insert(chat_id, timer);
     }
 
     /// The timer the user picked for the open chat that WhatsApp has not confirmed yet.
@@ -144,6 +155,26 @@ mod tests {
                     if matches!(**feature, FeatureCommand::SetChatTimer { .. }))
             })
             .count()
+    }
+
+    #[test]
+    fn closed_timer_queue_keeps_the_current_timer_and_allows_retry() {
+        let (mut state, commands) = live_owen_timer("chat-timer-closed");
+        let owen = ChatId::from(CHAT_OWEN);
+        commands.close();
+
+        state.set_chat_timer(owen.clone(), DisappearingTimer::Day);
+
+        assert_eq!(state.active_chat_timer(), Some(DisappearingTimer::Off));
+        assert_eq!(state.pending_chat_timer(), None);
+        assert!(state.toast_error.is_some());
+
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir("chat-timer-retry")).expect("backend");
+        state.backend = Some(backend);
+        state.set_chat_timer(owen, DisappearingTimer::Day);
+        assert_eq!(timer_requests(&commands), 1);
+        assert_eq!(state.pending_chat_timer(), Some(DisappearingTimer::Day));
     }
 
     #[test]
