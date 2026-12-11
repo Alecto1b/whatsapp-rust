@@ -30,6 +30,7 @@ impl super::AppState {
         self.channels.clear();
         self.communities.clear();
         self.starred_messages.clear();
+        self.pins = super::pins::Pins::default();
         self.library = Library::default();
         self.profile_name_draft.clear();
         self.profile_about_draft.clear();
@@ -68,6 +69,7 @@ mod tests {
         assert!(!state.chats.is_empty());
         assert!(!state.messages.is_empty());
         assert!(!state.statuses.is_empty());
+        assert!(!state.pins.by_chat.is_empty());
 
         let _ = state.update(Message::BackendEvent(Box::new(
             BackendEvent::AccountRemoved,
@@ -77,6 +79,10 @@ mod tests {
         assert!(state.messages.is_empty());
         assert!(state.statuses.is_empty());
         assert!(state.starred_messages.is_empty());
+        assert!(
+            state.pins.by_chat.is_empty(),
+            "pinned messages are copies of the account's messages"
+        );
         assert!(state.channels.is_empty());
         assert!(state.library.contacts.is_empty());
         assert_eq!(state.active_chat_id, None);
