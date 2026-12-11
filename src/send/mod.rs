@@ -2045,6 +2045,8 @@ impl Client {
             );
         }
 
+        // WA Web marks a status revoke `edit="7"`, as the retry resend already does.
+        let edit = EditAttribute::infer_from_message(&message);
         let prepared = match wacore::send::prepare_group_stanza(
             &*self.runtime,
             &mut stores,
@@ -2061,7 +2063,7 @@ impl Client {
                 distribution_targets: skdm_target_devices,
                 distribution_policy: wacore::send::SenderKeyDistributionPolicy::BestEffort,
                 phash_devices: None,
-                edit: None,
+                edit: edit.as_ref(),
                 extra_nodes: &extra_stanza_nodes,
                 pre_encoded: shared_content.as_deref().map(Vec::as_slice),
             },
@@ -2096,7 +2098,7 @@ impl Client {
                             distribution_policy:
                                 wacore::send::SenderKeyDistributionPolicy::BestEffort,
                             phash_devices: None,
-                            edit: None,
+                            edit: edit.as_ref(),
                             extra_nodes: &extra_stanza_nodes,
                             pre_encoded: shared_content.as_deref().map(Vec::as_slice),
                         },
