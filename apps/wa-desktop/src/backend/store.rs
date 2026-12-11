@@ -22,6 +22,7 @@ use waproto::whatsapp as wa;
 mod business;
 mod chat_settings;
 mod extras;
+mod hidden_statuses;
 mod identity;
 mod link_preview;
 mod reactions;
@@ -29,6 +30,7 @@ mod reactions;
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
 };
+pub use hidden_statuses::StatusChange;
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
@@ -557,6 +559,7 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(hidden_statuses::HIDDEN_STATUSES_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,

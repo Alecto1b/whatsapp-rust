@@ -17,6 +17,9 @@ impl BridgeContext {
     async fn run_feature(&self, command: FeatureCommand) -> Result<(), AppError> {
         match command {
             FeatureCommand::Forward { sources, targets } => self.forward(sources, targets).await,
+            FeatureCommand::SetStatusHidden { author, hidden } => {
+                self.set_status_hidden(author, hidden).await
+            }
             FeatureCommand::SendContacts { chat_id, contacts } => {
                 self.send_contacts(chat_id, contacts).await
             }

@@ -6,11 +6,12 @@ use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
     AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
-    ThemeMode, UiMessage,
+    MediaKind, MessageContent, NavTab, Popup, QuotedMessage, ReceiptStatus, RightDrawerMode,
+    SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
+use crate::state::hidden_statuses::StatusHideAction;
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
@@ -585,7 +586,7 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             "preview_caption_emoji",
             SendAs::Detect,
             vec![files.join("landscape.png")],
-            Some(Message::TogglePopup(crate::model::Popup::CaptionEmoji)),
+            Some(Message::TogglePopup(Popup::CaptionEmoji)),
         ),
     ];
     for (name, send_as, paths, then) in cases {
@@ -603,6 +604,47 @@ fn attach_preview_snapshots(dir: &Path, size: (u32, u32)) {
             let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
             render_png(&state, size, &path).expect("render");
         }
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_hidden_status_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme, name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let mut state = sized_demo_state("parity_hidden_status", theme, false, size);
+        let _ = state.update(Message::Motion(MotionAction::SetReduced(true)));
+        let _ = state.update(Message::SelectNavTab(NavTab::Status));
+        let Some(author) = state.statuses.first().map(|s| Arc::clone(&s.author_jid)) else {
+            return;
+        };
+        let _ = state.update(Message::StatusHide(StatusHideAction::Hide(author)));
+        let shot = |state: &AppState, case: &str| {
+            let path = dir.join(format!("{case}_{}x{}_{name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        shot(&state, "status_hidden_folded");
+        let _ = state.update(Message::StatusHide(StatusHideAction::ToggleSection));
+        shot(&state, "status_hidden_open");
+
+        let Some((id, other)) = state
+            .statuses
+            .get(1)
+            .map(|s| (Arc::clone(&s.id), Arc::clone(&s.author_jid)))
+        else {
+            return;
+        };
+        let _ = state.update(Message::SelectStatus(id));
+        let _ = state.update(Message::TogglePopup(Popup::StatusMenu));
+        shot(&state, "status_viewer_menu");
+        let _ = state.update(Message::StatusHide(StatusHideAction::Ask(other)));
+        shot(&state, "status_hide_confirm");
     }
 }
 

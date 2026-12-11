@@ -31,6 +31,7 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod hidden_statuses;
 mod inbound;
 mod media_job;
 #[cfg(test)]
@@ -87,6 +88,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::PinUpdate,
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
+    EventKind::UserStatusMuteUpdate,
     EventKind::LockChatUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
@@ -254,6 +256,8 @@ impl BridgeContext {
         if let Err(err) = self.learn_lid_numbers().await {
             log::warn!("could not resolve chat names: {err}");
         }
+        // After learning, since a new link can change who is hidden.
+        self.emit_hidden_statuses().await;
         if let Err(err) = self.learn_business_names().await {
             log::warn!("could not look up business names: {err}");
         }
@@ -809,6 +813,7 @@ impl BridgeContext {
                 };
                 self.emit(BackendEvent::PresenceUpdated { chat_id, presence });
             }
+            Event::UserStatusMuteUpdate(upd) => self.apply_status_mute(upd).await,
             Event::ArchiveUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let archived = upd.action.archived.unwrap_or(false);
