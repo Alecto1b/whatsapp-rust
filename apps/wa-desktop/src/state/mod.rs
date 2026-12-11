@@ -1910,12 +1910,21 @@ impl AppState {
             return;
         }
 
+        let command = BackendCommand::DownloadMedia {
+            chat_id: chat_id.clone(),
+            message_id: Arc::clone(&message_id),
+        };
+        // A command rejected before reaching the bridge cannot produce MediaFailed.
+        if !self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.try_send(command))
+        {
+            self.toast_error = Some("Couldn't start the download. Try again.".into());
+            return;
+        }
         self.with_chat_window(|win| {
             win.patch_media_downloading(&chat_id, message_id.as_ref());
-        });
-        self.send_backend(BackendCommand::DownloadMedia {
-            chat_id,
-            message_id,
         });
     }
 

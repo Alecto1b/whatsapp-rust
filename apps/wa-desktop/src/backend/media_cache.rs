@@ -160,6 +160,7 @@ pub struct MediaCache {
     thumbs_dir: PathBuf,
     avatars_dir: PathBuf,
     lru: Arc<Mutex<MediaImageLru>>,
+    attachment_writer: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +188,7 @@ impl MediaCache {
             thumbs_dir,
             avatars_dir,
             lru: Arc::new(Mutex::new(MediaImageLru::new(MEDIA_LRU_BUDGET_BYTES))),
+            attachment_writer: Default::default(),
         })
     }
 
@@ -239,6 +241,9 @@ impl MediaCache {
         message_id: &str,
         attachment: &MediaAttachment,
     ) -> Result<DownloadedMedia, AppError> {
+        // Manual Downloads and Forward share the same final and partial
+        // filenames. Serialize them before testing or updating the cache.
+        let _writer = self.attachment_writer.lock().await;
         let ext = extension_for_mime(&attachment.mime_type, attachment.kind);
         let safe_stem = format!(
             "{}_{}",

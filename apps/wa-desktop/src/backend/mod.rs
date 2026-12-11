@@ -125,8 +125,16 @@ impl BackendHandle {
     }
 
     pub fn send(&self, cmd: BackendCommand) {
-        if let Err(err) = self.cmd_tx.try_send(cmd) {
-            log::warn!("backend command channel dropped/full: {err}");
+        self.try_send(cmd);
+    }
+
+    pub(crate) fn try_send(&self, cmd: BackendCommand) -> bool {
+        match self.cmd_tx.try_send(cmd) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("backend command channel dropped/full: {err}");
+                false
+            }
         }
     }
 
