@@ -25,9 +25,9 @@ fn recorder(label: &str) -> Recorder {
     let mut state = demo_state(label);
     let log = Arc::new(Mutex::new(Vec::new()));
     let launcher: Arc<dyn ProcessLauncher> = Arc::new(FakeLauncher {
-        missing: Vec::new(),
         pcm: vec![1; SECOND_OF_AUDIO],
         log: Arc::clone(&log),
+        ..FakeLauncher::default()
     });
     state.set_process_launcher(Arc::clone(&launcher));
     let decoder = FakeDecoder::default();
