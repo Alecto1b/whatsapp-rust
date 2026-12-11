@@ -526,7 +526,7 @@ required-features = ["bench-harness"]
 
 # Both locked versions panic on some bidirectional text. Each copy differs from
 # upstream only in the fix: `ShapeLine::build` and `reorder` in cosmic-text, the
-# caret position in iced_graphics' `text/editor.rs`. Drop a copy once a usable
+# editor caret in iced_graphics' `text/editor.rs`. Drop a copy once a usable
 # release no longer panics.
 [patch.crates-io]
 cosmic-text = { path = "vendor/cosmic-text" }

@@ -628,6 +628,12 @@ impl editor::Editor for Editor {
             }
 
             internal.editor.shape_as_needed(font_system.raw(), false);
+
+            // `selection` needs the caret line laid out, and an edit made while
+            // it is scrolled out of view leaves it without a layout.
+            let caret_line = internal.editor.cursor().line;
+            let _ = buffer_mut_from_editor(&mut internal.editor)
+                .line_layout(font_system.raw(), caret_line);
         });
     }
 

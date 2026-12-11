@@ -4,11 +4,11 @@ use iced::advanced::graphics::text::Editor;
 use iced::advanced::graphics::text::cosmic_text::{
     Attrs, Buffer, FontSystem, Metrics, Shaping, Wrap,
 };
-use iced::advanced::text::editor::{Action, Editor as _, Motion, Selection};
+use iced::advanced::text::editor::{Action, Edit, Editor as _, Motion, Selection};
 use iced::advanced::text::highlighter::PlainText;
 use iced::advanced::text::{LineHeight, Wrapping};
 use iced::widget::{column, rich_text, span, text, text_editor, text_input};
-use iced::{Element, Font, Never, Pixels, Size};
+use iced::{Element, Font, Never, Pixels, Point, Size};
 use iced_test::Simulator;
 
 const SEPARATORS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
@@ -97,22 +97,55 @@ fn text_carrying_many_direction_marks_lays_out_in_every_widget() {
     assert_lays_out(&deeply_nested_texts());
 }
 
+fn lay_out_editor(editor: &mut Editor, height: f32) {
+    editor.update(
+        Size::new(200.0, height),
+        Font::DEFAULT,
+        Pixels(14.0),
+        LineHeight::default(),
+        Wrapping::Word,
+        &mut PlainText,
+    );
+}
+
+fn caret(editor: &Editor) -> Point {
+    match editor.selection() {
+        Selection::Caret(point) => point,
+        Selection::Range(_) => panic!("expected a caret"),
+    }
+}
+
 #[test]
 fn the_editor_places_a_caret_in_bidirectional_text() {
     for content in ["123 שלום", "12 مرحبا", "שלום\u{2029}abc"] {
         let mut editor = Editor::with_text(content);
-        editor.update(
-            Size::new(200.0, 100.0),
-            Font::DEFAULT,
-            Pixels(14.0),
-            LineHeight::default(),
-            Wrapping::Word,
-            &mut PlainText,
-        );
+        lay_out_editor(&mut editor, 100.0);
         for _ in 0..=content.chars().count() {
-            assert!(matches!(editor.selection(), Selection::Caret(_)));
+            caret(&editor);
             editor.perform(Action::Move(Motion::Right));
         }
+    }
+}
+
+#[test]
+fn deleting_with_the_caret_scrolled_out_of_view_leaves_it_in_place() {
+    let draft = "line\n".repeat(20);
+    for (lines_down, scroll) in [(0, 3), (10, -20)] {
+        let mut editor = Editor::with_text(&draft);
+        lay_out_editor(&mut editor, 60.0);
+        for _ in 0..lines_down {
+            editor.perform(Action::Move(Motion::Down));
+            lay_out_editor(&mut editor, 60.0);
+        }
+        editor.perform(Action::Scroll { lines: scroll });
+        lay_out_editor(&mut editor, 60.0);
+        let before = caret(&editor);
+
+        editor.perform(Action::Edit(Edit::Delete));
+        lay_out_editor(&mut editor, 60.0);
+
+        assert_eq!(caret(&editor), before);
+        assert!(before.y < 0.0 || before.y >= 60.0, "{before:?} is in view");
     }
 }
 
