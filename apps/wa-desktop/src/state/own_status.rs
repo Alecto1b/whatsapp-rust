@@ -33,7 +33,7 @@ impl AppState {
             .find(|status| *status.id == *id && self.can_delete_status(status))
     }
 
-    /// A live delete waits for the revoke to go out, then `StatusRemoved` takes it away.
+    /// A live delete waits for WhatsApp to take the revoke, then `StatusRemoved` takes it away.
     fn delete_own_status(&mut self, id: Arc<str>) {
         if self.own_status(&id).is_none() {
             return;

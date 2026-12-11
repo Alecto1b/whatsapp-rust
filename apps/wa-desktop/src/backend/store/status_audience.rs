@@ -15,6 +15,15 @@ CREATE TRIGGER IF NOT EXISTS trg_own_status_audience_gone
 AFTER DELETE ON statuses
 BEGIN
     DELETE FROM own_status_audience WHERE status_id = OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS own_status_revoke (
+    stanza_id TEXT PRIMARY KEY,
+    status_id TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS trg_own_status_revoke_gone
+AFTER DELETE ON statuses
+BEGIN
+    DELETE FROM own_status_revoke WHERE status_id = OLD.id;
 END;";
 
 #[derive(QueryableByName)]
@@ -23,7 +32,55 @@ struct RecipientRow {
     recipient: String,
 }
 
+#[derive(QueryableByName)]
+struct StatusIdRow {
+    #[diesel(sql_type = Text)]
+    status_id: String,
+}
+
 impl UiCacheStore {
+    /// Remembers which status a revoke stanza deletes until the server answers it.
+    pub fn keep_status_revoke(&self, stanza_id: &str, status_id: &str) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        sql_query("INSERT OR REPLACE INTO own_status_revoke (stanza_id, status_id) VALUES (?1, ?2)")
+            .bind::<Text, _>(stanza_id)
+            .bind::<Text, _>(status_id)
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(|e| AppError::Database(format!("keep_status_revoke: {e}")))
+    }
+
+    /// The status a revoke stanza deletes, `None` for any other stanza.
+    pub fn status_revoked_by(&self, stanza_id: &str) -> Result<Option<String>, AppError> {
+        let mut conn = self.conn()?;
+        sql_query("SELECT status_id FROM own_status_revoke WHERE stanza_id = ?1")
+            .bind::<Text, _>(stanza_id)
+            .get_result::<StatusIdRow>(&mut conn)
+            .optional()
+            .map(|row| row.map(|row| row.status_id))
+            .map_err(|e| AppError::Database(format!("status_revoked_by: {e}")))
+    }
+
+    /// Removes a status whose revoke the server took. Returns whether one was removed.
+    pub fn delete_revoked_status(&self, status_id: &str) -> Result<bool, AppError> {
+        let mut conn = self.conn()?;
+        sql_query("DELETE FROM statuses WHERE id = ?1")
+            .bind::<Text, _>(status_id)
+            .execute(&mut conn)
+            .map(|removed| removed > 0)
+            .map_err(|e| AppError::Database(format!("delete_revoked_status: {e}")))
+    }
+
+    pub fn has_status(&self, status_id: &str) -> Result<bool, AppError> {
+        let mut conn = self.conn()?;
+        sql_query("SELECT id AS status_id FROM statuses WHERE id = ?1")
+            .bind::<Text, _>(status_id)
+            .get_result::<StatusIdRow>(&mut conn)
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(|e| AppError::Database(format!("has_status: {e}")))
+    }
+
     pub fn keep_status_audience(
         &self,
         status_id: &str,

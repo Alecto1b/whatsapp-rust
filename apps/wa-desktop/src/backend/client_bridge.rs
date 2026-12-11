@@ -764,6 +764,11 @@ impl BridgeContext {
             }
             Event::ServerAck(ack) => {
                 if ack.class.as_deref() == Some("message")
+                    && let Err(err) = self.finish_status_revoke(ack).await
+                {
+                    self.emit_error(err);
+                }
+                if ack.class.as_deref() == Some("message")
                     && let Some(ref from) = ack.from
                 {
                     let status = if ack.error.is_some() {
