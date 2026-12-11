@@ -36,6 +36,8 @@ mod spinner;
 mod status_compose;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod text_layout_tests;
 mod video_viewer;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
