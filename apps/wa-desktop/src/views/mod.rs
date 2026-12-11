@@ -22,6 +22,7 @@ pub(crate) mod group_requests;
 pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
+mod member_labels;
 mod member_picker;
 mod menus;
 mod motion;

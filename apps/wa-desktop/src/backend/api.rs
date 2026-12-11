@@ -327,6 +327,12 @@ pub enum GroupCommand {
         chat_id: ChatId,
         path: Option<PathBuf>,
     },
+    /// This account's member tag. An empty one removes it.
+    SetMemberLabel {
+        chat_id: ChatId,
+        member: ChatId,
+        label: String,
+    },
     LoadJoinRequests {
         chat_id: ChatId,
     },
@@ -336,6 +342,9 @@ pub enum GroupCommand {
         approve: bool,
     },
 }
+
+/// Member tags of a group, each by participant address.
+pub type ParticipantLabels = Vec<(Arc<str>, Arc<str>)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinRequest {
@@ -354,6 +363,22 @@ pub enum JoinRequestError {
     /// The whole request was refused for the group.
     Group(u16),
     Unknown,
+}
+
+pub const MEMBER_LABEL_MAX_CHARS: usize = 30;
+
+/// Characters WhatsApp Web refuses in a member tag.
+pub fn has_unsupported_label_char(label: &str) -> bool {
+    label
+        .chars()
+        .any(|c| c.is_control() || "·@#$%/~\\^`".contains(c))
+}
+
+/// WhatsApp Web's rule for a member tag that is not empty, counting UTF-16 units as it does.
+pub fn is_valid_member_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && (2..=MEMBER_LABEL_MAX_CHARS).contains(&label.encode_utf16().count())
+        && !has_unsupported_label_char(label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,6 +465,14 @@ pub enum GroupEvent {
         chat_id: ChatId,
         removed: bool,
         result: Result<(), IconError>,
+    },
+    MemberLabels {
+        chat_id: ChatId,
+        labels: ParticipantLabels,
+    },
+    MemberLabelAnswered {
+        deleted: bool,
+        applied: bool,
     },
     JoinRequestsLoaded {
         chat_id: ChatId,

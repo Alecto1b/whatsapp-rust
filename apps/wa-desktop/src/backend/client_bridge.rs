@@ -39,6 +39,7 @@ mod media_job;
 #[cfg(test)]
 mod media_job_tests;
 mod media_send;
+mod member_labels;
 mod mute;
 mod names;
 mod older_history;
@@ -582,6 +583,13 @@ impl BridgeContext {
                         self.apply_poll_vote(chat_id, inbound).await;
                         continue;
                     }
+                    if chat_id.is_group()
+                        && let Some(change) = member_labels::member_label_change(&inbound.message)
+                    {
+                        let member = inbound.info.source.sender.to_non_ad_string();
+                        self.apply_member_label(&chat_id, member, change).await;
+                        continue;
+                    }
                     let sender_jid: Arc<str> =
                         Arc::from(inbound.info.source.sender.to_non_ad_string());
                     let sender_name: Arc<str> = if inbound.info.source.is_from_me {
@@ -1088,6 +1096,7 @@ impl BridgeContext {
                 .and_then(|()| store.set_group_settings_access(&cid, can_change_settings))
         })
         .await;
+        self.publish_member_labels(chat_id).await;
     }
 
     async fn handle_command(&mut self, cmd: BackendCommand) -> bool {
@@ -1289,6 +1298,9 @@ impl BridgeContext {
                     tokio::task::spawn_blocking(move || store.load_chat_details(&cid)).await
                 {
                     self.emit(BackendEvent::ChatDetailsLoaded(Box::new(details)));
+                }
+                if chat_id.is_group() {
+                    self.publish_member_labels(&chat_id).await;
                 }
                 if let Some(ref client) = self.client
                     && let Ok(jid) = chat_id.as_str().parse::<Jid>()

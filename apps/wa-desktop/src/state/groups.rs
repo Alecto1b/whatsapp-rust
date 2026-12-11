@@ -3,6 +3,7 @@
 use super::demo_seed::DEMO_SELF_JID;
 use super::group_info::{InfoEdit, InfoField, InviteLink};
 use super::group_requests::RequestRow;
+use super::member_labels::LabelDraft;
 use super::{AppState, Message};
 use crate::backend::api::{GroupControls, GroupEvent, GroupSetting, MemberChange};
 use crate::model::{ChatDetails, ChatId, MessageContent, ReceiptStatus, UiMessage};
@@ -63,6 +64,9 @@ pub enum GroupConfirm {
     RemoveIcon {
         chat_id: ChatId,
     },
+    DeleteLabel {
+        chat_id: ChatId,
+    },
     Add {
         chat_id: ChatId,
         members: Vec<PickedMember>,
@@ -89,6 +93,8 @@ pub struct Groups {
     pub(super) pending_settings: HashSet<(ChatId, GroupSetting)>,
     pub(super) pending_icons: HashSet<ChatId>,
     pub(super) requests: HashMap<ChatId, Vec<RequestRow>>,
+    pub(super) labels: HashMap<ChatId, HashMap<Arc<str>, Arc<str>>>,
+    pub label_draft: Option<LabelDraft>,
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +126,11 @@ pub enum GroupAction {
     RemoveIcon,
     OpenRequests,
     AnswerRequest(ChatId, bool),
+    EditMemberLabel,
+    MemberLabelDraft(String),
+    SaveMemberLabel,
+    DeleteMemberLabel,
+    CloseMemberLabel,
 }
 
 impl AppState {
@@ -170,6 +181,15 @@ impl AppState {
             GroupAction::AnswerRequest(member, approve) => {
                 self.answer_join_request(member, approve);
             }
+            GroupAction::EditMemberLabel => self.edit_member_label(),
+            GroupAction::MemberLabelDraft(text) => {
+                if let Some(draft) = &mut self.groups.label_draft {
+                    draft.text = text;
+                }
+            }
+            GroupAction::SaveMemberLabel => self.save_member_label(),
+            GroupAction::DeleteMemberLabel => self.ask_delete_member_label(),
+            GroupAction::CloseMemberLabel => self.groups.label_draft = None,
         }
         Task::none()
     }
@@ -197,6 +217,14 @@ impl AppState {
                 result,
             } => {
                 self.group_icon_answered(chat_id, removed, result);
+                Task::none()
+            }
+            GroupEvent::MemberLabels { chat_id, labels } => {
+                self.member_labels_loaded(chat_id, labels);
+                Task::none()
+            }
+            GroupEvent::MemberLabelAnswered { deleted, applied } => {
+                self.member_label_answered(deleted, applied);
                 Task::none()
             }
             GroupEvent::JoinRequestsLoaded { chat_id, requests } => {
@@ -251,6 +279,7 @@ impl AppState {
     /// Escape closes a group confirmation before the Add member list or field edit under it.
     pub(super) fn dismiss_group_layer(&mut self) -> bool {
         self.groups.confirm.take().is_some()
+            || self.groups.label_draft.take().is_some()
             || self.groups.add_members.take().is_some()
             || self.groups.editing.take().is_some()
     }
@@ -259,6 +288,7 @@ impl AppState {
         self.groups.confirm = None;
         self.groups.add_members = None;
         self.groups.editing = None;
+        self.groups.label_draft = None;
     }
 
     fn active_picker(&mut self) -> Option<&mut MemberPicker> {

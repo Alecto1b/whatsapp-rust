@@ -936,6 +936,24 @@ fn render_group_icon_and_request_snapshots() {
         load(&mut state, Vec::new());
         let _ = state.update(Message::Groups(GroupAction::OpenRequests));
         shot(&state, size, "group_requests_empty", theme_name);
+
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        event(
+            &mut state,
+            GroupEvent::MemberLabels {
+                chat_id: group(),
+                labels: vec![(
+                    Arc::from("15550100101@s.whatsapp.net"),
+                    Arc::from("Release lead"),
+                )],
+            },
+        );
+        shot(&state, tall, "group_member_tags", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::EditMemberLabel));
+        let _ = state.update(Message::Groups(GroupAction::MemberLabelDraft(
+            "Treasurer".to_string(),
+        )));
+        shot(&state, size, "group_member_tag_dialog", theme_name);
         drop(commands);
     }
 }

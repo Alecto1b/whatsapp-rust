@@ -847,7 +847,10 @@ fn participants_section<'a>(
         for member in participants {
             let row = participant_row(mode, member, state.photo_of(&member.jid));
             col = col.push(match details {
-                Some(details) => super::group_admin::member_row(state, details, member, row),
+                Some(details) => {
+                    let entry = super::group_admin::member_row(state, details, member, row);
+                    super::member_labels::tagged_row(state, details, member, entry)
+                }
                 None => row,
             });
         }

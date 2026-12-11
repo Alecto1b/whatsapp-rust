@@ -140,6 +140,9 @@ pub(super) fn dialog(state: &AppState) -> Option<Element<'_, Message>> {
     if let Some(confirm) = &state.groups.confirm {
         return Some(confirm_dialog(state, confirm));
     }
+    if let Some(draft) = &state.groups.label_draft {
+        return Some(super::member_labels::dialog(state, draft));
+    }
     let adding = state
         .groups
         .add_members
@@ -230,6 +233,11 @@ fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, M
         GroupConfirm::RemoveIcon { .. } => {
             ("Remove this group's icon?".to_string(), None, "Remove")
         }
+        GroupConfirm::DeleteLabel { .. } => (
+            "Delete member tag?".to_string(),
+            Some("Your member tag will no longer appear in this group and will be deleted."),
+            "Delete",
+        ),
         GroupConfirm::ResetInvite { chat_id } => (
             format!(
                 "Reset invite link for \"{}\"?",

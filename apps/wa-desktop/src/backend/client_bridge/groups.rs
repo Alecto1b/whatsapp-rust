@@ -63,6 +63,14 @@ impl BridgeContext {
                 self.set_group_icon(chat_id, path).await;
                 Ok(())
             }
+            GroupCommand::SetMemberLabel {
+                chat_id,
+                member,
+                label,
+            } => {
+                self.set_member_label(chat_id, member, label).await;
+                Ok(())
+            }
             GroupCommand::LoadJoinRequests { chat_id } => {
                 let group = parse_jid(&chat_id)?;
                 self.publish_join_requests(&group, &chat_id).await;

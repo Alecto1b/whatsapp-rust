@@ -20,6 +20,7 @@ pub mod group_requests;
 pub mod groups;
 pub(crate) mod media_send;
 pub mod media_viewer;
+pub mod member_labels;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
