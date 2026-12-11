@@ -15,6 +15,7 @@ impl super::AppState {
         self.chats.clear();
         self.unlisted_chat = None;
         self.person_chats = Default::default();
+        self.forget_hidden_statuses();
         self.number_lookup = None;
         self.security_code = None;
         self.pending_chat_timers.clear();
@@ -27,6 +28,7 @@ impl super::AppState {
         self.new_chat_query.clear();
         self.statuses.clear();
         self.active_status_id = None;
+        self.status_viewers = None;
         self.channels.clear();
         self.communities.clear();
         self.starred_messages.clear();

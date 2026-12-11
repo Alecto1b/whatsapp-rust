@@ -19,6 +19,10 @@ impl AppState {
             FeatureEvent::PersonChatsLoaded(pairs) => {
                 self.person_chats = super::person_chats::PersonChats::new(pairs);
             }
+            FeatureEvent::HiddenStatusesLoaded(authors) => self.hidden_statuses_loaded(authors),
+            FeatureEvent::StatusHiddenChanged { author, hidden } => {
+                self.note_status_hidden(author, hidden);
+            }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
             }
@@ -35,6 +39,9 @@ impl AppState {
             FeatureEvent::StatusPosted(status) => {
                 self.statuses.retain(|known| known.id != status.id);
                 self.statuses.insert(0, status);
+            }
+            FeatureEvent::StatusViewersLoaded { status_id, viewers } => {
+                self.status_viewers_loaded(&status_id, viewers);
             }
             FeatureEvent::ChannelPreviewed(preview) => {
                 self.library.channel_preview = Some(preview);

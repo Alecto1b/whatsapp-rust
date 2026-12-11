@@ -12,6 +12,7 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod hidden_statuses;
 pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
@@ -19,6 +20,7 @@ pub mod mute;
 pub mod new_chat;
 pub mod notifications;
 pub(crate) mod open_chat;
+pub mod own_status;
 mod paste;
 mod people_photos;
 mod person_chats;
@@ -34,6 +36,7 @@ pub mod selection;
 mod session_end;
 pub mod shortcuts;
 mod status_reply;
+mod status_viewers;
 pub mod text_buffer;
 pub mod unread_divider;
 pub mod updates;
@@ -43,7 +46,8 @@ pub mod video;
 mod feature_tests;
 
 use crate::backend::api::{
-    ChannelPreview, ChatList, ChatMediaIndex, ContactEntry, FeatureCommand, StickerItem,
+    ChannelPreview, ChatList, ChatMediaIndex, ContactEntry, FeatureCommand, StatusViewers,
+    StickerItem,
 };
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
 use crate::backend::notifier::{NoopNotifier, Notifier, SystemNotifier};
@@ -254,6 +258,8 @@ pub enum Message {
     RefreshQrCode,
     ReconnectSession,
     SelectStatus(Arc<str>),
+    StatusHide(hidden_statuses::StatusHideAction),
+    OwnStatus(own_status::OwnStatusAction),
     CloseStatusViewer,
     StatusReplyChanged(String),
     SendStatusReply,
@@ -327,9 +333,11 @@ pub struct AppState {
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
+    pub hidden_statuses: hidden_statuses::HiddenStatuses,
     pub active_status_id: Option<Arc<str>>,
     pub status_elapsed_ms: u64,
     pub status_reply: String,
+    pub status_viewers: Option<StatusViewers>,
     pub channels: Vec<ChannelSummary>,
     pub communities: Vec<CommunitySummary>,
     pub starred_messages: Vec<StarredMessageItem>,
@@ -562,9 +570,11 @@ impl AppState {
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),
+            hidden_statuses: Default::default(),
             active_status_id: None,
             status_elapsed_ms: 0,
             status_reply: String::new(),
+            status_viewers: None,
             channels: Vec::new(),
             communities: Vec::new(),
             starred_messages: Vec::new(),
@@ -1021,6 +1031,12 @@ impl AppState {
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
                         Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
                         Confirmation::Logout => Message::Logout,
+                        Confirmation::DeleteStatus(id) => {
+                            Message::OwnStatus(own_status::OwnStatusAction::Delete(id))
+                        }
+                        Confirmation::HideStatus(author) => {
+                            Message::StatusHide(hidden_statuses::StatusHideAction::Hide(author))
+                        }
                     });
                 }
             }
@@ -1049,11 +1065,13 @@ impl AppState {
                 }
             }
             Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
+            Message::StatusHide(action) => self.handle_status_hide(action),
+            Message::OwnStatus(action) => self.handle_own_status(action),
             Message::CloseStatusViewer => self.show_status(None),
             Message::StatusReplyChanged(reply) => self.status_reply = reply,
             Message::SendStatusReply => self.send_status_reply(),
             Message::StatusTick => {
-                if !self.status_reply.is_empty() {
+                if !self.status_reply.is_empty() || self.popup == Popup::StatusViewers {
                     return Task::none();
                 }
                 self.status_elapsed_ms += STATUS_TICK_MS;
@@ -1304,6 +1322,7 @@ impl AppState {
         self.active_status_id = status_id;
         self.status_elapsed_ms = 0;
         self.status_reply.clear();
+        self.load_status_viewers();
     }
 
     /// The status `step` places away from the one on screen, if there is one.

@@ -17,6 +17,10 @@ impl BridgeContext {
     async fn run_feature(&self, command: FeatureCommand) -> Result<(), AppError> {
         match command {
             FeatureCommand::Forward { sources, targets } => self.forward(sources, targets).await,
+            FeatureCommand::SetStatusHidden { author, hidden } => {
+                self.set_status_hidden(author, hidden).await
+            }
+            FeatureCommand::DeleteStatus { status_id } => self.delete_own_status(status_id).await,
             FeatureCommand::SendContacts { chat_id, contacts } => {
                 self.send_contacts(chat_id, contacts).await
             }
@@ -75,6 +79,9 @@ impl BridgeContext {
                 chat_id,
                 message_id,
             } => self.emit_reactors(chat_id, message_id).await,
+            FeatureCommand::LoadStatusViewers { status_id } => {
+                self.emit_status_viewers(status_id).await
+            }
             FeatureCommand::SetFavorite { chat_id, favorite } => {
                 self.set_favorite(chat_id, favorite).await
             }

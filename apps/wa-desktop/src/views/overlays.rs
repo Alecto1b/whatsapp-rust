@@ -1,14 +1,19 @@
 //! Layers drawn above the shell: status viewer, confirmations and toasts.
 
 use super::avatar::{AvatarSubject, avatar};
-use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp};
-use crate::model::{Confirmation, StatusItem, ThemeMode};
+use super::menus::{self, MenuEntry};
+use super::popover::{Anchor, popover};
+use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, status_viewers};
+use crate::model::{Confirmation, Popup, StatusItem, ThemeMode};
+use crate::state::hidden_statuses::StatusHideAction;
+use crate::state::own_status::OwnStatusAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::{self, Border};
 use iced::widget::{Button, button, column, container, opaque, row, space, text, text_input};
 use iced::{Alignment, Background, Color, Element, Length, Padding};
+use std::sync::Arc;
 
 const VIEWER_BACKDROP: Color = Color::from_rgb(0.04, 0.04, 0.05);
 const STATUS_COLUMN_WIDTH: f32 = 460.0;
@@ -116,6 +121,7 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
 
     let center = column![progress_bar(state.status_progress()), header, story]
         .push(reply)
+        .push(status_viewers::counter(state))
         .spacing(spacing::MD)
         .width(Length::Fixed(STATUS_COLUMN_WIDTH))
         .height(Length::Fill);
@@ -130,11 +136,16 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
     .align_y(Alignment::Center)
     .height(Length::Fill);
 
-    let close = container(viewer_button(
-        mode,
-        Icon::Close,
-        Some(Message::CloseStatusViewer),
-    ))
+    let close = container(
+        row![]
+            .push(status_menu(state, status))
+            .push(viewer_button(
+                mode,
+                Icon::Close,
+                Some(Message::CloseStatusViewer),
+            ))
+            .spacing(spacing::XS),
+    )
     .width(Length::Fill)
     .align_x(Horizontal::Right);
 
@@ -144,6 +155,45 @@ pub fn status_viewer<'a>(state: &'a AppState, status: &'a StatusItem) -> Element
             .width(Length::Fill)
             .height(Length::Fill),
     )
+}
+
+/// WA Web's status player menu: Delete on your own status, Hide or Unhide on someone else's.
+fn status_menu<'a>(state: &'a AppState, status: &'a StatusItem) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let author = Arc::clone(&status.author_jid);
+    let entry = if state.can_delete_status(status) {
+        MenuEntry::new(
+            Icon::Trash,
+            "Delete",
+            Message::OwnStatus(OwnStatusAction::AskDelete(Arc::clone(&status.id))),
+        )
+        .danger()
+    } else if state.is_status_hidden(&author) {
+        MenuEntry::new(
+            Icon::Visibility,
+            "Unhide",
+            Message::StatusHide(StatusHideAction::Unhide(author)),
+        )
+    } else {
+        MenuEntry::new(
+            Icon::VisibilityOff,
+            "Hide",
+            Message::StatusHide(StatusHideAction::Ask(author)),
+        )
+    };
+    let open = state.popup == Popup::StatusMenu;
+    popover(
+        viewer_button(
+            mode,
+            Icon::MoreVert,
+            Some(Message::TogglePopup(Popup::StatusMenu)),
+        ),
+        open.then(|| menus::menu_panel(mode, vec![entry], state.motion.menu())),
+        Anchor::BelowRight,
+        menus::MENU_WIDTH,
+    )
+    .reveal(state.motion.menu())
+    .into()
 }
 
 fn full_screen<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -161,7 +211,7 @@ fn full_screen<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Mess
 
 struct ConfirmCopy {
     title: String,
-    body: &'static str,
+    body: String,
     action: &'static str,
 }
 
@@ -176,22 +226,22 @@ fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
     match confirmation {
         Confirmation::ClearChat(_) => ConfirmCopy {
             title: "Clear this chat?".to_string(),
-            body: "All messages in this chat will be removed. This can't be undone.",
+            body: "All messages in this chat will be removed. This can't be undone.".to_string(),
             action: "Clear chat",
         },
         Confirmation::DeleteChat(id) => ConfirmCopy {
             title: format!("Delete chat with {}?", title_of(id)),
-            body: "The chat and its messages will be removed. This can't be undone.",
+            body: "The chat and its messages will be removed. This can't be undone.".to_string(),
             action: "Delete chat",
         },
         Confirmation::BlockChat(id) => ConfirmCopy {
             title: format!("Block {}?", title_of(id)),
-            body: "Blocked contacts can no longer send you messages.",
+            body: "Blocked contacts can no longer send you messages.".to_string(),
             action: "Block",
         },
         Confirmation::LeaveGroup(id) => ConfirmCopy {
             title: format!("Exit \"{}\" group?", title_of(id)),
-            body: "You will stop receiving messages from this group.",
+            body: "You will stop receiving messages from this group.".to_string(),
             action: "Exit group",
         },
         Confirmation::DeleteList(id) => ConfirmCopy {
@@ -204,12 +254,33 @@ fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
                     .find(|list| list.id == *id)
                     .map_or("this list", |list| list.name.as_str())
             ),
-            body: "The chats in this list won't be deleted.",
+            body: "The chats in this list won't be deleted.".to_string(),
             action: "Delete",
         },
+        Confirmation::DeleteStatus(_) => ConfirmCopy {
+            title: "Delete 1 status update".to_string(),
+            body:
+                "Delete this status update? It will also be deleted for everyone who received it."
+                    .to_string(),
+            action: "Delete",
+        },
+        Confirmation::HideStatus(author) => {
+            let name = state
+                .statuses
+                .iter()
+                .find(|status| status.author_jid == *author)
+                .map_or("this contact", |status| status.author_name.as_ref());
+            ConfirmCopy {
+                title: format!("Hide {name}'s statuses?"),
+                body: format!(
+                    "New status updates from {name} won't appear at the top of the status list anymore."
+                ),
+                action: "Hide",
+            }
+        }
         Confirmation::Logout => ConfirmCopy {
             title: "Log out?".to_string(),
-            body: "You will need to link this device again to use it.",
+            body: "You will need to link this device again to use it.".to_string(),
             action: "Log out",
         },
     }
@@ -229,7 +300,7 @@ pub fn confirm_dialog<'a>(state: &AppState, confirmation: &Confirmation) -> Elem
 pub fn confirm_card<'a>(
     mode: ThemeMode,
     title: String,
-    body: &'static str,
+    body: impl text::IntoFragment<'a>,
     cancel: Message,
     (action_label, action): (&'static str, Message),
 ) -> Element<'a, Message> {
@@ -294,7 +365,7 @@ pub fn modal<'a>(
 
 pub fn dialog_header<'a>(
     mode: ThemeMode,
-    title: &'static str,
+    title: impl text::IntoFragment<'a>,
     on_close: Message,
 ) -> Element<'a, Message> {
     row![

@@ -34,6 +34,7 @@ pub mod secondary;
 pub mod settings;
 mod spinner;
 mod status_compose;
+mod status_viewers;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod video_viewer;
@@ -48,6 +49,8 @@ use iced::font::{self, Font};
 use iced::widget::{Button, button, column, container, opaque, row, space, stack, text};
 use iced::{Alignment, Color, Element, Length};
 use motion::{Effect, reveal};
+#[cfg(test)]
+pub(crate) use status_viewers::STATUS_VIEWERS_COUNTER_ID;
 
 pub(super) const FONT_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
@@ -74,6 +77,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .and_then(|id| state.statuses.iter().find(|status| &status.id == id));
     let modals = [
         status.map(|status| overlays::status_viewer(state, status)),
+        status_viewers::layer(state).map(|layer| scrimmed(state, layer)),
         state
             .media_viewer
             .as_ref()
@@ -674,6 +678,8 @@ mod tests {
                 Confirmation::BlockChat(chat_id.clone()),
                 Confirmation::LeaveGroup(chat_id.clone()),
                 Confirmation::DeleteList(Arc::from("1")),
+                Confirmation::HideStatus(Arc::from("15550100021@s.whatsapp.net")),
+                Confirmation::DeleteStatus(Arc::from("status-1")),
                 Confirmation::Logout,
             ] {
                 state.confirm = Some(confirmation);
