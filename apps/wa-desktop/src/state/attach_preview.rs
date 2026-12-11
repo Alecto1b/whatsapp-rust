@@ -158,6 +158,20 @@ impl AppState {
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
     }
 
+    pub(crate) fn active_preview_item_can_view_once(&self, item: &PreviewItem) -> bool {
+        // Web hides the control for photos in Message yourself. Leave video
+        // unchanged until that path has been compared separately.
+        item.can_view_once()
+            && !(item.kind == MediaKind::Image
+                && self.active_chat_id.as_ref().is_some_and(|chat| {
+                    self.self_identity().is_some_and(|(jid, _, _)| {
+                        chat.as_str() == jid
+                            || self.chat_of_person(chat.clone())
+                                == self.chat_of_person(ChatId::new(jid))
+                    })
+                }))
+    }
+
     pub(super) fn shows_conversation_pane(&self) -> bool {
         matches!(
             self.nav_tab,
@@ -225,6 +239,14 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return Task::none();
         };
+        if matches!(action, PreviewAction::ToggleViewOnce)
+            && !self
+                .active_attach_preview()
+                .and_then(AttachPreview::current)
+                .is_some_and(|item| self.active_preview_item_can_view_once(item))
+        {
+            return Task::none();
+        }
         let intro_seen = self.account.view_once_intro_seen;
         let Some(preview) = self.active_attach_preview_mut() else {
             return Task::none();
@@ -266,9 +288,6 @@ impl AppState {
                 let Some(item) = preview.items.get_mut(preview.selected) else {
                     return Task::none();
                 };
-                if !item.can_view_once() {
-                    return Task::none();
-                }
                 item.view_once = !item.view_once;
                 if item.view_once && !intro_seen {
                     preview.prompt = Some(PreviewPrompt::ViewOnceIntro);

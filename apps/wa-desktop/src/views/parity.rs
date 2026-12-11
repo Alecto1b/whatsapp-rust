@@ -837,3 +837,44 @@ fn render_new_chat_snapshots() {
         render_png(&state, size, &path).expect("render");
     }
 }
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_self_chat_photo_preview() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create snapshot dir");
+    let photo = temp_dir("self_chat_photo").join("photo.png");
+    gradient(&photo, (600, 400), [0x3a, 0x7b, 0xd5], [0x00, 0xd2, 0xff]);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let size = (1440, 900);
+        for self_chat in [false, true] {
+            let mut state = sized_demo_state("self_chat_photo", theme, true, size);
+            let normal = ChatId::from(CHAT_MAYA);
+            let destination = if self_chat {
+                let own = ChatId::from(crate::state::demo_seed::DEMO_SELF_JID);
+                let chat = state
+                    .chats
+                    .iter_mut()
+                    .find(|chat| chat.id == normal)
+                    .unwrap();
+                chat.id = own.clone();
+                chat.title = Arc::from("Message yourself");
+                own
+            } else {
+                normal
+            };
+            state.active_chat_id = Some(destination.clone());
+            let _ = state.update(Message::AttachPreview(PreviewAction::Loaded {
+                chat_id: destination,
+                send_as: SendAs::Detect,
+                items: read_items(vec![photo.clone()], SendAs::Detect),
+            }));
+            let kind = if self_chat { "self" } else { "normal" };
+            render_png(&state, size, &dir.join(format!("{kind}-{theme_name}.png")))
+                .expect("render");
+        }
+    }
+}

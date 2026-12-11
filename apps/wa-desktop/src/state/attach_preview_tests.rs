@@ -298,6 +298,35 @@ fn prompt(live: &Live) -> Option<PreviewPrompt> {
 }
 
 #[test]
+fn self_chat_photo_rejects_view_once_for_direct_and_mapped_chat_ids() {
+    use crate::state::demo_seed::DEMO_SELF_JID;
+    use std::sync::Arc;
+
+    for destination in [DEMO_SELF_JID, "15550100042@lid"] {
+        let mut live = live_chat("preview_self_photo");
+        let chat_id = ChatId::from(destination);
+        if destination != DEMO_SELF_JID {
+            live.state.person_chats = crate::state::person_chats::PersonChats::new(vec![(
+                Arc::from(DEMO_SELF_JID),
+                chat_id.clone(),
+            )]);
+        }
+        live.state.active_chat_id = Some(chat_id.clone());
+        let photo = live.photo("self.png", (40, 30));
+        live.act(PreviewAction::Loaded {
+            chat_id,
+            send_as: SendAs::Detect,
+            items: read_items(vec![photo], SendAs::Detect),
+        });
+        live.act(PreviewAction::ToggleViewOnce);
+        let preview = live.state.active_attach_preview().expect("self preview");
+        assert!(!preview.items[0].view_once, "{destination}");
+        assert_eq!(preview.prompt, None, "{destination}");
+        assert!(!live.state.account.view_once_intro_seen);
+    }
+}
+
+#[test]
 fn view_once_is_explained_the_first_time_and_goes_out_with_that_photo_only() {
     let mut live = live_chat("preview_view_once");
     let once = live.photo("once.png", (40, 30));
