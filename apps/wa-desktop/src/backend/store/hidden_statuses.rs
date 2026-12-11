@@ -17,18 +17,25 @@ struct AuthorRow {
 }
 
 impl UiCacheStore {
-    pub fn set_status_hidden(&self, author: &str, hidden: bool) -> Result<(), AppError> {
+    /// Returns every address the hide was kept under. An unhide clears the author's linked phone
+    /// number or hidden id too, because the phone may sync it under the other one.
+    pub fn set_status_hidden(&self, author: &str, hidden: bool) -> Result<Vec<String>, AppError> {
         let mut conn = self.conn()?;
         let query = if hidden {
-            "INSERT OR IGNORE INTO hidden_status_authors (jid) VALUES (?1)"
+            "INSERT INTO hidden_status_authors (jid) VALUES (?1)
+             ON CONFLICT (jid) DO UPDATE SET jid = excluded.jid RETURNING jid"
         } else {
-            "DELETE FROM hidden_status_authors WHERE jid = ?1"
+            "DELETE FROM hidden_status_authors
+             WHERE jid = ?1
+                OR jid IN (SELECT pn_jid FROM lid_numbers WHERE lid_jid = ?1)
+                OR jid IN (SELECT lid_jid FROM lid_numbers WHERE pn_jid = ?1)
+             RETURNING jid"
         };
-        sql_query(query)
+        let rows: Vec<AuthorRow> = sql_query(query)
             .bind::<Text, _>(author)
-            .execute(&mut conn)
+            .load(&mut conn)
             .map_err(|e| AppError::Database(format!("set_status_hidden: {e}")))?;
-        Ok(())
+        Ok(rows.into_iter().map(|row| row.jid).collect())
     }
 
     pub fn hidden_status_authors(&self) -> Result<Vec<String>, AppError> {
@@ -57,5 +64,31 @@ mod tests {
         );
         store.set_status_hidden(AUTHOR, false).expect("unhide");
         assert!(store.hidden_status_authors().expect("authors").is_empty());
+    }
+
+    #[test]
+    fn unhiding_under_the_hidden_id_clears_a_hide_kept_under_the_phone_number() {
+        const LID: &str = "80000000000021@lid";
+        let dir = crate::backend::test_support::temp_dir("hidden_status_linked");
+        let path = dir.join("ui_cache.db");
+        let store = UiCacheStore::open(&path).expect("store");
+        store.set_status_hidden(AUTHOR, true).expect("hide");
+        store
+            .save_lid_numbers(&[(LID.to_string(), AUTHOR.to_string())])
+            .expect("link");
+
+        assert_eq!(
+            store.set_status_hidden(LID, false).expect("unhide"),
+            [AUTHOR.to_string()]
+        );
+        drop(store);
+
+        let reopened = UiCacheStore::open(&path).expect("reopen");
+        assert!(
+            reopened
+                .hidden_status_authors()
+                .expect("authors")
+                .is_empty()
+        );
     }
 }
