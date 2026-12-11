@@ -111,14 +111,31 @@ pub fn bridge_event_interest() -> EventInterest {
     EventInterest::of(BRIDGE_INTEREST_KINDS)
 }
 
+/// What the bridge loop consumes, in the order it was queued.
+enum SdkMessage {
+    Event(Arc<Event>),
+    /// Queued behind everything the settings replay dispatched, so reaching it means all of it
+    /// was applied.
+    ArchiveSettingReplayed,
+}
+
 struct BridgeEventHandler {
-    tx: async_channel::Sender<Arc<Event>>,
+    tx: async_channel::Sender<SdkMessage>,
+}
+
+/// Unbounded because the library cannot be slowed down. A replayed collection dispatches every
+/// record at once, and a dropped event is never delivered again.
+fn sdk_event_queue() -> (
+    async_channel::Sender<SdkMessage>,
+    async_channel::Receiver<SdkMessage>,
+) {
+    async_channel::unbounded()
 }
 
 impl EventHandler for BridgeEventHandler {
     fn handle_event(&self, event: Arc<Event>) {
-        if let Err(err) = self.tx.try_send(event) {
-            log::warn!("bridge sdk event queue full/closed: {err}");
+        if let Err(err) = self.tx.try_send(SdkMessage::Event(event)) {
+            log::warn!("bridge sdk event queue closed: {err}");
         }
     }
 
@@ -171,7 +188,7 @@ struct BridgeContext {
     media_cache: MediaCache,
     http_client: Arc<UreqHttpClient>,
     evt_tx: async_channel::Sender<BackendEvent>,
-    sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+    sdk_evt_tx: async_channel::Sender<SdkMessage>,
     bot_handle: Option<BotHandle>,
     client: Option<Arc<Client>>,
     pairing: PairingUiState,
@@ -192,7 +209,7 @@ impl BridgeContext {
         store: UiCacheStore,
         media_cache: MediaCache,
         evt_tx: async_channel::Sender<BackendEvent>,
-        sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+        sdk_evt_tx: async_channel::Sender<SdkMessage>,
     ) -> Self {
         Self {
             config,
@@ -378,6 +395,13 @@ impl BridgeContext {
         if let Some(handle) = self.bot_handle.take() {
             let report = handle.shutdown().await;
             log::info!("whatsapp-rust backend shutdown outcome: {report:?}");
+        }
+    }
+
+    async fn handle_sdk_message(&mut self, message: SdkMessage) {
+        match message {
+            SdkMessage::Event(event) => self.handle_sdk_event(event).await,
+            SdkMessage::ArchiveSettingReplayed => self.finish_archive_setting_resync().await,
         }
     }
 
@@ -2040,7 +2064,7 @@ pub async fn run_bridge(
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
-    let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
+    let (sdk_evt_tx, sdk_evt_rx) = sdk_event_queue();
     let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
@@ -2063,9 +2087,9 @@ pub async fn run_bridge(
                     }
                 }
             }
-            sdk_evt = sdk_evt_rx.recv() => {
-                if let Ok(event) = sdk_evt {
-                    ctx.handle_sdk_event(event).await;
+            sdk_message = sdk_evt_rx.recv() => {
+                if let Ok(message) = sdk_message {
+                    ctx.handle_sdk_message(message).await;
                 }
             }
         }

@@ -1,20 +1,23 @@
-use super::BridgeContext;
+use super::{BridgeContext, SdkMessage};
 use crate::backend::api::FeatureEvent;
 use crate::model::ChatId;
+use wacore::time::Timestamp;
 use wacore::types::events::{ArchiveUpdate, MarkChatAsReadUpdate, UnarchiveChatsSettingUpdate};
+use waproto::whatsapp::sync_action_value::SyncActionMessageRange;
 use whatsapp_rust::WAPatchName;
+
+/// An action without a range can only cover what existed when it was made.
+fn covered_up_to(range: Option<&SyncActionMessageRange>, made_at: Timestamp) -> i64 {
+    range
+        .and_then(|range| range.last_message_timestamp)
+        .unwrap_or_else(|| made_at.as_secs())
+}
 
 impl BridgeContext {
     pub(super) async fn apply_archive_update(&self, update: &ArchiveUpdate) {
         let chat_id = ChatId::new(update.jid.to_non_ad_string());
         let archived = update.action.archived.unwrap_or(false);
-        // An action without a range can only cover what existed when it was made.
-        let range_end = update
-            .action
-            .message_range
-            .as_option()
-            .and_then(|range| range.last_message_timestamp)
-            .unwrap_or_else(|| update.timestamp.as_secs());
+        let range_end = covered_up_to(update.action.message_range.as_option(), update.timestamp);
         let cid = chat_id.clone();
         match self
             .with_store(move |store| store.update_chat_archive(&cid, archived, Some(range_end)))
@@ -63,7 +66,7 @@ impl BridgeContext {
             Ok(false) => return,
             Err(err) => return log::warn!("could not check the archive setting resync: {err}"),
         }
-        let store = self.store.clone();
+        let queue = self.sdk_evt_tx.clone();
         // The replayed mutations reach this bridge as events, so it cannot wait for them here.
         tokio::spawn(async move {
             match client
@@ -71,10 +74,8 @@ impl BridgeContext {
                 .await
             {
                 Ok(report) if report.all_synced() => {
-                    let cleared =
-                        tokio::task::spawn_blocking(move || store.archive_setting_resynced()).await;
-                    if !matches!(cleared, Ok(Ok(()))) {
-                        log::warn!("could not record the archive setting resync");
+                    if let Err(err) = queue.try_send(SdkMessage::ArchiveSettingReplayed) {
+                        log::warn!("bridge sdk event queue closed: {err}");
                     }
                 }
                 Ok(report) => log::warn!("archive setting resync incomplete: {report:?}"),
@@ -83,19 +84,21 @@ impl BridgeContext {
         });
     }
 
+    pub(super) async fn finish_archive_setting_resync(&self) {
+        if let Err(err) = self
+            .with_store(|store| store.archive_setting_resynced())
+            .await
+        {
+            log::warn!("could not record the archive setting resync: {err}");
+        }
+    }
+
     /// A snapshot replays old read actions; WA Web leaves messages past their range unread.
     pub(super) async fn is_stale_read_replay(&self, update: &MarkChatAsReadUpdate) -> bool {
         if !update.from_full_sync || !update.action.read.unwrap_or(true) {
             return false;
         }
-        let Some(range_end) = update
-            .action
-            .message_range
-            .as_option()
-            .and_then(|range| range.last_message_timestamp)
-        else {
-            return false;
-        };
+        let range_end = covered_up_to(update.action.message_range.as_option(), update.timestamp);
         let chat_id = ChatId::new(update.jid.to_non_ad_string());
         self.with_store(move |store| store.has_peer_message_after(&chat_id, range_end))
             .await
@@ -110,12 +113,14 @@ impl BridgeContext {
 mod tests {
     use super::super::send::Outbound;
     use super::super::session_end::tests::{Account, linked_account, run};
+    use super::super::{BridgeEventHandler, SdkMessage, sdk_event_queue};
     use crate::model::{BackendEvent, ChatId, MessageContent, UiMessage};
     use std::sync::Arc;
     use wacore::proto_helpers::MessageBuilderExt;
     use wacore::types::events::{
-        ArchiveUpdate, BatchOrigin, DecryptFailMode, Event, InboundMessage, MarkChatAsReadUpdate,
-        MessageBatch, UnarchiveChatsSettingUpdate, UnavailableType, UndecryptableMessage,
+        ArchiveUpdate, BatchOrigin, DecryptFailMode, Event, EventHandler, InboundMessage,
+        MarkChatAsReadUpdate, MessageBatch, UnarchiveChatsSettingUpdate, UnavailableType,
+        UndecryptableMessage,
     };
     use wacore::types::message::{MessageInfo, MessageSource};
     use wacore_binary::Jid;
@@ -190,14 +195,14 @@ mod tests {
         )
     }
 
-    fn read_replay(range_end: i64) -> Event {
+    fn read_replay(made_at: i64, range_end: Option<i64>) -> Event {
         let mut action = wa::sync_action_value::MarkChatAsReadAction::default();
         action.read = Some(true);
-        action.message_range = range(Some(range_end));
+        action.message_range = range(range_end);
         Event::MarkChatAsReadUpdate(
             MarkChatAsReadUpdate::builder()
                 .jid(jid())
-                .timestamp(wacore::time::from_secs(range_end).expect("timestamp"))
+                .timestamp(wacore::time::from_secs(made_at).expect("timestamp"))
                 .action(Box::new(action))
                 .from_full_sync(true)
                 .build(),
@@ -334,10 +339,64 @@ mod tests {
     fn a_replayed_read_leaves_newer_messages_unread() {
         let mut account = linked_account("archive_read_replay");
 
-        deliver(&mut account, read_replay(START - 10));
+        deliver(&mut account, read_replay(START - 10, Some(START - 10)));
         assert_eq!(summary(&account).unread_count, 1);
 
-        deliver(&mut account, read_replay(START));
+        deliver(&mut account, read_replay(START, Some(START)));
         assert_eq!(summary(&account).unread_count, 0);
+    }
+
+    #[test]
+    fn a_replayed_read_without_a_range_covers_only_up_to_when_it_was_made() {
+        let mut account = linked_account("archive_read_replay_no_range");
+
+        deliver(&mut account, read_replay(START - 10, None));
+        assert_eq!(summary(&account).unread_count, 1);
+
+        deliver(&mut account, read_replay(START, None));
+        assert_eq!(summary(&account).unread_count, 0);
+    }
+
+    #[test]
+    fn a_long_replay_loses_neither_the_setting_nor_a_live_message() {
+        let mut account = linked_account("archive_long_replay");
+        let (tx, queued) = sdk_event_queue();
+        let library = BridgeEventHandler { tx };
+
+        for _ in 0..300 {
+            library.handle_event(Arc::new(archive(START, Some(START))));
+        }
+        library.handle_event(Arc::new(setting(true)));
+        library.handle_event(Arc::new(message("live", START + 10)));
+        while let Ok(queued_message) = queued.try_recv() {
+            run(account.ctx.handle_sdk_message(queued_message));
+        }
+
+        let applied = account.ctx.store.unarchive_chats().expect("setting");
+        assert_eq!(applied, Some(true));
+        assert!(!summary(&account).is_archived);
+        assert_eq!(summary(&account).unread_count, 2);
+    }
+
+    #[test]
+    fn the_resync_stays_owed_until_what_it_replayed_has_been_applied() {
+        let mut account = linked_account("archive_resync_owed");
+        let store = account.ctx.store.clone();
+        store.owe_archive_setting_resync().expect("owe");
+        let (tx, queued) = sdk_event_queue();
+        tx.try_send(SdkMessage::Event(Arc::new(setting(true))))
+            .expect("replayed setting");
+        tx.try_send(SdkMessage::ArchiveSettingReplayed)
+            .expect("end of replay");
+
+        run(account
+            .ctx
+            .handle_sdk_message(queued.try_recv().expect("setting")));
+        assert!(store.archive_setting_resync_owed().expect("still owed"));
+
+        run(account
+            .ctx
+            .handle_sdk_message(queued.try_recv().expect("end")));
+        assert!(!store.archive_setting_resync_owed().expect("done"));
     }
 }

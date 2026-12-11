@@ -146,6 +146,15 @@ impl UiCacheStore {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn owe_archive_setting_resync(&self) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        sql_query("INSERT OR IGNORE INTO archive_setting_resync (id) VALUES (1)")
+            .execute(&mut conn)
+            .map_err(|e| AppError::Database(format!("owe_archive_setting_resync: {e}")))?;
+        Ok(())
+    }
+
     /// Whether the chat holds a message from someone else that a read up to `ts` does not cover.
     pub fn has_peer_message_after(&self, chat_id: &ChatId, ts: i64) -> Result<bool, AppError> {
         let mut conn = self.conn()?;
