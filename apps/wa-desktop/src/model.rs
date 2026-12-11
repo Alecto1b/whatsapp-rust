@@ -75,6 +75,8 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    /// The microphone and speaker menu of the call card.
+    CallAudio,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +138,7 @@ pub enum SettingsPage {
     Blocked,
     Notifications,
     Shortcuts,
+    AudioDevices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
