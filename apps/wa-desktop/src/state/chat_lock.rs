@@ -206,7 +206,9 @@ impl AppState {
 
     /// For a window that is put away, which ends what the code opened.
     pub(super) fn lock_chats_again(&mut self) {
-        if matches!(self.chat_lock.unlock, Unlock::Search(_)) {
+        // A typed code also goes while its check is still running, which would otherwise
+        // unlock a window nobody is looking at.
+        if self.chat_lock.settings.hide_entry && !self.search_query.is_empty() {
             self.search_query.clear();
             self.request_live_chats();
         }
@@ -221,7 +223,7 @@ impl AppState {
         let left = match &self.chat_lock.unlock {
             Unlock::Locked => false,
             Unlock::Folder => self.nav_tab != NavTab::LockedChats,
-            Unlock::Search(query) => &self.search_query != query,
+            Unlock::Search(query) => &self.search_query != query || self.nav_tab != NavTab::Chats,
         };
         if left {
             self.chat_lock.unlock = Unlock::Locked;

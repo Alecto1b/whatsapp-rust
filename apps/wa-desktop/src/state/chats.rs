@@ -170,7 +170,8 @@ impl AppState {
         }
     }
 
-    fn chat(&self, chat_id: &ChatId) -> Option<&ChatSummary> {
+    /// A listed or locked chat.
+    pub(crate) fn chat(&self, chat_id: &ChatId) -> Option<&ChatSummary> {
         self.chats
             .iter()
             .chain(self.chat_lock.chats())

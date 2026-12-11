@@ -85,7 +85,7 @@ fn removed(result: std::io::Result<()>) -> Result<(), AppError> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::BridgeContext;
+    use super::super::{BridgeContext, SdkInput, sdk_event_queue};
     use crate::backend::media_cache::MediaCache;
     use crate::backend::store::UiCacheStore;
     use crate::backend::test_support::temp_dir;
@@ -100,6 +100,7 @@ pub(super) mod tests {
     pub(in crate::backend::client_bridge) struct Account {
         pub(in crate::backend::client_bridge) ctx: BridgeContext,
         events: async_channel::Receiver<BackendEvent>,
+        sdk_events: async_channel::Receiver<SdkInput>,
         data: PathBuf,
         cache: PathBuf,
     }
@@ -128,6 +129,16 @@ pub(super) mod tests {
 
         pub(in crate::backend::client_bridge) fn drain(&self) -> Vec<BackendEvent> {
             std::iter::from_fn(|| self.events.try_recv().ok()).collect()
+        }
+
+        /// Lets background work finish and applies what it queued.
+        pub(in crate::backend::client_bridge) async fn settle(&mut self) {
+            if let Some(task) = &mut self.ctx.lock_backfill {
+                task.await.expect("backfill task");
+            }
+            if let Ok(first) = self.sdk_events.try_recv() {
+                self.ctx.drain_sdk_queue(first, &self.sdk_events).await;
+            }
         }
     }
 
@@ -175,7 +186,7 @@ pub(super) mod tests {
             .expect("status");
 
         let (evt_tx, events) = async_channel::unbounded();
-        let (sdk_evt_tx, _sdk_events) = async_channel::bounded(1);
+        let (sdk_evt_tx, sdk_events) = sdk_event_queue();
         let config = AppConfig {
             data_dir: data.clone(),
             cache_dir: cache.clone(),
@@ -186,6 +197,7 @@ pub(super) mod tests {
         let account = Account {
             ctx: BridgeContext::new(config, store, media, evt_tx, sdk_evt_tx),
             events,
+            sdk_events,
             data,
             cache,
         };

@@ -88,7 +88,8 @@ impl BackendHandle {
         let media_cache = MediaCache::new(&config.data_dir)?;
 
         let (cmd_tx, cmd_rx) = async_channel::bounded(256);
-        let (evt_tx, evt_rx) = async_channel::bounded(512);
+        // Unbounded because a dropped update, a chat lock above all, is never sent again.
+        let (evt_tx, evt_rx) = async_channel::unbounded();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

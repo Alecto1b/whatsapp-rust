@@ -5,6 +5,7 @@ use crate::model::{
     BackendEvent, CommunitySummary, ComposerMode, MessageContent, QuotedMessage, ReceiptStatus,
     StarredMessageItem, StatusItem, ThemeMode, UiMessage,
 };
+use crate::model::{Confirmation, RightDrawerMode};
 use crate::state::calls::CallsMessage;
 use crate::state::chats::{LibraryDialog, PickPurpose};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
@@ -470,6 +471,61 @@ fn no_picker_offers_a_locked_chat_or_its_contact() {
     });
     assert!(state.pickable_chats().iter().all(|c| c.id != clara));
     assert!(!state.pickable_chats().is_empty());
+}
+
+#[tokio::test]
+async fn leaving_the_chats_tab_ends_what_the_searched_code_opened() {
+    let mut state = state("lock-search-tab");
+    snapshot(&mut state, &[CHAT_CLARA], settings(true));
+    search(&mut state, CODE).await;
+    assert!(state.chat_lock.is_unlocked());
+
+    let _ = state.update(Message::SelectNavTab(NavTab::Calls));
+
+    assert!(!state.chat_lock.is_unlocked());
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CLARA)));
+    assert_eq!(state.active_chat_id, None);
+}
+
+#[tokio::test]
+async fn a_code_check_that_ends_after_the_window_is_put_away_opens_nothing() {
+    let mut state = state("lock-search-hidden");
+    snapshot(&mut state, &[CHAT_CLARA], settings(true));
+    let _ = state.update(Message::SearchChatsChanged(CODE.to_string()));
+    let pending = check_search(secret(), CODE.to_string()).await;
+
+    state.lock_chats_again();
+    act(&mut state, pending);
+
+    assert!(!state.chat_lock.is_unlocked());
+    assert!(state.search_query.is_empty());
+}
+
+#[tokio::test]
+async fn nothing_in_the_info_of_a_locked_chat_leads_out_of_the_drawer() {
+    let mut state = state("lock-info");
+    lock(&mut state, &[CHAT_CLARA]);
+    open_folder(&mut state).await;
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CLARA)));
+
+    let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+
+    assert!(shows_label(&state, "Mute notifications"));
+    assert!(!shows_label(&state, "Starred messages"));
+}
+
+#[tokio::test]
+async fn deleting_or_blocking_a_locked_chat_names_it() {
+    let mut state = state("lock-confirm");
+    let name = title(&state, CHAT_CLARA);
+    lock(&mut state, &[CHAT_CLARA]);
+    open_folder(&mut state).await;
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CLARA)));
+
+    state.confirm = Some(Confirmation::DeleteChat(ChatId::from(CHAT_CLARA)));
+    assert!(shows_label(&state, &format!("Delete chat with {name}?")));
+    state.confirm = Some(Confirmation::BlockChat(ChatId::from(CHAT_CLARA)));
+    assert!(shows_label(&state, &format!("Block {name}?")));
 }
 
 #[test]

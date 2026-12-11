@@ -10,8 +10,17 @@ use std::num::NonZeroU32;
 /// Lock state lives apart from `chats` because it can arrive before the chat has a row, and
 /// under either of a person's two addresses. The `chats.is_locked` column is what older
 /// builds wrote and only seeds the table.
+///
+/// `decided_at` is when app state said so, and empty for what history or an older build said.
+/// A person's addresses are decided together: the newest app state decision wins over every
+/// other row, and without one any lock counts.
 pub(super) const CHAT_LOCK_SCHEMA_SQL: &str = "
-CREATE TABLE IF NOT EXISTS chat_locks (jid TEXT PRIMARY KEY NOT NULL, locked INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_locks (
+    jid TEXT PRIMARY KEY NOT NULL,
+    locked INTEGER NOT NULL,
+    decided_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS chat_lock_backfill (id INTEGER PRIMARY KEY CHECK (id = 1));
 CREATE TABLE IF NOT EXISTS chat_lock_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     hide_entry INTEGER NOT NULL,
@@ -24,9 +33,18 @@ INSERT OR IGNORE INTO chat_locks (jid, locked) SELECT jid, 1 FROM chats WHERE is
 DROP VIEW IF EXISTS chat_view;
 DROP VIEW IF EXISTS locked_jids;
 CREATE VIEW locked_jids AS
-    SELECT jid FROM chat_locks WHERE locked = 1
-    UNION SELECT n.lid_jid FROM chat_locks l JOIN lid_numbers n ON n.pn_jid = l.jid WHERE l.locked = 1
-    UNION SELECT n.pn_jid FROM chat_locks l JOIN lid_numbers n ON n.lid_jid = l.jid WHERE l.locked = 1;
+    WITH ranked AS (
+        SELECT person, locked, ROW_NUMBER() OVER (
+            PARTITION BY person ORDER BY decided_at IS NULL, decided_at DESC, locked DESC
+        ) AS place
+        FROM (
+            SELECT COALESCE(n.pn_jid, l.jid) AS person, l.locked, l.decided_at
+            FROM chat_locks l LEFT JOIN lid_numbers n ON n.lid_jid = l.jid
+        )
+    ),
+    people AS (SELECT person FROM ranked WHERE place = 1 AND locked = 1)
+    SELECT person AS jid FROM people
+    UNION SELECT n.lid_jid FROM people JOIN lid_numbers n ON n.pn_jid = people.person;
 CREATE VIEW chat_view AS SELECT
     jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts, is_favorite,
     jid IN (SELECT jid FROM locked_jids) AS is_locked,
@@ -42,6 +60,12 @@ const ENCODING_UTF8_BROKEN: i32 = 1;
 struct JidRow {
     #[diesel(sql_type = Text)]
     jid: String,
+}
+
+#[derive(QueryableByName)]
+struct CountRow {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
 }
 
 #[derive(QueryableByName)]
@@ -89,18 +113,27 @@ pub(super) fn history_lock_tx(conn: &mut SqliteConnection, jids: &[&str]) -> Que
     })
 }
 
-fn set_lock_tx(conn: &mut SqliteConnection, jid: &str, locked: bool) -> QueryResult<()> {
+/// A decision older than the one on file, as a replay can bring, changes nothing.
+fn set_lock_tx(
+    conn: &mut SqliteConnection,
+    jid: &str,
+    locked: bool,
+    decided_at: i64,
+) -> QueryResult<()> {
     sql_query(
-        "INSERT INTO chat_locks (jid, locked)
-         SELECT address, ?2 FROM (
+        "INSERT INTO chat_locks (jid, locked, decided_at)
+         SELECT address, ?2, ?3 FROM (
              SELECT ?1 AS address
              UNION SELECT lid_jid FROM lid_numbers WHERE pn_jid = ?1
              UNION SELECT pn_jid FROM lid_numbers WHERE lid_jid = ?1
          ) WHERE true
-         ON CONFLICT(jid) DO UPDATE SET locked = excluded.locked",
+         ON CONFLICT(jid) DO UPDATE SET
+             locked = excluded.locked, decided_at = excluded.decided_at
+         WHERE chat_locks.decided_at IS NULL OR excluded.decided_at >= chat_locks.decided_at",
     )
     .bind::<Text, _>(jid)
     .bind::<Integer, _>(i32::from(locked))
+    .bind::<BigInt, _>(decided_at)
     .execute(conn)
     .map(drop)
 }
@@ -114,10 +147,33 @@ pub(super) fn locked_jids_tx(conn: &mut SqliteConnection) -> QueryResult<HashSet
 }
 
 impl UiCacheStore {
-    pub fn set_chat_lock(&self, chat_id: &ChatId, locked: bool) -> Result<(), AppError> {
+    /// `decided_at` is the app state action's time in milliseconds.
+    pub fn set_chat_lock(
+        &self,
+        chat_id: &ChatId,
+        locked: bool,
+        decided_at: i64,
+    ) -> Result<(), AppError> {
         let mut conn = self.conn()?;
-        set_lock_tx(&mut conn, chat_id.as_str(), locked)
+        set_lock_tx(&mut conn, chat_id.as_str(), locked, decided_at)
             .map_err(|e| AppError::Database(format!("set_chat_lock: {e}")))
+    }
+
+    /// Whether locks from before the app listened for them have been read again.
+    pub fn chat_lock_backfilled(&self) -> Result<bool, AppError> {
+        let mut conn = self.conn()?;
+        sql_query("SELECT COUNT(*) AS count FROM chat_lock_backfill")
+            .get_result::<CountRow>(&mut conn)
+            .map(|row| row.count > 0)
+            .map_err(|e| AppError::Database(format!("chat_lock_backfilled: {e}")))
+    }
+
+    pub fn mark_chat_lock_backfilled(&self) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        sql_query("INSERT OR IGNORE INTO chat_lock_backfill (id) VALUES (1)")
+            .execute(&mut conn)
+            .map(drop)
+            .map_err(|e| AppError::Database(format!("mark_chat_lock_backfilled: {e}")))
     }
 
     pub fn save_chat_lock_settings(&self, settings: &ChatLockSettings) -> Result<(), AppError> {
@@ -236,7 +292,7 @@ mod tests {
     #[test]
     fn a_locked_chat_is_in_no_page_search_or_count_until_it_is_unlocked() {
         let store = store_with(&[PN, OTHER]);
-        store.set_chat_lock(&id(PN), true).expect("lock");
+        store.set_chat_lock(&id(PN), true, 1).expect("lock");
 
         let page = store
             .query_chats(ChatFilter::All, "", false, 50, 0)
@@ -258,14 +314,14 @@ mod tests {
             .expect("archive");
         assert_eq!((archive.chats.len(), archive.archived_count), (0, 0));
 
-        store.set_chat_lock(&id(PN), false).expect("unlock");
+        store.set_chat_lock(&id(PN), false, 2).expect("unlock");
         assert_eq!(listed(&store, "", true), [id(PN)]);
     }
 
     #[test]
     fn a_lock_that_arrives_before_the_chat_applies_once_it_appears() {
         let store = store_with(&[]);
-        store.set_chat_lock(&id(PN), true).expect("lock");
+        store.set_chat_lock(&id(PN), true, 1).expect("lock");
 
         receive(&store, PN, 0);
 
@@ -277,7 +333,7 @@ mod tests {
     fn a_lock_covers_both_addresses_of_a_person() {
         let mapping = [(LID.to_string(), PN.to_string())];
         let store = store_with(&[LID]);
-        store.set_chat_lock(&id(PN), true).expect("lock");
+        store.set_chat_lock(&id(PN), true, 1).expect("lock");
         store.save_lid_numbers(&mapping).expect("mapping");
 
         assert_eq!(listed(&store, "", false), []);
@@ -289,7 +345,7 @@ mod tests {
                 .contains(&id(LID))
         );
 
-        store.set_chat_lock(&id(LID), false).expect("unlock");
+        store.set_chat_lock(&id(LID), false, 2).expect("unlock");
         assert_eq!(listed(&store, "", false), [id(LID)]);
     }
 
@@ -299,7 +355,7 @@ mod tests {
         from_history(&store, PN, true);
         assert_eq!(locked(&store), [id(PN)]);
 
-        store.set_chat_lock(&id(PN), false).expect("unlock");
+        store.set_chat_lock(&id(PN), false, 2).expect("unlock");
         from_history(&store, PN, true);
 
         assert_eq!(listed(&store, "", false), [id(PN)]);
@@ -361,9 +417,80 @@ mod tests {
         };
         assert_eq!(shown(), (1, 1, 1, 1));
 
-        store.set_chat_lock(&id(PN), true).expect("lock");
+        store.set_chat_lock(&id(PN), true, 1).expect("lock");
 
         assert_eq!(shown(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn an_unlock_from_the_phone_beats_a_history_lock_under_the_other_address() {
+        let store = store_with(&[LID]);
+        from_history(&store, LID, true);
+        store.set_chat_lock(&id(PN), false, 2).expect("unlock");
+
+        store
+            .save_lid_numbers(&[(LID.to_string(), PN.to_string())])
+            .expect("mapping");
+
+        assert_eq!(listed(&store, "", false), [id(LID)]);
+        assert_eq!(locked(&store), []);
+    }
+
+    #[test]
+    fn the_newest_decision_wins_across_both_addresses_and_replays() {
+        let store = store_with(&[LID]);
+        store.set_chat_lock(&id(LID), true, 1).expect("lock");
+        store.set_chat_lock(&id(PN), false, 2).expect("unlock");
+        store
+            .save_lid_numbers(&[(LID.to_string(), PN.to_string())])
+            .expect("mapping");
+        assert_eq!(locked(&store), []);
+
+        store.set_chat_lock(&id(LID), true, 1).expect("replayed");
+
+        assert_eq!(listed(&store, "", false), [id(LID)]);
+        assert_eq!(locked(&store), []);
+    }
+
+    #[test]
+    fn history_pairs_the_two_addresses_of_a_locked_person() {
+        let store = store_with(&[]);
+        store.set_chat_lock(&id(PN), true, 1).expect("lock");
+        let mut conversation = wa::Conversation::default();
+        conversation.id = LID.to_string();
+        conversation.pn_jid = Some(PN.to_string());
+
+        store
+            .ingest_single_conversation(&conversation, None, HistoryScope::Snapshot)
+            .expect("ingest");
+
+        assert_eq!(listed(&store, "", false), []);
+        assert_eq!(locked(&store), [id(LID)]);
+    }
+
+    #[test]
+    fn locked_and_status_addresses_are_looked_up_for_their_other_form() {
+        const STATUS_AUTHOR: &str = "100000000000002@lid";
+        let store = store_with(&[]);
+        store.set_chat_lock(&id(LID), true, 1).expect("lock");
+        store
+            .upsert_status(&StatusItem {
+                id: Arc::from("s-2"),
+                author_jid: Arc::from(STATUS_AUTHOR),
+                author_name: Arc::from("Maya"),
+                timestamp: 1_000,
+                text_preview: "at the beach".to_string(),
+                bg_color_hex: 0,
+                seen: false,
+                avatar_color_idx: 0,
+                has_media: false,
+            })
+            .expect("status");
+
+        assert_eq!(
+            store.unmapped_lid_jids().expect("unmapped"),
+            [LID, STATUS_AUTHOR]
+        );
     }
 
     #[test]

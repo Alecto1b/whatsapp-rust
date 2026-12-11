@@ -30,6 +30,7 @@ mod reactions;
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
 };
+pub(crate) use identity::address_pair;
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
@@ -746,6 +747,13 @@ impl UiCacheStore {
             .bind::<Nullable<Text>, _>(description)
             .bind::<Nullable<Integer>, _>(ephemeral_secs)
             .execute(conn)?;
+
+            if let Some((lid, pn)) = address_pair(
+                conv.lid_jid.as_deref().unwrap_or(chat_jid),
+                conv.pn_jid.as_deref().unwrap_or(chat_jid),
+            ) {
+                identity::learn_lid_number_tx(conn, lid, pn)?;
+            }
 
             for participant in &conv.participant {
                 let p_jid = participant.user_jid.as_str();

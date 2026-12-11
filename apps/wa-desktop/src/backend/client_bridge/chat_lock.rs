@@ -1,36 +1,49 @@
-use super::BridgeContext;
+use super::names::mapping_for;
+use super::{BridgeContext, SdkInput};
 use crate::backend::chat_lock::{ChatLockSettings, SecretCode};
+use crate::backend::store::address_pair;
 use crate::model::{BackendEvent, ChatId};
+use std::future::Future;
+use wacore::appstate::patch_decode::WAPatchName;
 use wacore::types::events::{ChatLockSettingsUpdate, LockChatUpdate};
+use wacore::types::message::MessageSource;
 use wacore_binary::Jid;
+use whatsapp_rust::features::AppStateError;
+use whatsapp_rust::schemas;
+
+/// The app state actions chat lock is made of.
+const LOCK_ACTIONS: [&str; 2] = [schemas::LOCK_CHAT.name, schemas::CHAT_LOCK_SETTINGS.name];
 
 impl BridgeContext {
     /// Sent ahead of every chat page, so the UI never shows a page it cannot filter.
     pub(super) async fn emit_chat_lock(&self) {
         match self.with_store(|store| store.chat_lock_snapshot()).await {
-            Ok(snapshot) => self.emit(BackendEvent::ChatLockChanged(Box::new(snapshot))),
+            Ok(snapshot) => {
+                self.queue_avatars(&snapshot.chats);
+                self.emit(BackendEvent::ChatLockChanged(Box::new(snapshot)));
+            }
             Err(err) => self.emit_error(err),
         }
     }
 
-    pub(super) async fn apply_chat_lock(&self, update: &LockChatUpdate) {
+    pub(super) async fn apply_chat_lock(&mut self, update: &LockChatUpdate) {
         self.learn_lid_pair(&update.jid).await;
         let chat_id = ChatId::new(update.jid.to_non_ad_string());
         let locked = update.action.locked.unwrap_or(false);
-        let key = chat_id.clone();
-        if let Err(err) = self
-            .with_store(move |store| store.set_chat_lock(&key, locked))
+        let decided_at = update.timestamp.as_millis();
+        match self
+            .with_store(move |store| store.set_chat_lock(&chat_id, locked, decided_at))
             .await
         {
-            self.emit_error(err);
-            return;
+            Ok(()) => self.stale.locked_content = true,
+            Err(err) => {
+                self.lock_write_failed = true;
+                self.emit_error(err);
+            }
         }
-        self.emit_current_chats_page().await;
-        self.emit_chat_upserted(&chat_id).await;
-        self.emit_lock_filtered_lists().await;
     }
 
-    pub(super) async fn apply_chat_lock_settings(&self, update: &ChatLockSettingsUpdate) {
+    pub(super) async fn apply_chat_lock_settings(&mut self, update: &ChatLockSettingsUpdate) {
         let settings = ChatLockSettings {
             hide_entry: update.hide_locked_chats,
             secret_code: update
@@ -43,13 +56,112 @@ impl BridgeContext {
             .with_store(move |store| store.save_chat_lock_settings(&settings))
             .await
         {
-            Ok(()) => self.emit_chat_lock().await,
-            Err(err) => self.emit_error(err),
+            Ok(()) => self.stale.chats = true,
+            Err(err) => {
+                self.lock_write_failed = true;
+                self.emit_error(err);
+            }
+        }
+    }
+
+    /// Locks set before the app listened for them are not sent again, so they are read once.
+    pub(super) async fn read_chat_locks_again(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.backfill_chat_locks(async move {
+            client
+                .replay_app_state(WAPatchName::RegularLow, &LOCK_ACTIONS)
+                .await
+        })
+        .await;
+    }
+
+    async fn backfill_chat_locks(
+        &mut self,
+        replay: impl Future<Output = Result<(), AppStateError>> + Send + 'static,
+    ) {
+        if self
+            .lock_backfill
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        match self.with_store(|store| store.chat_lock_backfilled()).await {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(err) => return self.emit_error(err),
+        }
+        self.lock_write_failed = false;
+        let done = self.sdk_evt_tx.clone();
+        self.lock_backfill = Some(tokio::spawn(async move {
+            match replay.await {
+                // Queued behind the events the replay dispatched, so they are applied first.
+                Ok(()) => {
+                    if let Err(err) = done.try_send(SdkInput::ChatLocksReplayed) {
+                        log::warn!("bridge sdk event queue closed: {err}");
+                    }
+                }
+                Err(err) => log::warn!("could not read the chat locks again: {err}"),
+            }
+        }));
+    }
+
+    pub(super) async fn finish_chat_lock_backfill(&mut self) {
+        // Nothing to finish once a shutdown has taken the task away.
+        if self.lock_backfill.take().is_none() || self.lock_write_failed {
+            return;
+        }
+        if let Err(err) = self
+            .with_store(|store| store.mark_chat_lock_backfilled())
+            .await
+        {
+            self.emit_error(err);
+        }
+    }
+
+    /// A lock is kept under one of a person's addresses, so the other one has to be known
+    /// before anything from it is stored or announced.
+    pub(super) async fn learn_inbound_addresses(&mut self, source: &MessageSource) {
+        let sender = source.sender.to_non_ad_string();
+        let chat = source.chat.to_non_ad_string();
+        let named: Vec<(String, String)> = [
+            (&sender, &source.sender_alt),
+            (&chat, &source.recipient_alt),
+        ]
+        .into_iter()
+        .filter_map(|(jid, other)| {
+            let other = other.as_ref()?.to_non_ad_string();
+            address_pair(jid, &other).map(|(lid, pn)| (lid.to_string(), pn.to_string()))
+        })
+        .collect();
+        let hidden = [chat, sender].into_iter().find(|jid| jid.ends_with("@lid"));
+        let pairs = match (&self.client, hidden) {
+            (Some(client), Some(lid)) if named.is_empty() => {
+                mapping_for(client.clone(), lid).await.into_iter().collect()
+            }
+            _ => named,
+        };
+        if pairs.is_empty() {
+            return;
+        }
+        match self
+            .with_store(move |store| store.learn_addresses(&pairs))
+            .await
+        {
+            // The UI still takes the other address for an open one, so it hears first.
+            Ok(true) => {
+                self.emit_chat_lock().await;
+                self.stale.locked_content = true;
+            }
+            Ok(false) => {}
+            Err(err) => log::warn!("could not pair a sender's addresses: {err}"),
         }
     }
 
     /// A lock set under one of a person's addresses has to cover the other one too.
-    async fn learn_lid_pair(&self, jid: &Jid) {
+    async fn learn_lid_pair(&mut self, jid: &Jid) {
         let Some(client) = &self.client else { return };
         let entry = match client.get_lid_pn_entry(jid).await {
             Ok(Some(entry)) => entry,
@@ -64,14 +176,14 @@ impl BridgeContext {
             Jid::pn(entry.phone_number.as_ref()).to_string(),
         );
         if let Err(err) = self
-            .with_store(move |store| store.save_lid_numbers(&[pair]))
+            .with_store(move |store| store.learn_addresses(&[pair]))
             .await
         {
             log::warn!("could not pair a locked chat's addresses: {err}");
         }
     }
 
-    async fn emit_lock_filtered_lists(&self) {
+    pub(super) async fn emit_lock_filtered_lists(&self) {
         self.emit_statuses_loaded().await;
         match self
             .with_store(|store| store.query_starred_messages())
@@ -89,13 +201,19 @@ impl BridgeContext {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bridge_event_interest;
-    use super::super::session_end::tests::{linked_account, run};
+    use super::super::session_end::tests::{Account, linked_account, run};
+    use super::super::{SdkInput, bridge_event_interest};
     use crate::model::{BackendCommand, BackendEvent, ChatFilter, ChatId};
     use std::sync::Arc;
-    use wacore::types::events::{ChatLockSettingsUpdate, Event, LockChatUpdate};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wacore::proto_helpers::MessageBuilderExt;
+    use wacore::types::events::{
+        BatchOrigin, ChatLockSettingsUpdate, Event, InboundMessage, LockChatUpdate, MessageBatch,
+    };
+    use wacore::types::message::{MessageInfo, MessageSource};
     use waproto::protobuf::MessageField;
     use waproto::whatsapp as wa;
+    use whatsapp_rust::features::AppStateError;
 
     const MAYA: &str = "15550100001@s.whatsapp.net";
 
@@ -212,6 +330,133 @@ mod tests {
                 received.secret_code.map(|code| code.iterations.get()),
                 Some(1_000)
             );
+        });
+    }
+
+    const LID: &str = "100000000000001@lid";
+
+    /// An incoming message addressed by the hidden identifier, naming the number as well.
+    fn from_the_hidden_identifier(chat: &str) -> Arc<Event> {
+        let info = MessageInfo {
+            id: "m-lid".into(),
+            source: MessageSource {
+                chat: chat.parse().expect("chat"),
+                sender: LID.parse().expect("sender"),
+                sender_alt: Some(MAYA.parse().expect("alternate")),
+                ..Default::default()
+            },
+            timestamp: wacore::time::now_utc(),
+            ..Default::default()
+        };
+        let inbound = InboundMessage::builder()
+            .message(Arc::new(wa::Message::text("the secret")))
+            .info(Arc::new(info))
+            .build();
+        Arc::new(Event::Messages(
+            MessageBatch::builder()
+                .messages(Arc::from(vec![inbound]))
+                .origin(BatchOrigin::Live)
+                .build(),
+        ))
+    }
+
+    /// Whether the UI had been told the hidden identifier is locked when it first heard of
+    /// something the predicate picks.
+    fn told_before(events: &[BackendEvent], picks: impl Fn(&BackendEvent) -> bool) -> bool {
+        let lid = ChatId::from(LID);
+        events
+            .iter()
+            .take_while(|event| !picks(event))
+            .any(|event| {
+                matches!(event, BackendEvent::ChatLockChanged(lock) if lock.jids.contains(&lid))
+            })
+    }
+
+    #[test]
+    fn a_message_under_the_other_address_of_a_locked_person_arrives_locked() {
+        run(async {
+            let mut account = linked_account("bridge-lock-alt");
+            account.ctx.handle_sdk_event(lock_event(true)).await;
+            account.drain();
+
+            account
+                .ctx
+                .handle_sdk_event(from_the_hidden_identifier(LID))
+                .await;
+            let events = account.drain();
+
+            let summary = events.iter().find_map(|event| match event {
+                BackendEvent::ChatUpserted(chat) if chat.id.as_str() == LID => Some(chat),
+                _ => None,
+            });
+            assert!(summary.expect("summary").is_locked);
+            assert!(told_before(&events, |event| matches!(
+                event,
+                BackendEvent::MessageUpserted(_) | BackendEvent::LiveMessageReceived { .. }
+            )));
+        });
+    }
+
+    #[test]
+    fn a_status_under_the_other_address_of_a_locked_person_arrives_locked() {
+        run(async {
+            let mut account = linked_account("bridge-lock-alt-status");
+            account.ctx.handle_sdk_event(lock_event(true)).await;
+            account.drain();
+
+            account
+                .ctx
+                .handle_sdk_event(from_the_hidden_identifier("status@broadcast"))
+                .await;
+            let events = account.drain();
+
+            assert!(told_before(&events, |event| matches!(
+                event,
+                BackendEvent::StatusUpserted(_)
+            )));
+        });
+    }
+
+    #[test]
+    fn locks_set_before_the_app_listened_are_read_once_and_only_marked_when_all_arrived() {
+        run(async {
+            let mut account = linked_account("bridge-lock-backfill");
+            let backfilled =
+                |account: &Account| account.ctx.store.chat_lock_backfilled().expect("marker");
+
+            account
+                .ctx
+                .backfill_chat_locks(async { Err(AppStateError::NotConnected) })
+                .await;
+            account.settle().await;
+            assert!(!backfilled(&account));
+
+            let queue = account.ctx.sdk_evt_tx.clone();
+            account
+                .ctx
+                .backfill_chat_locks(async move {
+                    queue
+                        .try_send(SdkInput::Event(lock_event(true)))
+                        .expect("queued");
+                    Ok(())
+                })
+                .await;
+            account.drain();
+            account.settle().await;
+            assert!(backfilled(&account));
+            assert_eq!(pages(&account.drain()), [(false, true)]);
+
+            let again = Arc::new(AtomicBool::new(false));
+            let ran = Arc::clone(&again);
+            account
+                .ctx
+                .backfill_chat_locks(async move {
+                    ran.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await;
+            account.settle().await;
+            assert!(!again.load(Ordering::SeqCst));
         });
     }
 
