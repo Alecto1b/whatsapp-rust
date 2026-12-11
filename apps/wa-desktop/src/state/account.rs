@@ -73,7 +73,8 @@ impl AppState {
             | SettingsPage::Profile
             | SettingsPage::Account
             | SettingsPage::Notifications
-            | SettingsPage::Shortcuts => {}
+            | SettingsPage::Shortcuts
+            | SettingsPage::AudioDevices => {}
         }
     }
 

@@ -1,23 +1,41 @@
+use crate::backend::audio_devices::deadline::within;
+use crate::backend::audio_devices::follow::{Pumped, follow};
+use crate::backend::audio_devices::system::{open_device, stream_config};
+use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind};
 use crate::backend::calls::audio::{
     AudioBackend, AudioError, AudioPorts, AudioSession, CALL_SAMPLE_RATE, MIC_QUEUE_FRAMES,
     SPEAKER_QUEUE_FRAMES,
 };
 use crate::backend::calls::framing::{Framer, RateConverter, downmix};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, I24, SampleFormat, SizedSample, StreamConfig, U24};
-use ringbuf::HeapRb;
 use ringbuf::traits::{Consumer, Producer, Split};
+use ringbuf::{HeapCons, HeapProd, HeapRb};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+use wacore::time::Instant;
 
 const PUMP_INTERVAL: Duration = Duration::from_millis(5);
 const DEVICE_START_TIMEOUT: Duration = Duration::from_secs(10);
+const ROUTE_POLL: Duration = Duration::from_secs(1);
+/// Short enough that the default still opens within [`DEVICE_START_TIMEOUT`] after
+/// the chosen device did not.
+const DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+const CALL_PERIODS_PER_SECOND: u32 = 50;
 
-/// The system default microphone and speaker.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CpalAudio;
+/// The chosen microphone and speaker, or the system defaults.
+#[derive(Debug, Clone)]
+pub struct CpalAudio {
+    router: AudioRouter,
+}
+
+impl CpalAudio {
+    pub fn new(router: AudioRouter) -> Self {
+        Self { router }
+    }
+}
 
 struct StopOnDrop(Arc<AtomicBool>);
 
@@ -35,11 +53,13 @@ impl AudioBackend for CpalAudio {
         let guard = StopOnDrop(stop.clone());
 
         let mic_stop = stop.clone();
+        let mic_router = self.router.clone();
         spawn_device_thread("wa-call-mic", move |ready| {
-            run_microphone(microphone_tx, &mic_stop, ready);
+            run_microphone(&mic_router, microphone_tx, &mic_stop, ready);
         })?;
+        let router = self.router.clone();
         spawn_device_thread("wa-call-speaker", move |ready| {
-            run_speaker(speaker_rx, &stop, ready);
+            run_speaker(&router, speaker_rx, &stop, ready);
         })?;
 
         Ok(AudioSession {
@@ -74,113 +94,214 @@ fn device_error(error: cpal::Error) -> AudioError {
     AudioError::Device(error.to_string())
 }
 
-fn run_microphone(frames: async_channel::Sender<Vec<i16>>, stop: &AtomicBool, ready: Ready) {
-    let opened = (|| {
-        let device = cpal::default_host()
-            .default_input_device()
-            .ok_or(AudioError::NoMicrophone)?;
-        let supported = device.default_input_config().map_err(device_error)?;
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let framer = Framer::new(config.sample_rate, CALL_SAMPLE_RATE)?;
-        let (producer, consumer) = HeapRb::<i16>::new(config.sample_rate as usize).split();
-        let stream = input_stream(&device, config, format, producer)?;
-        stream.play().map_err(device_error)?;
-        Ok((stream, framer, consumer))
-    })();
-    let (_stream, mut framer, mut consumer) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            let _ = ready.send(Err(error));
-            return;
-        }
-    };
-    let _ = ready.send(Ok(()));
+/// Opening or starting a stream can block for good, which must not keep the call
+/// thread, and the stream it already holds, from seeing the hang-up.
+fn open_in_time<S: Send + 'static>(
+    target: Option<&DeviceId>,
+    stop: &AtomicBool,
+    open: fn(Option<&DeviceId>) -> Result<S, AudioError>,
+) -> Result<S, AudioError> {
+    let target = target.cloned();
+    within(
+        DEVICE_OPEN_TIMEOUT,
+        || stop.load(Ordering::Relaxed),
+        move || open(target.as_ref()),
+    )
+    .unwrap_or_else(|| Err(AudioError::Device("device did not start".to_string())))
+}
 
-    let mut block = vec![0i16; 4_096];
-    while !stop.load(Ordering::Relaxed) && !frames.is_closed() {
-        let read = consumer.pop_slice(&mut block);
-        if read == 0 {
-            std::thread::sleep(PUMP_INTERVAL);
-            continue;
+fn stream_lost(error: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind;
+    matches!(
+        error,
+        ErrorKind::DeviceNotAvailable
+            | ErrorKind::HostUnavailable
+            | ErrorKind::StreamInvalidated
+            | ErrorKind::BackendError
+    )
+}
+
+/// Marks `lost` once the stream will not carry audio again.
+fn watch_stream(
+    name: &'static str,
+    lost: Arc<AtomicBool>,
+) -> impl FnMut(cpal::Error) + Send + 'static {
+    move |error| {
+        log::warn!("call {name} stream error: {error}");
+        if stream_lost(error.kind()) {
+            lost.store(true, Ordering::Relaxed);
         }
-        match framer.push(&block[..read]) {
-            Ok(ready_frames) => {
-                for frame in ready_frames {
-                    // A full queue means the call cannot keep up; late audio is worthless.
-                    let _ = frames.try_send(frame);
+    }
+}
+
+struct Microphone {
+    _stream: cpal::Stream,
+    framer: Framer,
+    captured: HeapCons<i16>,
+    lost: Arc<AtomicBool>,
+}
+
+fn open_microphone(target: Option<&DeviceId>) -> Result<Microphone, AudioError> {
+    let device = open_device(DeviceKind::Microphone, target).ok_or(AudioError::NoMicrophone)?;
+    let supported = device.default_input_config().map_err(device_error)?;
+    let format = supported.sample_format();
+    let config = stream_config(supported, target, CALL_PERIODS_PER_SECOND);
+    let framer = Framer::new(config.sample_rate, CALL_SAMPLE_RATE)?;
+    let (producer, captured) = HeapRb::<i16>::new(config.sample_rate as usize).split();
+    let lost = Arc::new(AtomicBool::new(false));
+    let on_error = watch_stream("microphone", lost.clone());
+    let stream = input_stream(&device, config, format, producer, on_error)?;
+    stream.play().map_err(device_error)?;
+    Ok(Microphone {
+        _stream: stream,
+        framer,
+        captured,
+        lost,
+    })
+}
+
+fn run_microphone(
+    router: &AudioRouter,
+    frames: async_channel::Sender<Vec<i16>>,
+    stop: &AtomicBool,
+    ready: Ready,
+) {
+    let mut block = vec![0i16; 4_096];
+    let started_at = Instant::now();
+    follow(
+        router,
+        DeviceKind::Microphone,
+        ROUTE_POLL,
+        || started_at.elapsed(),
+        |target| open_in_time(target, stop, open_microphone),
+        |started| {
+            let _ = ready.send(started);
+        },
+        |microphone| {
+            if stop.load(Ordering::Relaxed) || frames.is_closed() {
+                return Pumped::Done;
+            }
+            let state = pumped(&microphone.lost);
+            let read = microphone.captured.pop_slice(&mut block);
+            if read == 0 {
+                std::thread::sleep(PUMP_INTERVAL);
+                return state;
+            }
+            match microphone.framer.push(&block[..read]) {
+                Ok(ready_frames) => {
+                    for frame in ready_frames {
+                        // A full queue means the call cannot keep up; late audio is worthless.
+                        let _ = frames.try_send(frame);
+                    }
+                    state
+                }
+                Err(error) => {
+                    log::error!("call microphone stopped: {error}");
+                    Pumped::Done
                 }
             }
-            Err(error) => {
-                log::error!("call microphone stopped: {error}");
-                return;
-            }
-        }
+        },
+    );
+}
+
+struct Speaker {
+    _stream: cpal::Stream,
+    converter: RateConverter,
+    queue: HeapProd<i16>,
+    lost: Arc<AtomicBool>,
+}
+
+fn pumped(lost: &AtomicBool) -> Pumped {
+    if lost.load(Ordering::Relaxed) {
+        Pumped::Lost
+    } else {
+        Pumped::Streaming
     }
 }
 
-fn run_speaker(frames: async_channel::Receiver<Vec<i16>>, stop: &AtomicBool, ready: Ready) {
-    let opened = (|| {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or(AudioError::NoSpeaker)?;
-        let supported = device.default_output_config().map_err(device_error)?;
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let converter = RateConverter::new(CALL_SAMPLE_RATE, config.sample_rate)?;
-        let (producer, consumer) = HeapRb::<i16>::new(config.sample_rate as usize).split();
-        let stream = output_stream(&device, config, format, consumer)?;
-        stream.play().map_err(device_error)?;
-        Ok((stream, converter, producer))
-    })();
-    let (_stream, mut converter, mut producer) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            let _ = ready.send(Err(error));
-            return;
-        }
-    };
-    let _ = ready.send(Ok(()));
-
-    while !stop.load(Ordering::Relaxed) {
-        let frame = match frames.try_recv() {
-            Ok(frame) => frame,
-            Err(async_channel::TryRecvError::Empty) => {
-                std::thread::sleep(PUMP_INTERVAL);
-                continue;
-            }
-            Err(async_channel::TryRecvError::Closed) => return,
-        };
-        match converter.push(&frame) {
-            Ok(samples) => {
-                let _ = producer.push_slice(&samples);
-            }
-            Err(error) => {
-                log::error!("call speaker stopped: {error}");
-                return;
-            }
-        }
-    }
+fn open_speaker(target: Option<&DeviceId>) -> Result<Speaker, AudioError> {
+    let device = open_device(DeviceKind::Speaker, target).ok_or(AudioError::NoSpeaker)?;
+    let supported = device.default_output_config().map_err(device_error)?;
+    let format = supported.sample_format();
+    let config = stream_config(supported, target, CALL_PERIODS_PER_SECOND);
+    let converter = RateConverter::new(CALL_SAMPLE_RATE, config.sample_rate)?;
+    let (queue, consumer) = HeapRb::<i16>::new(config.sample_rate as usize).split();
+    let lost = Arc::new(AtomicBool::new(false));
+    let on_error = watch_stream("speaker", lost.clone());
+    let stream = output_stream(&device, config, format, consumer, on_error)?;
+    stream.play().map_err(device_error)?;
+    Ok(Speaker {
+        _stream: stream,
+        converter,
+        queue,
+        lost,
+    })
 }
 
-fn input_stream<P>(
+fn run_speaker(
+    router: &AudioRouter,
+    frames: async_channel::Receiver<Vec<i16>>,
+    stop: &AtomicBool,
+    ready: Ready,
+) {
+    let started_at = Instant::now();
+    follow(
+        router,
+        DeviceKind::Speaker,
+        ROUTE_POLL,
+        || started_at.elapsed(),
+        |target| open_in_time(target, stop, open_speaker),
+        |started| {
+            let _ = ready.send(started);
+        },
+        |speaker| {
+            if stop.load(Ordering::Relaxed) {
+                return Pumped::Done;
+            }
+            let frame = match frames.try_recv() {
+                Ok(frame) => frame,
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(PUMP_INTERVAL);
+                    return pumped(&speaker.lost);
+                }
+                Err(async_channel::TryRecvError::Closed) => return Pumped::Done,
+            };
+            match speaker.converter.push(&frame) {
+                Ok(samples) => {
+                    let _ = speaker.queue.push_slice(&samples);
+                    pumped(&speaker.lost)
+                }
+                Err(error) => {
+                    log::error!("call speaker stopped: {error}");
+                    Pumped::Done
+                }
+            }
+        },
+    );
+}
+
+fn input_stream<P, F>(
     device: &cpal::Device,
     config: StreamConfig,
     format: SampleFormat,
     producer: P,
+    on_error: F,
 ) -> Result<cpal::Stream, AudioError>
 where
     P: Producer<Item = i16> + Send + 'static,
+    F: FnMut(cpal::Error) + Send + 'static,
 {
-    fn build<T, P>(
+    fn build<T, P, F>(
         device: &cpal::Device,
         config: StreamConfig,
         mut producer: P,
+        on_error: F,
     ) -> Result<cpal::Stream, AudioError>
     where
         T: SizedSample,
         i16: FromSample<T>,
         P: Producer<Item = i16> + Send + 'static,
+        F: FnMut(cpal::Error) + Send + 'static,
     {
         let channels = usize::from(config.channels).max(1);
         // Pre-sized so the realtime callback does not allocate for any usual device channel count.
@@ -196,44 +317,48 @@ where
                         let _ = producer.try_push(downmix(&scratch));
                     }
                 },
-                |error| log::warn!("call microphone stream error: {error}"),
+                on_error,
                 None,
             )
             .map_err(device_error)
     }
 
     match format {
-        SampleFormat::I8 => build::<i8, P>(device, config, producer),
-        SampleFormat::I16 => build::<i16, P>(device, config, producer),
-        SampleFormat::I24 => build::<I24, P>(device, config, producer),
-        SampleFormat::I32 => build::<i32, P>(device, config, producer),
-        SampleFormat::U8 => build::<u8, P>(device, config, producer),
-        SampleFormat::U16 => build::<u16, P>(device, config, producer),
-        SampleFormat::U24 => build::<U24, P>(device, config, producer),
-        SampleFormat::U32 => build::<u32, P>(device, config, producer),
-        SampleFormat::F32 => build::<f32, P>(device, config, producer),
-        SampleFormat::F64 => build::<f64, P>(device, config, producer),
+        SampleFormat::I8 => build::<i8, P, F>(device, config, producer, on_error),
+        SampleFormat::I16 => build::<i16, P, F>(device, config, producer, on_error),
+        SampleFormat::I24 => build::<I24, P, F>(device, config, producer, on_error),
+        SampleFormat::I32 => build::<i32, P, F>(device, config, producer, on_error),
+        SampleFormat::U8 => build::<u8, P, F>(device, config, producer, on_error),
+        SampleFormat::U16 => build::<u16, P, F>(device, config, producer, on_error),
+        SampleFormat::U24 => build::<U24, P, F>(device, config, producer, on_error),
+        SampleFormat::U32 => build::<u32, P, F>(device, config, producer, on_error),
+        SampleFormat::F32 => build::<f32, P, F>(device, config, producer, on_error),
+        SampleFormat::F64 => build::<f64, P, F>(device, config, producer, on_error),
         _ => Err(AudioError::UnsupportedFormat),
     }
 }
 
-pub(crate) fn output_stream<C>(
+pub(crate) fn output_stream<C, F>(
     device: &cpal::Device,
     config: StreamConfig,
     format: SampleFormat,
     consumer: C,
+    on_error: F,
 ) -> Result<cpal::Stream, AudioError>
 where
     C: Consumer<Item = i16> + Send + 'static,
+    F: FnMut(cpal::Error) + Send + 'static,
 {
-    fn build<T, C>(
+    fn build<T, C, F>(
         device: &cpal::Device,
         config: StreamConfig,
         mut consumer: C,
+        on_error: F,
     ) -> Result<cpal::Stream, AudioError>
     where
         T: SizedSample + FromSample<i16>,
         C: Consumer<Item = i16> + Send + 'static,
+        F: FnMut(cpal::Error) + Send + 'static,
     {
         let channels = usize::from(config.channels).max(1);
         device
@@ -245,23 +370,23 @@ where
                         frame.fill(sample);
                     }
                 },
-                |error| log::warn!("call speaker stream error: {error}"),
+                on_error,
                 None,
             )
             .map_err(device_error)
     }
 
     match format {
-        SampleFormat::I8 => build::<i8, C>(device, config, consumer),
-        SampleFormat::I16 => build::<i16, C>(device, config, consumer),
-        SampleFormat::I24 => build::<I24, C>(device, config, consumer),
-        SampleFormat::I32 => build::<i32, C>(device, config, consumer),
-        SampleFormat::U8 => build::<u8, C>(device, config, consumer),
-        SampleFormat::U16 => build::<u16, C>(device, config, consumer),
-        SampleFormat::U24 => build::<U24, C>(device, config, consumer),
-        SampleFormat::U32 => build::<u32, C>(device, config, consumer),
-        SampleFormat::F32 => build::<f32, C>(device, config, consumer),
-        SampleFormat::F64 => build::<f64, C>(device, config, consumer),
+        SampleFormat::I8 => build::<i8, C, F>(device, config, consumer, on_error),
+        SampleFormat::I16 => build::<i16, C, F>(device, config, consumer, on_error),
+        SampleFormat::I24 => build::<I24, C, F>(device, config, consumer, on_error),
+        SampleFormat::I32 => build::<i32, C, F>(device, config, consumer, on_error),
+        SampleFormat::U8 => build::<u8, C, F>(device, config, consumer, on_error),
+        SampleFormat::U16 => build::<u16, C, F>(device, config, consumer, on_error),
+        SampleFormat::U24 => build::<U24, C, F>(device, config, consumer, on_error),
+        SampleFormat::U32 => build::<u32, C, F>(device, config, consumer, on_error),
+        SampleFormat::F32 => build::<f32, C, F>(device, config, consumer, on_error),
+        SampleFormat::F64 => build::<f64, C, F>(device, config, consumer, on_error),
         _ => Err(AudioError::UnsupportedFormat),
     }
 }

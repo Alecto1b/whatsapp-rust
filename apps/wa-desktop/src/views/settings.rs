@@ -1,10 +1,13 @@
 use super::avatar::{AvatarSubject, avatar};
-use super::{FONT_BOLD, FONT_MEDIUM, account_settings, header_button, horizontal_divider};
+use super::{
+    FONT_BOLD, FONT_MEDIUM, account_settings, audio_devices, header_button, horizontal_divider,
+};
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, Confirmation, DemoMode, MemoryStats, NavTab,
     SettingsPage, ThemeMode,
 };
 use crate::state::account::AccountAction;
+use crate::state::audio_devices::AudioDeviceAction;
 use crate::state::motion::MotionAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
@@ -45,6 +48,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             "Keyboard shortcuts",
             Some(SettingsPage::Root),
             account_settings::shortcuts_page(mode),
+        ),
+        SettingsPage::AudioDevices => (
+            audio_devices::TITLE,
+            Some(SettingsPage::Root),
+            audio_devices::settings_page(state),
         ),
     };
 
@@ -221,6 +229,13 @@ fn root_page(state: &AppState) -> Element<'_, Message> {
             Icon::EmojiSymbols,
             "Keyboard shortcuts",
             SettingsPage::Shortcuts
+        ),
+        settings_row(
+            mode,
+            Icon::Mic,
+            audio_devices::TITLE,
+            icon(Icon::ChevronRight, 14.0, p.text_muted),
+            Message::AudioDevices(AudioDeviceAction::OpenSettings),
         ),
         theme_row(mode),
         motion_row(mode, state.motion.reduced()),

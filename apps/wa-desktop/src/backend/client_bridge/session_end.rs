@@ -86,6 +86,7 @@ fn removed(result: std::io::Result<()>) -> Result<(), AppError> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::BridgeContext;
+    use crate::backend::audio_devices::{AudioRouter, system::SystemCatalog};
     use crate::backend::media_cache::MediaCache;
     use crate::backend::store::UiCacheStore;
     use crate::backend::test_support::temp_dir;
@@ -184,7 +185,14 @@ pub(super) mod tests {
             phone_pair: None,
         };
         let account = Account {
-            ctx: BridgeContext::new(config, store, media, evt_tx, sdk_evt_tx),
+            ctx: BridgeContext::new(
+                config,
+                AudioRouter::new(Arc::new(SystemCatalog)),
+                store,
+                media,
+                evt_tx,
+                sdk_evt_tx,
+            ),
             events,
             data,
             cache,

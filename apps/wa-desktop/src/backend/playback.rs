@@ -1,6 +1,7 @@
+use crate::backend::audio_devices::system::{open_device, stream_config};
+use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind};
 use crate::backend::calls::cpal_audio::output_stream;
-use cpal::StreamConfig;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use portable_atomic::{AtomicU64, Ordering};
 use ringbuf::traits::{Observer, Producer, Split};
 use ringbuf::{HeapProd, HeapRb};
@@ -15,6 +16,7 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(10);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const DECODED_CHUNK_BYTES: usize = 8_192;
 const DECODED_CHUNK_QUEUE: usize = 8;
+const PLAYBACK_PERIODS_PER_SECOND: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackSpeed {
@@ -149,8 +151,11 @@ impl PlaybackEngine {
         }
     }
 
-    pub fn system() -> Self {
-        Self::new(Box::new(FfmpegDecoder::default()), Box::new(CpalOutput))
+    pub fn system(router: AudioRouter) -> Self {
+        Self::new(
+            Box::new(FfmpegDecoder::default()),
+            Box::new(CpalOutput(router)),
+        )
     }
 
     pub fn play(
@@ -180,6 +185,11 @@ impl PlaybackEngine {
 
     pub fn session(&self) -> u64 {
         self.session.load(Ordering::Relaxed)
+    }
+
+    /// Makes every report still queued for the current session stale.
+    pub fn retire_session(&self) {
+        self.session.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn events(&self) -> async_channel::Receiver<PlaybackEvent> {
@@ -459,32 +469,41 @@ fn read_pcm(mut stdout: ChildStdout, chunks: &mpsc::SyncSender<Vec<i16>>) {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CpalOutput;
+#[derive(Debug, Clone)]
+pub struct CpalOutput(AudioRouter);
 
 impl AudioOutput for CpalOutput {
     fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or_else(|| PlaybackError::Device("no speaker was found".to_string()))?;
-        let supported = device
-            .default_output_config()
-            .map_err(|e| PlaybackError::Device(e.to_string()))?;
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let sample_rate = config.sample_rate;
-        let (producer, consumer) = HeapRb::<i16>::new((sample_rate as usize / 2).max(1)).split();
-        let stream = output_stream(&device, config, format, consumer)
-            .map_err(|e| PlaybackError::Device(e.to_string()))?;
-        stream
-            .play()
-            .map_err(|e| PlaybackError::Device(e.to_string()))?;
-        Ok(Box::new(CpalSink {
-            producer,
-            sample_rate,
-            _stream: stream,
-        }))
+        let target = self.0.target(DeviceKind::Speaker);
+        open_sink(target.as_ref()).or_else(|error| match target {
+            Some(_) => open_sink(None),
+            None => Err(error),
+        })
     }
+}
+
+fn open_sink(target: Option<&DeviceId>) -> Result<Box<dyn AudioSink>, PlaybackError> {
+    let device = open_device(DeviceKind::Speaker, target)
+        .ok_or_else(|| PlaybackError::Device("no speaker was found".to_string()))?;
+    let supported = device
+        .default_output_config()
+        .map_err(|e| PlaybackError::Device(e.to_string()))?;
+    let format = supported.sample_format();
+    let config = stream_config(supported, target, PLAYBACK_PERIODS_PER_SECOND);
+    let sample_rate = config.sample_rate;
+    let (producer, consumer) = HeapRb::<i16>::new((sample_rate as usize / 2).max(1)).split();
+    let stream = output_stream(&device, config, format, consumer, |error| {
+        log::warn!("playback stream error: {error}")
+    })
+    .map_err(|e| PlaybackError::Device(e.to_string()))?;
+    stream
+        .play()
+        .map_err(|e| PlaybackError::Device(e.to_string()))?;
+    Ok(Box::new(CpalSink {
+        producer,
+        sample_rate,
+        _stream: stream,
+    }))
 }
 
 struct CpalSink {

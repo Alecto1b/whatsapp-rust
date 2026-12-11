@@ -306,6 +306,7 @@ fn fake_launcher(state: &mut AppState) -> Arc<Mutex<Vec<String>>> {
         missing: Vec::new(),
         pcm: vec![0; 32_000],
         log: Arc::clone(&log),
+        ..FakeLauncher::default()
     }));
     log
 }

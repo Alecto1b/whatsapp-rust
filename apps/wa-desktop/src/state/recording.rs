@@ -1,31 +1,61 @@
 use super::{AppState, COMPOSER_ID, Message};
 use crate::backend::api::{FeatureCommand, VoiceClip};
+use crate::backend::audio_devices::{DeviceId, DeviceKind};
 use crate::backend::capture::{
-    CaptureError, ProcessLauncher, VoiceRecording, capture_photo, encode_voice,
+    CaptureError, ProcessLauncher, RawVoice, VoiceRecording, capture_photo, encode_draft,
+    encode_voice,
 };
+use crate::backend::playback::PlaybackSpeed;
 use crate::model::{
     ChatId, MediaAttachment, MediaDownloadState, MediaKind, MediaQuality, MessageContent, Popup,
     SendAs,
 };
+use crate::state::playback::PlaybackState;
 use iced::Task;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use wacore::time::Instant;
 
 pub const PHOTO_CAPTION_ID: &str = "photo-caption";
+/// The playback slot of a paused recording, which has no message id yet.
+pub const VOICE_DRAFT_ID: &str = "voice-draft";
 
 #[derive(Debug, Default)]
 pub enum VoiceState {
     #[default]
     Idle,
+    /// Waiting for the sound server to say whether the chosen microphone is there.
+    Starting {
+        chat_id: ChatId,
+    },
     Recording {
         chat_id: ChatId,
         recording: VoiceRecording,
         started_at: Instant,
+        before: Duration,
+    },
+    Pausing {
+        ticket: PauseTicket,
+        elapsed: Duration,
+    },
+    Paused {
+        chat_id: ChatId,
+        elapsed: Duration,
+        raw: RawVoice,
+        draft: VoiceClip,
     },
     Encoding {
         chat_id: ChatId,
     },
+}
+
+/// Names one pause, so a stop that finishes after its recording was deleted cannot become the
+/// draft of a later recording in the same chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseTicket {
+    pub chat_id: ChatId,
+    pause: Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -45,8 +75,15 @@ pub enum CameraState {
 #[derive(Debug, Clone)]
 pub enum CaptureAction {
     StartVoice,
+    MicrophoneFound(ChatId, Option<DeviceId>),
     CancelVoice,
     SendVoice,
+    PauseVoice,
+    ResumeVoice,
+    VoicePaused(PauseTicket, Result<(RawVoice, VoiceClip), CaptureError>),
+    ToggleDraftPlayback,
+    /// Moves the draft's playhead to this fraction of its length.
+    SeekDraft(f32),
     VoiceEncoded(ChatId, Result<VoiceClip, CaptureError>),
     /// Redraws the elapsed time while recording.
     Tick,
@@ -76,10 +113,27 @@ impl AppState {
         matches!(self.voice, VoiceState::Recording { .. })
     }
 
+    /// A recording that is live or paused, which Escape and leaving the chat
+    /// throw away.
+    pub fn has_voice_draft(&self) -> bool {
+        matches!(
+            self.voice,
+            VoiceState::Starting { .. }
+                | VoiceState::Recording { .. }
+                | VoiceState::Pausing { .. }
+                | VoiceState::Paused { .. }
+        )
+    }
+
     pub fn voice_elapsed_secs(&self) -> Option<u64> {
         match &self.voice {
-            VoiceState::Recording { started_at, .. } => Some(started_at.elapsed().as_secs()),
-            VoiceState::Idle | VoiceState::Encoding { .. } => None,
+            VoiceState::Recording {
+                started_at, before, ..
+            } => Some((*before + started_at.elapsed()).as_secs()),
+            VoiceState::Pausing { elapsed, .. } | VoiceState::Paused { elapsed, .. } => {
+                Some(elapsed.as_secs())
+            }
+            VoiceState::Idle | VoiceState::Starting { .. } | VoiceState::Encoding { .. } => None,
         }
     }
 
@@ -89,7 +143,13 @@ impl AppState {
 
     pub(super) fn handle_capture(&mut self, action: CaptureAction) -> Task<Message> {
         match action {
-            CaptureAction::StartVoice => self.start_voice(),
+            CaptureAction::StartVoice => return self.start_voice(),
+            CaptureAction::MicrophoneFound(chat_id, microphone) => {
+                if matches!(&self.voice, VoiceState::Starting { chat_id: pending } if *pending == chat_id)
+                {
+                    self.record_voice(chat_id, microphone);
+                }
+            }
             CaptureAction::CancelVoice => {
                 self.cancel_voice();
                 return iced::widget::operation::focus(COMPOSER_ID);
@@ -101,6 +161,11 @@ impl AppState {
                 ]);
             }
             CaptureAction::VoiceEncoded(chat_id, result) => self.deliver_voice(chat_id, result),
+            CaptureAction::PauseVoice => return self.pause_voice(),
+            CaptureAction::ResumeVoice => self.resume_voice(),
+            CaptureAction::VoicePaused(ticket, result) => self.hold_voice_draft(ticket, result),
+            CaptureAction::ToggleDraftPlayback => self.toggle_draft_playback(),
+            CaptureAction::SeekDraft(fraction) => self.seek_draft(fraction),
             CaptureAction::Tick => {}
             CaptureAction::TakePhoto => return self.take_photo(),
             CaptureAction::PhotoTaken(chat_id, result) => {
@@ -136,16 +201,43 @@ impl AppState {
         }
     }
 
-    fn start_voice(&mut self) {
+    fn start_voice(&mut self) -> Task<Message> {
         if !matches!(self.voice, VoiceState::Idle) {
-            return;
+            return Task::none();
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
-            return;
+            return Task::none();
         };
         self.popup = Popup::None;
+        let router = self.audio.router().clone();
+        if router.choice().get(DeviceKind::Microphone).is_none() {
+            self.record_voice(chat_id, None);
+            return Task::none();
+        }
+        self.voice = VoiceState::Starting {
+            chat_id: chat_id.clone(),
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || router.target(DeviceKind::Microphone)).await
+            },
+            move |found| {
+                Message::Capture(CaptureAction::MicrophoneFound(
+                    chat_id.clone(),
+                    found.unwrap_or_default(),
+                ))
+            },
+        )
+    }
+
+    fn record_voice(&mut self, chat_id: ChatId, microphone: Option<DeviceId>) {
         let stem = format!("voice_{}", wacore::time::now_millis());
-        match VoiceRecording::start(self.launcher.as_ref(), &self.capture_dir(), &stem) {
+        match VoiceRecording::start(
+            self.launcher.as_ref(),
+            &self.capture_dir(),
+            &stem,
+            microphone.as_ref().map(DeviceId::as_str),
+        ) {
             Ok(recording) => {
                 self.stop_typing_if_needed();
                 self.announce_recording(chat_id.clone(), true);
@@ -153,22 +245,185 @@ impl AppState {
                     chat_id,
                     recording,
                     started_at: Instant::now(),
+                    before: Duration::ZERO,
+                };
+            }
+            Err(err) => {
+                self.voice = VoiceState::Idle;
+                self.toast_error = Some(err.to_string());
+            }
+        }
+    }
+
+    fn pause_voice(&mut self) -> Task<Message> {
+        if !self.is_recording_voice() {
+            return Task::none();
+        }
+        let VoiceState::Recording {
+            chat_id,
+            recording,
+            started_at,
+            before,
+        } = std::mem::take(&mut self.voice)
+        else {
+            return Task::none();
+        };
+        self.announce_recording(chat_id.clone(), false);
+        let ticket = PauseTicket {
+            chat_id,
+            pause: self.next_optimistic_id(),
+        };
+        self.voice = VoiceState::Pausing {
+            ticket: ticket.clone(),
+            elapsed: before + started_at.elapsed(),
+        };
+        let launcher = Arc::clone(&self.launcher);
+        Task::perform(
+            off_thread(move || {
+                let raw = recording.stop()?;
+                match encode_draft(&launcher, &raw) {
+                    Ok(draft) => Ok((raw, draft)),
+                    Err(err) => {
+                        raw.discard();
+                        Err(err)
+                    }
+                }
+            }),
+            move |result| Message::Capture(CaptureAction::VoicePaused(ticket.clone(), result)),
+        )
+    }
+
+    /// A draft that comes back after its recording was deleted is deleted too.
+    fn hold_voice_draft(
+        &mut self,
+        ticket: PauseTicket,
+        result: Result<(RawVoice, VoiceClip), CaptureError>,
+    ) {
+        let elapsed = match &self.voice {
+            VoiceState::Pausing {
+                ticket: pausing,
+                elapsed,
+            } if *pausing == ticket => *elapsed,
+            _ => {
+                if let Ok((raw, _)) = result {
+                    raw.discard();
+                }
+                return;
+            }
+        };
+        self.voice = match result {
+            Ok((raw, draft)) => VoiceState::Paused {
+                chat_id: ticket.chat_id,
+                elapsed,
+                raw,
+                draft,
+            },
+            Err(err) => {
+                self.toast_error = Some(err.to_string());
+                VoiceState::Idle
+            }
+        };
+    }
+
+    fn resume_voice(&mut self) {
+        let VoiceState::Paused { raw, .. } = &self.voice else {
+            return;
+        };
+        match VoiceRecording::resume(self.launcher.as_ref(), raw.clone()) {
+            Ok(recording) => {
+                self.stop_draft_playback();
+                let VoiceState::Paused {
+                    chat_id, elapsed, ..
+                } = std::mem::take(&mut self.voice)
+                else {
+                    return;
+                };
+                self.announce_recording(chat_id.clone(), true);
+                self.voice = VoiceState::Recording {
+                    chat_id,
+                    recording,
+                    started_at: Instant::now(),
+                    before: elapsed,
                 };
             }
             Err(err) => self.toast_error = Some(err.to_string()),
         }
     }
 
-    pub(super) fn cancel_voice(&mut self) {
-        if !self.is_recording_voice() {
-            return;
+    fn toggle_draft_playback(&mut self) {
+        if self.hold_draft_playback() {
+            self.handle_toggle_playback(Arc::from(VOICE_DRAFT_ID));
         }
-        if let VoiceState::Recording { chat_id, .. } = std::mem::take(&mut self.voice) {
-            self.announce_recording(chat_id, false);
+    }
+
+    fn seek_draft(&mut self, fraction: f32) {
+        if self.hold_draft_playback() {
+            self.seek_playback(VOICE_DRAFT_ID, fraction);
+        }
+    }
+
+    /// Makes the paused draft the current playback, not yet playing.
+    fn hold_draft_playback(&mut self) -> bool {
+        if self.playback_of(VOICE_DRAFT_ID).is_some() {
+            return true;
+        }
+        let VoiceState::Paused { chat_id, draft, .. } = &self.voice else {
+            return false;
+        };
+        let speed = self
+            .playback
+            .as_ref()
+            .map_or(PlaybackSpeed::X1, |playback| playback.speed);
+        let held = PlaybackState {
+            message_id: Arc::from(VOICE_DRAFT_ID),
+            chat_id: chat_id.clone(),
+            from_me: true,
+            path: draft.path.clone(),
+            position_ms: 0,
+            duration_ms: u64::from(draft.duration_secs) * 1_000,
+            speed,
+            playing: false,
+        };
+        self.stop_playback();
+        self.playback = Some(held);
+        true
+    }
+
+    fn stop_draft_playback(&mut self) {
+        if self.playback_of(VOICE_DRAFT_ID).is_some() {
+            self.stop_playback();
+        }
+    }
+
+    pub(super) fn cancel_voice(&mut self) {
+        self.stop_draft_playback();
+        match std::mem::take(&mut self.voice) {
+            VoiceState::Recording { chat_id, .. } => self.announce_recording(chat_id, false),
+            VoiceState::Paused { raw, .. } => raw.discard(),
+            VoiceState::Pausing { .. } | VoiceState::Starting { .. } | VoiceState::Idle => {}
+            encoding @ VoiceState::Encoding { .. } => self.voice = encoding,
         }
     }
 
     fn finish_voice(&mut self) -> Task<Message> {
+        if let VoiceState::Paused { .. } = self.voice {
+            self.stop_draft_playback();
+            let VoiceState::Paused {
+                chat_id,
+                raw,
+                draft,
+                ..
+            } = std::mem::take(&mut self.voice)
+            else {
+                return Task::none();
+            };
+            raw.release_capture();
+            self.voice = VoiceState::Encoding {
+                chat_id: chat_id.clone(),
+            };
+            self.deliver_voice(chat_id, Ok(draft));
+            return Task::none();
+        }
         if !self.is_recording_voice() {
             return Task::none();
         }
@@ -313,3 +568,7 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "recording_tests.rs"]
+mod tests;

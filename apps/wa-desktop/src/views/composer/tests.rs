@@ -113,6 +113,7 @@ fn a_recording_replaces_the_input_with_a_timer() {
         missing: Vec::new(),
         pcm: vec![0; 32_000],
         log: Arc::new(Mutex::new(Vec::new())),
+        ..FakeLauncher::default()
     }));
     let _ = state.update(Message::Capture(CaptureAction::StartVoice));
 
