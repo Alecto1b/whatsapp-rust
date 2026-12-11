@@ -8,9 +8,9 @@ use crate::backend::store::{
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, StatusItem, UiMessage,
-    avatar_color_index_for,
+    CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, ClearScope, CommunitySummary,
+    GroupParticipantInfo, MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus,
+    StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -31,6 +31,7 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod history_jump;
 mod inbound;
 mod media_job;
 #[cfg(test)]
@@ -41,6 +42,7 @@ mod names;
 mod older_history;
 mod own_photo;
 mod read_receipts;
+mod removals;
 mod send;
 mod session_end;
 mod social;
@@ -895,42 +897,9 @@ impl BridgeContext {
                     self.emit_current_chats_page().await;
                 }
             }
-            Event::DeleteChatUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.delete_chat(&cid))
-                    .await
-                    .is_ok()
-                {
-                    self.emit(BackendEvent::ChatRemoved(chat_id));
-                    self.emit_current_chats_page().await;
-                }
-            }
-            Event::ClearChatUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let delete_starred = upd.delete_starred;
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.clear_chat(&cid, delete_starred))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                }
-            }
-            Event::DeleteMessageForMeUpdate(upd) => {
-                let chat_id = ChatId::new(upd.chat_jid.to_non_ad_string());
-                let mid = upd.message_id.clone();
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.delete_message(&cid, &mid))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                }
-            }
+            Event::DeleteChatUpdate(upd) => self.apply_remote_chat_delete(upd).await,
+            Event::ClearChatUpdate(upd) => self.apply_remote_clear(upd).await,
+            Event::DeleteMessageForMeUpdate(upd) => self.apply_remote_delete_for_me(upd).await,
             Event::FavoritesUpdate(upd) => {
                 let jids: Vec<String> = upd
                     .action
@@ -1168,7 +1137,7 @@ impl BridgeContext {
                             chat_id,
                             messages,
                             has_more_local,
-                            prepend: before_ts.is_some(),
+                            before_ts,
                         });
                     }
                     Ok(Err(err)) => self.emit_error(err),
@@ -1247,7 +1216,7 @@ impl BridgeContext {
                         chat_id,
                         messages: Vec::new(),
                         has_more_local: false,
-                        prepend: true,
+                        before_ts: Some(oldest_ts),
                     });
                 }
             }
@@ -1603,11 +1572,7 @@ impl BridgeContext {
                         self.emit_error(AppError::Protocol(format!("delete for me: {err}")));
                     }
                 }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let mid = message_id.to_string();
-                let _ = tokio::task::spawn_blocking(move || store.delete_message(&cid, &mid)).await;
-                self.emit_chat_upserted(&chat_id).await;
+                self.delete_cached_message(chat_id, message_id).await;
             }
             BackendCommand::SendReaction {
                 chat_id,
@@ -1926,16 +1891,12 @@ impl BridgeContext {
                     self.emit_error(AppError::Protocol(format!("clear chat: {err}")));
                     return true;
                 }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ = tokio::task::spawn_blocking(move || store.clear_chat(&cid, false)).await;
-                self.media_cache.clear_chat_previews(Some(&chat_id));
-                self.emit(BackendEvent::MessagesLoaded {
-                    chat_id: chat_id.clone(),
-                    messages: Vec::new(),
-                    has_more_local: false,
-                    prepend: false,
-                });
+                let everything_but_starred = ClearScope {
+                    through: i64::MAX,
+                    keep_starred: true,
+                };
+                self.clear_cached_chat(&chat_id, everything_but_starred)
+                    .await;
                 self.emit_chat_upserted(&chat_id).await;
             }
             BackendCommand::DeleteChat { chat_id } => {
@@ -2004,6 +1965,7 @@ impl BridgeContext {
                 return false;
             }
             BackendCommand::Feature(command) => self.handle_feature(*command).await,
+            BackendCommand::History(request) => self.handle_history(request).await,
             BackendCommand::Call(command) => match &self.calls {
                 Some(calls) => calls.command(*command),
                 None => log::warn!("call command ignored: no active session"),
@@ -2190,6 +2152,27 @@ mod tests {
             inbound_to_status(&inbound, Some("15550100099@s.whatsapp.net")).expect("status");
 
         assert_eq!(status.author_jid.as_ref(), "15550100099@s.whatsapp.net");
+    }
+
+    #[test]
+    fn deleting_for_me_says_the_message_is_gone_once_the_store_dropped_it() {
+        let mut account = linked_account("delete_for_me");
+        let chat_id = ChatId::from("15550100001@s.whatsapp.net");
+
+        run(account
+            .ctx
+            .handle_command(BackendCommand::DeleteMessageForMe {
+                chat_id: chat_id.clone(),
+                message_id: Arc::from("m-1"),
+                from_me: false,
+                sender_jid: Arc::from("15550100001@s.whatsapp.net"),
+            }));
+
+        assert!(account.drain().iter().any(|event| matches!(
+            event,
+            BackendEvent::MessageRemoved { chat_id: from, message_id }
+                if *from == chat_id && message_id.as_ref() == "m-1"
+        )));
     }
 
     #[test]

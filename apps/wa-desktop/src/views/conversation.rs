@@ -28,6 +28,7 @@ use crate::model::{
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::floating_date::TimelineRow;
+use crate::state::history_jump::HistoryJumpAction;
 use crate::state::motion::Motion;
 use crate::state::playback::NotePlayback;
 use crate::state::quote_jump::{QUOTE_TARGET_ID, QuoteJumpAction};
@@ -406,7 +407,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
         .into()
 }
 
-fn header_icon_button<'a>(
+pub(super) fn header_icon_button<'a>(
     mode: ThemeMode,
     kind: Icon,
     highlighted: bool,
@@ -679,6 +680,23 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
         prev_sender = Some(sender_key);
     }
 
+    if state.has_newer_local_messages {
+        let load_newer = button(
+            text("Load newer messages")
+                .size(typography::DATE_PILL)
+                .font(medium_font()),
+        )
+        .padding(Padding::from([6.0, 14.0]))
+        .style(styles::secondary_pill_button(mode))
+        .on_press(Message::HistoryJump(HistoryJumpAction::LoadNewer));
+        feed = feed.push(
+            container(load_newer)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding(Padding::ZERO.top(spacing::SM)),
+        );
+    }
+
     if state.is_peer_typing() {
         feed = feed.push(reveal(
             container(typing_bubble(mode, state.animation_frame))
@@ -708,7 +726,8 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             .align_bottom(Length::Fill)
             .into(),
         state.floating_date_label(),
-        (state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD).then(|| state.jump_badge()),
+        (state.has_newer_local_messages || state.scrolled_from_bottom > JUMP_TO_BOTTOM_THRESHOLD)
+            .then(|| state.jump_badge()),
     )
 }
 

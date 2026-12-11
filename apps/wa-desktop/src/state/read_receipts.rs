@@ -81,6 +81,17 @@ impl PendingReads {
         (next, due)
     }
 
+    /// Drops what waits on messages that are gone.
+    pub(crate) fn retaining(&self, kept: impl Fn(&Arc<str>) -> bool) -> Self {
+        let only = |ids: &[Arc<str>]| ids.iter().filter(|id| kept(id)).cloned().collect();
+        Self {
+            held: only(&self.held),
+            mentioned: only(&self.mentioned),
+            unread_on_open: 0,
+            ..self.clone()
+        }
+    }
+
     fn with_mention(&self, chat_id: &ChatId, id: &Arc<str>) -> Self {
         if !self.holds(chat_id, id) || self.mentioned.contains(id) {
             return self.clone();
@@ -116,7 +127,9 @@ impl AppState {
     }
 
     fn may_mark_read(&self) -> bool {
-        can_mark_read(self.window_focused, self.scrolled_from_bottom)
+        !self.has_newer_local_messages
+            && !self.jump_in_progress()
+            && can_mark_read(self.window_focused, self.scrolled_from_bottom)
     }
 
     /// Reports `id` read if the user can see it. Returns whether it was newly
@@ -281,7 +294,7 @@ mod tests {
             chat_id: ChatId::from(chat),
             messages,
             has_more_local: false,
-            prepend: false,
+            before_ts: None,
         }))
     }
 

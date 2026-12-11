@@ -97,7 +97,7 @@ impl BridgeContext {
                 chat_id,
                 messages,
                 has_more_local,
-                prepend: true,
+                before_ts: Some(before_ts),
             });
         }
     }

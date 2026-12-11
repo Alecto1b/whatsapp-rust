@@ -7,6 +7,7 @@ mod composer;
 mod connection_banner;
 pub mod conversation;
 mod conversation_dialogs;
+pub mod date_picker;
 mod dialogs;
 pub(crate) mod disappearing_drawer;
 mod ellipsis;

@@ -1,11 +1,12 @@
 use super::avatar::{AvatarSubject, avatar};
-use super::{header_button, media_panel};
+use super::{date_picker, header_button, media_panel};
 use crate::backend::store::phone_display_from_jid;
 use crate::model::{
     ChatDetails, ChatId, ChatSummary, Confirmation, GroupParticipantInfo, MediaKind,
     MediaThumbItem, MessageContent, NavTab, RightDrawerMode, ThemeMode, UiMessage,
 };
 use crate::state::chats::ChatsAction;
+use crate::state::history_jump::HistoryJumpAction;
 use crate::state::{AppState, Message, SEARCH_IN_CHAT_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -17,6 +18,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
 use std::path::Path;
+use std::sync::Arc;
 
 const fn medium_font() -> Font {
     Font {
@@ -110,7 +112,7 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
 
     let mut search_bar = row![
         icon(Icon::Search, 16.0, p.text_secondary),
-        text_input("Search...", &state.search_in_chat_query)
+        text_input("Search", &state.search_in_chat_query)
             .id(SEARCH_IN_CHAT_ID)
             .size(typography::CHAT_PREVIEW)
             .padding(Padding::from([6.0, 4.0]))
@@ -150,9 +152,10 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
         container(
             column![
                 icon(Icon::Search, 28.0, p.text_muted),
-                text("Search for messages in this chat")
+                text(before_search_text(state))
                     .size(typography::CHAT_PREVIEW)
                     .color(p.text_secondary)
+                    .shaping(text::Shaping::Advanced)
                     .align_x(Alignment::Center),
             ]
             .spacing(spacing::SM)
@@ -211,15 +214,35 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
 
     column![
         drawer_header(mode, "Search messages"),
-        container(search_pill)
-            .width(Length::Fill)
-            .padding(Padding::from([spacing::MD, spacing::LG])),
+        container(
+            row![date_picker::jump_button(state), search_pill]
+                .spacing(spacing::SM)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::MD, spacing::MD])),
         horizontal_divider(mode),
         results_area,
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+fn before_search_text(state: &AppState) -> String {
+    let Some(chat) = state.active_chat() else {
+        return String::new();
+    };
+    if state
+        .self_identity()
+        .is_some_and(|(own, _, _)| own == chat.id.as_str())
+    {
+        "Search for messages with yourself.".to_owned()
+    } else if chat.is_group {
+        format!("Search for messages within {}.", chat.title)
+    } else {
+        format!("Search for messages with {}.", chat.title)
+    }
 }
 
 fn collect_search_matches<'a>(state: &'a AppState, query: &str) -> Vec<&'a UiMessage> {
@@ -298,7 +321,9 @@ fn search_result_row<'a>(
         .width(Length::Fill)
         .padding(Padding::from([10.0, spacing::LG]))
         .style(styles::drawer_row_button(mode))
-        .on_press(Message::SelectChat(msg.chat_id.clone()))
+        .on_press(Message::HistoryJump(HistoryJumpAction::OpenMessage(
+            Arc::clone(&msg.id),
+        )))
         .into()
 }
 

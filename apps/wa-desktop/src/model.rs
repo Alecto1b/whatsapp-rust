@@ -69,6 +69,7 @@ pub enum Popup {
     AttachMenu,
     EmojiPanel,
     CaptionEmoji,
+    DatePicker,
     MessageMenu(Arc<str>),
     ReactionPicker(Arc<str>),
     Reactions(Arc<str>),
@@ -558,6 +559,29 @@ pub struct UiMessage {
     pub reactions: Vec<ReactionSummary>,
 }
 
+impl UiMessage {
+    /// Whether this is one of ours that the server has not taken yet.
+    pub fn is_unsent(&self) -> bool {
+        self.from_me && self.receipt == ReceiptStatus::Pending
+    }
+}
+
+/// Which of a chat's messages a clear takes. Whatever is still being sent stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearScope {
+    /// Unix seconds of the newest message covered.
+    pub through: i64,
+    pub keep_starred: bool,
+}
+
+impl ClearScope {
+    pub fn takes(self, message: &UiMessage) -> bool {
+        message.timestamp <= self.through
+            && !(self.keep_starred && message.is_starred)
+            && !message.is_unsent()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ComposerMode {
     #[default]
@@ -820,6 +844,7 @@ pub enum BackendCommand {
     Logout,
     Shutdown,
     Feature(Box<FeatureCommand>),
+    History(crate::backend::api::HistoryRequest),
     Call(Box<CallCommand>),
 }
 
@@ -844,7 +869,8 @@ pub enum BackendEvent {
         chat_id: ChatId,
         messages: Vec<UiMessage>,
         has_more_local: bool,
-        prepend: bool,
+        /// `None` for the latest page, else the timestamp the older page was asked before.
+        before_ts: Option<i64>,
     },
     MessagesPreloaded(Vec<MessagePage>),
     MessageUpserted(Box<UiMessage>),
@@ -881,6 +907,16 @@ pub enum BackendEvent {
         new_text: String,
     },
     MessageRevoked {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    },
+    /// Like `MessageRemoved`, for every message `scope` takes.
+    ChatCleared {
+        chat_id: ChatId,
+        scope: ClearScope,
+    },
+    /// The store no longer holds the message, so no page read before now may keep it on screen.
+    MessageRemoved {
         chat_id: ChatId,
         message_id: Arc<str>,
     },
@@ -922,5 +958,6 @@ pub enum BackendEvent {
     MemoryStatsUpdated(MemoryStats),
     ToastError(AppError),
     Feature(Box<FeatureEvent>),
+    History(Box<crate::backend::api::HistoryReply>),
     Call(Box<CallEvent>),
 }

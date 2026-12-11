@@ -1,7 +1,7 @@
 use super::{ViewerAction, ViewerSource};
 use crate::backend::client_bridge::local_attachment;
 use crate::backend::test_support::temp_dir;
-use crate::model::{ChatId, MessageContent, SendAs, ThemeMode, UiMessage};
+use crate::model::{BackendEvent, ChatId, MessageContent, SendAs, ThemeMode, UiMessage};
 use crate::state::shortcuts::Shortcut;
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state_with;
@@ -73,6 +73,41 @@ fn the_viewer_steps_through_the_chats_photos_and_stops_at_the_ends() {
     let _ = state.update(Message::Shortcut(Shortcut::MediaPrevious));
     assert_eq!(shown(&state), Some("one"));
     assert_eq!(state.media_viewer.as_ref().map(|v| v.items.len()), Some(3));
+}
+
+fn gone(state: &mut AppState, message_id: &str) {
+    let chat_id = state.messages[0].chat_id.clone();
+    let message_id = Arc::from(message_id);
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::MessageRemoved {
+            chat_id,
+            message_id,
+        },
+    )));
+}
+
+#[test]
+fn a_photo_the_store_dropped_leaves_the_viewer() {
+    let mut state = chat_with_photos("viewer-removed");
+    open(&mut state, "two");
+
+    gone(&mut state, "one");
+    assert_eq!(shown(&state), Some("two"));
+    assert_eq!(state.media_viewer.as_ref().map(|v| v.items.len()), Some(2));
+    assert_eq!(state.media_viewer.as_ref().map(|v| v.index), Some(0));
+
+    gone(&mut state, "two");
+    assert!(state.media_viewer.is_none());
+}
+
+#[test]
+fn clearing_the_chat_closes_the_viewer_on_one_of_its_photos() {
+    let mut state = chat_with_photos("viewer-cleared");
+    open(&mut state, "two");
+
+    let _ = state.update(Message::ClearChat(state.messages[0].chat_id.clone()));
+
+    assert!(state.media_viewer.is_none());
 }
 
 #[test]

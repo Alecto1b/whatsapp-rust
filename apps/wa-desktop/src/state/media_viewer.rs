@@ -56,6 +56,27 @@ impl MediaViewer {
     pub fn has_next(&self) -> bool {
         self.index + 1 < self.items.len()
     }
+
+    /// Closes if the photo on show is one of `gone`.
+    pub(super) fn without(self, gone: impl Fn(&UiMessage) -> bool) -> Option<Self> {
+        let is_gone = |item: &ViewerItem| item.message.as_ref().is_some_and(&gone);
+        if self.current().is_none_or(is_gone) {
+            return None;
+        }
+        let dropped_before = self.items[..self.index]
+            .iter()
+            .filter(|item| is_gone(item))
+            .count();
+        Some(Self {
+            index: self.index - dropped_before,
+            items: self
+                .items
+                .into_iter()
+                .filter(|item| !is_gone(item))
+                .collect(),
+            zoomed: self.zoomed,
+        })
+    }
 }
 
 fn shown_file(message: &UiMessage) -> Option<&Path> {

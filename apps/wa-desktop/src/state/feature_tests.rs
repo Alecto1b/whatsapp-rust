@@ -739,12 +739,12 @@ fn state_asking_the_phone_for_older_history(
     (state, commands, chat)
 }
 
-fn older_history_loaded(chat: &ChatId, messages: Vec<UiMessage>) -> Message {
+fn older_history_loaded(state: &AppState, chat: &ChatId, messages: Vec<UiMessage>) -> Message {
     Message::BackendEvent(Box::new(BackendEvent::MessagesLoaded {
         chat_id: chat.clone(),
         messages,
         has_more_local: false,
-        prepend: true,
+        before_ts: state.messages.first().map(|msg| msg.timestamp),
     }))
 }
 
@@ -754,17 +754,17 @@ fn older_history_for_another_chat_leaves_the_open_chat_waiting() {
     let other = ChatId::from(CHAT_OWEN);
     let before = state.messages.len();
 
-    let _ = state.update(older_history_loaded(
-        &other,
-        vec![older_message(&other, "other-1", 1)],
-    ));
+    let reply = older_history_loaded(&state, &other, vec![older_message(&other, "other-1", 1)]);
+    let _ = state.update(reply);
     assert!(state.loading_older_messages);
     assert_eq!(state.messages.len(), before);
 
-    let _ = state.update(older_history_loaded(
+    let reply = older_history_loaded(
+        &state,
         &open_chat,
         vec![older_message(&open_chat, "older-1", 1)],
-    ));
+    );
+    let _ = state.update(reply);
     assert!(!state.loading_older_messages);
     assert_eq!(state.messages.len(), before + 1);
     assert_eq!(state.messages[0].id.as_ref(), "older-1");
@@ -775,7 +775,8 @@ fn an_older_history_response_without_messages_stops_the_spinner() {
     let (mut state, _commands, open_chat) = state_asking_the_phone_for_older_history("older_empty");
     let before = state.messages.len();
 
-    let _ = state.update(older_history_loaded(&open_chat, Vec::new()));
+    let reply = older_history_loaded(&state, &open_chat, Vec::new());
+    let _ = state.update(reply);
 
     assert!(!state.loading_older_messages);
     assert_eq!(state.messages.len(), before);

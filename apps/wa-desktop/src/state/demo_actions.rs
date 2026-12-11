@@ -10,6 +10,13 @@ impl AppState {
         self.send_backend(BackendCommand::Feature(Box::new(command)));
     }
 
+    /// A command that adds a message to each of `targets`.
+    pub(super) fn send_new_message(&mut self, targets: &[ChatId], command: FeatureCommand) {
+        let reload = self.show_latest_for(targets);
+        self.send_feature(command);
+        self.reload_latest(reload);
+    }
+
     /// Appends a message from this account to the demo store and the open chat.
     pub(super) fn deliver_demo(
         &mut self,
@@ -42,6 +49,7 @@ impl AppState {
             .or_default()
             .push(message.clone());
         if self.active_chat_id.as_ref() == Some(&chat_id) {
+            self.return_to_latest();
             self.with_chat_window(|win| {
                 win.upsert_message(message);
             });
