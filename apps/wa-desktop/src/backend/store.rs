@@ -2095,6 +2095,8 @@ impl UiCacheStore {
 
     pub fn load_statuses(&self, oldest: i64) -> Result<Vec<StatusItem>, crate::model::AppError> {
         let mut conn = self.conn()?;
+        status_viewers::prune_status_views_tx(&mut conn, oldest)
+            .map_err(|e| crate::model::AppError::Database(format!("prune_status_views: {e}")))?;
         let rows: Vec<StatusRow> = sql_query(
             "SELECT id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen, has_media
              FROM statuses

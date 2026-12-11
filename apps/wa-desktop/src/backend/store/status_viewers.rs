@@ -48,6 +48,19 @@ fn listed_viewer(conn: &mut SqliteConnection, row: ViewRow) -> QueryResult<Optio
     }))
 }
 
+pub(super) fn prune_status_views_tx(conn: &mut SqliteConnection, oldest: i64) -> QueryResult<()> {
+    // Keep recent receipts whose status may still arrive. Once the status is
+    // known, its timestamp governs the lifetime of every receipt it owns.
+    sql_query(
+        "DELETE FROM own_status_viewers
+         WHERE status_id IN (SELECT id FROM statuses WHERE timestamp < ?1)
+            OR (viewed_at < ?1 AND status_id NOT IN (SELECT id FROM statuses))",
+    )
+    .bind::<BigInt, _>(oldest)
+    .execute(conn)
+    .map(|_| ())
+}
+
 impl UiCacheStore {
     /// A receipt can overtake the status it is about, so a view is kept before the status is
     /// stored. Views older than `forget_before` whose status never arrived are dropped.
@@ -70,13 +83,7 @@ impl UiCacheStore {
             .bind::<Text, _>(viewer)
             .bind::<BigInt, _>(viewed_at)
             .execute(conn)?;
-            sql_query(
-                "DELETE FROM own_status_viewers
-                 WHERE viewed_at < ?1 AND status_id NOT IN (SELECT id FROM statuses)",
-            )
-            .bind::<BigInt, _>(forget_before)
-            .execute(conn)
-            .map(|_| ())
+            prune_status_views_tx(conn, forget_before)
         })
         .map_err(|e| AppError::Database(format!("record_status_view: {e}")))
     }
@@ -217,6 +224,37 @@ mod tests {
             store.unnumbered_status_viewers("s-1").expect("unnumbered"),
             [HIDDEN]
         );
+    }
+
+    #[test]
+    fn refreshing_statuses_prunes_expired_views_and_keeps_recent_views() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let expired = own_status("expired");
+        let oldest = expired.timestamp + 1;
+        let active = StatusItem {
+            timestamp: oldest,
+            ..own_status("active")
+        };
+        for status in [&expired, &active] {
+            store.upsert_status(status).expect("status");
+        }
+        for id in ["expired", "active", "early"] {
+            store
+                .record_status_view(id, ANA, oldest + 10, expired.timestamp)
+                .expect("view");
+        }
+
+        let current = store.load_statuses(oldest).expect("refresh");
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].id.as_ref(), "active");
+        assert_eq!(viewers(&store, "expired"), []);
+        assert_eq!(viewers(&store, "active"), [(ANA.to_string(), oldest + 10)]);
+        assert_eq!(viewers(&store, "early"), [(ANA.to_string(), oldest + 10)]);
+
+        store
+            .record_status_view("expired", BEN, oldest + 20, oldest)
+            .expect("late view");
+        assert_eq!(viewers(&store, "expired"), []);
     }
 
     #[test]
