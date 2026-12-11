@@ -2454,18 +2454,7 @@ impl AppState {
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
             }
-            BackendEvent::ChatRemoved(chat_id) => {
-                if self.active_chat_id.as_ref() == Some(&chat_id) {
-                    self.handle_close_active_chat();
-                }
-                self.forget_attach_preview(&chat_id);
-                self.drop_draft(&chat_id);
-                self.chats.retain(|c| c.id != chat_id);
-                self.warm.remove(&chat_id);
-                self.drop_starred(|item| item.chat_id == chat_id);
-                self.recompute_chat_counters();
-                self.refresh_local_memory_stats();
-            }
+            BackendEvent::ChatRemoved(chat_id) => self.handle_chat_removed(&chat_id),
             BackendEvent::MessagesPreloaded(pages) => {
                 for page in pages {
                     self.keep_warm(page.chat_id, page.messages, page.has_more_local);

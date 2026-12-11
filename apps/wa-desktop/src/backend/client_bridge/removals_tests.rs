@@ -1,6 +1,8 @@
 //! A window and a bridge over one store, exchanging real commands and events.
 
 use super::super::local_attachment;
+use super::super::media_job::MediaSendJob;
+use super::super::media_job_tests::{GatedUploader, deps};
 use super::super::session_end::tests::{Account, linked_account, run};
 use crate::backend::BackendHandle;
 use crate::backend::test_support::temp_dir;
@@ -8,6 +10,7 @@ use crate::model::{
     BackendCommand, BackendEvent, ChatId, MessageContent, NavTab, ReceiptStatus, SendAs, ThemeMode,
     UiMessage,
 };
+use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::chats::ChatsAction;
 use crate::state::history_jump::HistoryJumpAction;
 use crate::state::read_receipts::JumpBadge;
@@ -155,8 +158,77 @@ impl Desk {
     }
 
     fn another_device(&mut self, event: Event) {
+        self.ahead_of_the_queue(event);
+        self.settle();
+    }
+
+    /// The bridge may take another device's event before what the window has queued.
+    fn ahead_of_the_queue(&mut self, event: Event) {
         run(self.account.ctx.handle_sdk_event(Arc::new(event)));
         self.deliver();
+    }
+
+    fn list_chat(&mut self) {
+        run(self.account.ctx.emit_chat_upserted(&self.chat));
+        self.deliver();
+    }
+
+    fn is_listed(&self) -> bool {
+        self.state.chats.iter().any(|chat| chat.id == self.chat)
+    }
+
+    fn receipts(&self) -> Vec<ReceiptStatus> {
+        self.state.messages.iter().map(|m| m.receipt).collect()
+    }
+
+    fn attach(&mut self, contents: &[u8]) {
+        let path = self.account.ctx.config.data_dir.join("queued.pdf");
+        std::fs::write(&path, contents).expect("file");
+        let _ = self
+            .state
+            .update(Message::AttachPreview(PreviewAction::Loaded {
+                chat_id: self.chat.clone(),
+                send_as: SendAs::Document,
+                items: read_items(vec![path], SendAs::Document),
+            }));
+        let _ = self
+            .state
+            .update(Message::AttachPreview(PreviewAction::Send));
+    }
+
+    /// Serves the queue with an uploader that accepts the file holding `contents`.
+    fn land_upload(&mut self, contents: &[u8]) {
+        let uploader = Arc::new(GatedUploader::default());
+        uploader.gate(contents).send(()).expect("gate");
+        let deps = deps(&self.account, &uploader);
+        run(async {
+            while let Ok(command) = self.commands.try_recv() {
+                match command {
+                    BackendCommand::SendMediaFile {
+                        chat_id,
+                        path,
+                        caption,
+                        send_as,
+                        quality,
+                        temp_id,
+                    } => {
+                        let job = MediaSendJob {
+                            chat_id,
+                            temp_id,
+                            path,
+                            caption,
+                            send_as,
+                            quality,
+                        };
+                        self.account.ctx.spawn_media_send(job, deps.clone());
+                    }
+                    other => {
+                        self.account.ctx.handle_command(other).await;
+                    }
+                }
+            }
+            while self.account.ctx.media_sends.join_next().await.is_some() {}
+        });
         self.settle();
     }
 
@@ -523,6 +595,58 @@ fn the_open_chat_and_its_lists_keep_what_a_chat_delete_did_not_cover() {
     );
     let selected = desk.state.selection.as_ref().map(|s| s.ids.clone());
     assert_eq!(selected, Some(vec![Arc::from("p-new")]));
+}
+
+#[test]
+fn a_chat_delete_keeps_the_window_of_a_message_the_store_does_not_have_yet() {
+    let mut desk = Desk::open("remote_delete_chat_unstored");
+    desk.list_chat();
+    let queued = desk.pending("temp-1");
+    desk.show(queued);
+
+    desk.another_device(chat_deleted(CHAT));
+
+    assert_eq!(desk.state.active_chat_id, Some(desk.chat.clone()));
+    assert_eq!(desk.shown(), ["temp-1"]);
+    assert!(desk.is_listed());
+}
+
+#[test]
+fn a_chat_delete_that_overtakes_a_queued_text_keeps_it_and_its_outcome_on_screen() {
+    let mut desk = Desk::open("remote_delete_chat_queued_text");
+    desk.list_chat();
+    desk.state.type_draft("on my way");
+    let _ = desk.state.update(Message::SendComposerMessage);
+
+    desk.ahead_of_the_queue(chat_deleted(CHAT));
+    assert_eq!(desk.receipts(), [ReceiptStatus::Pending]);
+
+    desk.settle();
+    assert_eq!(desk.state.active_chat_id, Some(desk.chat.clone()));
+    assert_eq!(desk.receipts(), [ReceiptStatus::Failed]);
+}
+
+#[test]
+fn a_queued_upload_outlives_a_chat_delete_and_leaves_the_chat_listed_once_sent() {
+    for switched_away in [true, false] {
+        let mut desk = Desk::open(&format!("remote_delete_chat_upload_{switched_away}"));
+        desk.list_chat();
+        desk.attach(b"queued");
+        if switched_away {
+            let other = ChatId::from("15550100002@s.whatsapp.net");
+            let _ = desk.state.update(Message::SelectChat(other));
+        }
+
+        desk.ahead_of_the_queue(chat_deleted(CHAT));
+        let _ = desk.state.update(Message::SelectChat(desk.chat.clone()));
+        assert_eq!(desk.receipts(), [ReceiptStatus::Pending], "{switched_away}");
+
+        desk.land_upload(b"queued");
+        assert_eq!(desk.shown(), ["srv-1"], "{switched_away}");
+        assert_eq!(desk.receipts(), [ReceiptStatus::Sent], "{switched_away}");
+        assert_eq!(desk.stored(), ["srv-1"], "{switched_away}");
+        assert!(desk.is_listed(), "{switched_away}");
+    }
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Keeps what is on screen in step with the messages the store has dropped.
 
 use super::AppState;
+use super::chat_window::ChatWindow;
 use crate::model::{ChatId, ClearScope, StarredMessageItem, UiMessage};
 
 impl AppState {
@@ -47,6 +48,38 @@ impl AppState {
         {
             self.load_media_index(chat_id.clone());
         }
+    }
+
+    /// A send queued behind the removal brings the chat back, so a window still
+    /// showing one stays.
+    pub(super) fn handle_chat_removed(&mut self, chat_id: &ChatId) {
+        if self.holds_unsent(chat_id) {
+            return;
+        }
+        if self.active_chat_id.as_ref() == Some(chat_id) {
+            self.handle_close_active_chat();
+        }
+        self.forget_attach_preview(chat_id);
+        self.drop_draft(chat_id);
+        self.chats.retain(|c| &c.id != chat_id);
+        self.warm.remove(chat_id);
+        self.drop_starred(|item| &item.chat_id == chat_id);
+        self.recompute_chat_counters();
+        self.refresh_local_memory_stats();
+    }
+
+    fn holds_unsent(&self, chat_id: &ChatId) -> bool {
+        let shown = if self.active_chat_id.as_ref() == Some(chat_id) {
+            self.messages.as_slice()
+        } else {
+            &[]
+        };
+        let kept = self
+            .warm
+            .get(chat_id)
+            .map(ChatWindow::messages)
+            .unwrap_or_default();
+        shown.iter().chain(kept).any(UiMessage::is_unsent)
     }
 
     pub(super) fn drop_message(&mut self, chat_id: &ChatId, message_id: &str) {

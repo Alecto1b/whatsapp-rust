@@ -6,8 +6,7 @@ use super::demo_seed::DemoStore;
 use super::quote_jump::NOT_FOUND;
 use crate::backend::api::{Arrival, HistoryAnchor, HistoryPage, HistoryReply, HistoryRequest};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, BackendCommand, ChatId, MessageContent, Popup, ReceiptStatus,
-    UiMessage,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, BackendCommand, ChatId, MessageContent, Popup, UiMessage,
 };
 use crate::state::chat_window::ChatWindow;
 use crate::timefmt;
@@ -338,7 +337,7 @@ impl AppState {
         }
         self.messages
             .iter()
-            .filter(|msg| msg.from_me && msg.receipt == ReceiptStatus::Pending)
+            .filter(|msg| msg.is_unsent())
             .filter(|msg| page.iter().all(|stored| stored.id != msg.id))
             .cloned()
             .collect()

@@ -559,6 +559,13 @@ pub struct UiMessage {
     pub reactions: Vec<ReactionSummary>,
 }
 
+impl UiMessage {
+    /// Whether this is one of ours that the server has not taken yet.
+    pub fn is_unsent(&self) -> bool {
+        self.from_me && self.receipt == ReceiptStatus::Pending
+    }
+}
+
 /// Which of a chat's messages a clear takes. Whatever is still being sent stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClearScope {
@@ -571,7 +578,7 @@ impl ClearScope {
     pub fn takes(self, message: &UiMessage) -> bool {
         message.timestamp <= self.through
             && !(self.keep_starred && message.is_starred)
-            && !(message.from_me && message.receipt == ReceiptStatus::Pending)
+            && !message.is_unsent()
     }
 }
 
