@@ -561,6 +561,7 @@ async fn malformed_raw_inputs_fail_before_wire_and_debug_has_negative_controls()
         message_id: crate::MessageId::new("SECRET-CONTROL").unwrap(),
         to: peer.clone(),
         recipient_fanout: None,
+        group_audience: None,
         message: Arc::new({
             let mut proto = wa::Message::default();
             proto.message_context_info = waproto::protobuf::MessageField::some({

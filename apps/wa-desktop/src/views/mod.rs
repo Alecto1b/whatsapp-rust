@@ -18,6 +18,7 @@ pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
 mod menus;
+mod message_info_drawer;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
@@ -627,6 +628,7 @@ mod tests {
                     RightDrawerMode::Media,
                     RightDrawerMode::Disappearing,
                     RightDrawerMode::Encryption,
+                    RightDrawerMode::MessageInfo,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [

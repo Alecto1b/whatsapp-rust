@@ -3,8 +3,9 @@ use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
 use crate::backend::sample_process_memory;
 use crate::backend::store::{
-    ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore, extract_proto_message,
-    fallback_display_name, media_status_preview, phone_display_from_jid, revoked_message_id,
+    AudienceMember, ExtractedProtoAction, HistoryScope, ProtoMessageMeta, UiCacheStore,
+    extract_proto_message, fallback_display_name, media_status_preview, phone_display_from_jid,
+    revoked_message_id,
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
 use wacore::time::Instant;
 use wacore::types::events::{Event, EventHandler, EventInterest, EventKind};
-use wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
+use wacore::types::presence::{ChatActivity, PresenceStatus};
 use wacore_binary::{Jid, JidExt};
 use waproto::whatsapp as wa;
 use whatsapp_rust::bot::{Bot, BotHandle};
@@ -30,6 +31,7 @@ use whatsapp_rust::{
 
 mod account;
 mod avatars;
+mod delivery_receipts;
 mod dispatch;
 mod inbound;
 mod media_album;
@@ -733,33 +735,7 @@ impl BridgeContext {
                     self.emit_current_chats_page().await;
                 }
             }
-            Event::Receipt(receipt) => {
-                let status = match receipt.r#type {
-                    ReceiptType::Sent => ReceiptStatus::Sent,
-                    ReceiptType::Delivered | ReceiptType::Sender => ReceiptStatus::Delivered,
-                    ReceiptType::Read | ReceiptType::ReadSelf => ReceiptStatus::Read,
-                    ReceiptType::Played | ReceiptType::PlayedSelf => ReceiptStatus::Played,
-                    _ => return,
-                };
-                let chat_id = ChatId::new(receipt.source.chat.to_non_ad_string());
-                for msg_id in &receipt.message_ids {
-                    let store = self.store.clone();
-                    let cid = chat_id.clone();
-                    let mid: Arc<str> = Arc::from(msg_id.as_str());
-                    let mid_clone = Arc::clone(&mid);
-                    if let Ok(Ok(true)) = tokio::task::spawn_blocking(move || {
-                        store.update_receipt(&cid, mid_clone.as_ref(), status)
-                    })
-                    .await
-                    {
-                        self.emit(BackendEvent::MessageReceiptUpdated {
-                            chat_id: chat_id.clone(),
-                            message_id: mid,
-                            receipt: status,
-                        });
-                    }
-                }
-            }
+            Event::Receipt(receipt) => self.apply_receipt(receipt).await,
             Event::ServerAck(ack) => {
                 if ack.class.as_deref() == Some("message")
                     && let Some(ref from) = ack.from
@@ -1466,13 +1442,16 @@ impl BridgeContext {
                         let cid = chat_id.clone();
                         let tid = Arc::clone(&temp_id);
                         let sid = Arc::clone(&server_id);
+                        let audience = AudienceMember::of_send(sent.group_audience.as_deref());
                         let _ = tokio::task::spawn_blocking(move || {
-                            store.confirm_sent_message(
-                                &cid,
-                                tid.as_ref(),
-                                sid.as_ref(),
-                                ReceiptStatus::Sent,
-                            )
+                            store
+                                .confirm_sent_message(
+                                    &cid,
+                                    tid.as_ref(),
+                                    sid.as_ref(),
+                                    ReceiptStatus::Sent,
+                                )
+                                .and_then(|()| store.save_audience(&cid, sid.as_ref(), &audience))
                         })
                         .await;
                         self.emit(BackendEvent::MessageSentConfirmed {
