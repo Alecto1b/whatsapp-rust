@@ -48,6 +48,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Media => media_panel::drawer(state),
         RightDrawerMode::Disappearing => super::disappearing_drawer::view(state),
         RightDrawerMode::Encryption => super::encryption_drawer::view(state),
+        RightDrawerMode::MessageInfo => super::message_info_drawer::view(state),
     };
 
     container(body)

@@ -17,6 +17,7 @@ impl super::AppState {
         self.person_chats = Default::default();
         self.number_lookup = None;
         self.security_code = None;
+        self.message_info = None;
         self.pending_chat_timers.clear();
         self.reaction_details = None;
         self.archived_count = 0;

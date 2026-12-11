@@ -3,7 +3,7 @@ use super::dispatch::{off_thread, parse_jid, send_failed, send_options};
 use super::media_album::AlbumRules;
 use super::media_send::{self, LocalMedia, MediaMeta, OutboundMedia};
 use super::send::uploaded_attachment;
-use crate::backend::store::UiCacheStore;
+use crate::backend::store::{AudienceMember, UiCacheStore};
 use crate::model::{
     AppError, BackendEvent, ChatId, MediaAttachment, MediaKind, MediaQuality, MessageContent,
     ReceiptStatus, SendAs, UiMessage, avatar_color_index_for, is_optimistic_id,
@@ -27,6 +27,7 @@ pub(super) type BuildMessage =
 pub(super) struct SentMedia {
     pub message: Arc<wa::Message>,
     pub attachment: MediaAttachment,
+    pub audience: Vec<AudienceMember>,
 }
 
 /// The upload and the send stay behind one call because the SDK's upload and
@@ -80,6 +81,7 @@ impl MediaUploader for Client {
             let request = SendRequest::new(&to, message).with_options(options);
             let sent = self.send(request).await.map_err(send_failed)?;
             Ok(SentMedia {
+                audience: AudienceMember::of_send(sent.group_audience.as_deref()),
                 message: sent.message,
                 attachment,
             })
@@ -253,31 +255,52 @@ async fn deliver(
         .await
         .map_err(|err| (err, Arc::clone(&message_id)))?;
 
-    let message = own_message(
+    let mut message = own_message(
         job,
         deps,
         (message_id, timestamp),
         sent.attachment,
         ReceiptStatus::Sent,
     );
-    record_sent(deps, message.clone(), sent.message).await;
+    message.receipt = record_sent(deps, message.clone(), sent.message, sent.audience).await;
     deps.emit(BackendEvent::MessageUpserted(Box::new(message)));
     Ok(())
 }
 
 /// The server has the message by now, so a cache write that fails is only
 /// logged: reporting it as a failed send would offer a Retry that sends twice.
-async fn record_sent(deps: &MediaSendDeps, message: UiMessage, payload: Arc<wa::Message>) {
+async fn record_sent(
+    deps: &MediaSendDeps,
+    mut message: UiMessage,
+    payload: Arc<wa::Message>,
+    audience: Vec<AudienceMember>,
+) -> ReceiptStatus {
     let store = deps.store.clone();
-    let summary = off_thread(move || {
-        store.update_receipt(&message.chat_id, &message.id, ReceiptStatus::Sent)?;
-        store.save_payload(&message.chat_id, &message.id, &payload)?;
-        store.upsert_message(&message, false)
+    let saved = off_thread(move || {
+        let (chat, id) = (&message.chat_id, &message.id);
+        store.update_receipt(chat, id, message.receipt)?;
+        store.save_payload(chat, id, &payload)?;
+        store.save_audience(chat, id, &audience)?;
+        // Receipts received during the upload can now be counted against the audience.
+        if chat.is_group()
+            && let Some(receipt) = store.group_ticks(chat, id)?
+            && receipt != message.receipt
+        {
+            store.update_receipt(chat, id, receipt)?;
+            message.receipt = receipt;
+        }
+        Ok((store.upsert_message(&message, false)?, message.receipt))
     })
     .await;
-    match summary {
-        Ok(summary) => deps.emit(BackendEvent::ChatUpserted(Box::new(summary))),
-        Err(err) => log::warn!("record sent media: {err}"),
+    match saved {
+        Ok((summary, receipt)) => {
+            deps.emit(BackendEvent::ChatUpserted(Box::new(summary)));
+            receipt
+        }
+        Err(err) => {
+            log::warn!("record sent media: {err}");
+            ReceiptStatus::Sent
+        }
     }
 }
 

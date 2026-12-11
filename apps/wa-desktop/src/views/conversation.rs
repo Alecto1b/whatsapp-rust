@@ -776,6 +776,32 @@ fn jump_target<'a>(
     }
 }
 
+/// The message as the timeline draws it, without menus, for Message info.
+pub(crate) fn message_preview<'a>(
+    state: &'a AppState,
+    msg: &'a UiMessage,
+    max_bubble_width: f32,
+) -> Element<'a, Message> {
+    message_row(
+        state.theme_mode,
+        msg.chat_id.is_group(),
+        msg,
+        true,
+        max_bubble_width,
+        None,
+        RowExtras {
+            playback: state.note_playback(&msg.id),
+            quote_art: quote_art(&state.messages, msg.quoted.as_ref()),
+            spinner_frame: state.spinner_frame,
+            sender_photo: None,
+            reactors: None,
+            motion: &state.motion,
+            album: None,
+            quote_jumps: false,
+        },
+    )
+}
+
 fn message_row<'a>(
     mode: ThemeMode,
     is_group: bool,

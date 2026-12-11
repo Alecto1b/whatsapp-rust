@@ -110,6 +110,13 @@ impl BridgeContext {
                 self.load_security_code(chat_id).await;
                 Ok(())
             }
+            FeatureCommand::LoadMessageInfo {
+                chat_id,
+                message_id,
+            } => {
+                self.load_message_info(chat_id, message_id).await;
+                Ok(())
+            }
             FeatureCommand::SetProfilePhoto { path } => self.set_profile_photo(path).await,
         }
     }

@@ -133,6 +133,13 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
     };
 
     [
+        crate::state::message_info::can_open_info(msg).then(|| {
+            MenuEntry::new(
+                Icon::Info,
+                "Message info",
+                Message::OpenMessageInfo(Arc::clone(&msg.id)),
+            )
+        }),
         Some(MenuEntry::new(
             Icon::Reply,
             "Reply",

@@ -54,6 +54,15 @@ impl AppState {
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {
                 self.security_code_loaded(chat_id, codes);
             }
+            FeatureEvent::ReceiptRecorded {
+                chat_id,
+                message_id,
+            } => self.receipt_recorded(chat_id, message_id),
+            FeatureEvent::MessageInfoLoaded {
+                chat_id,
+                message_id,
+                info,
+            } => self.message_info_loaded(&chat_id, &message_id, info),
             FeatureEvent::ChatTimerChanged { chat_id, timer } => {
                 self.chat_timer_changed(&chat_id, timer);
             }
