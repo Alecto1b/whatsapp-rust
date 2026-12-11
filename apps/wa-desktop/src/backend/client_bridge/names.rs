@@ -1,5 +1,7 @@
 use super::BridgeContext;
+use super::dispatch::off_thread;
 use crate::backend::api::FeatureEvent;
+use crate::backend::store::UiCacheStore;
 use crate::model::{AppError, ChatId, UiMessage};
 use futures::StreamExt;
 use std::sync::Arc;
@@ -14,6 +16,22 @@ async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String
             None
         }
     }
+}
+
+/// Records the numbers of hidden ids the library already knows.
+pub(super) async fn learn_numbers(
+    client: Arc<Client>,
+    store: UiCacheStore,
+    lids: Vec<String>,
+) -> Result<(), AppError> {
+    let pairs: Vec<(String, String)> = futures::stream::iter(lids)
+        .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
+        .collect()
+        .await;
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    off_thread(move || store.save_lid_numbers(&pairs)).await
 }
 
 impl BridgeContext {
@@ -134,15 +152,7 @@ impl BridgeContext {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        let pairs: Vec<(String, String)> = futures::stream::iter(lids)
-            .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
-            .collect()
-            .await;
-        if pairs.is_empty() {
-            return Ok(());
-        }
-        self.with_store(move |store| store.save_lid_numbers(&pairs))
-            .await
+        learn_numbers(client, self.store.clone(), lids).await
     }
 
     /// Asks WhatsApp for the verified business name of chats that have no name.

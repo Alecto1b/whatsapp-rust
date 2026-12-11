@@ -73,7 +73,8 @@ impl BridgeContext {
             }
             GroupCommand::LoadJoinRequests { chat_id } => {
                 let group = parse_jid(&chat_id)?;
-                self.publish_join_requests(&group, &chat_id).await;
+                self.publish_join_requests(&chat_id, self.join_request_lookup(&group))
+                    .await;
                 Ok(())
             }
             GroupCommand::AnswerJoinRequest {
