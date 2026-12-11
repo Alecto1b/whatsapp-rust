@@ -1,8 +1,17 @@
 use super::BridgeContext;
 use crate::model::{ACTIVE_MESSAGE_WINDOW_LIMIT, BackendEvent, ChatId, ClearScope};
 use std::sync::Arc;
+use wacore::time::Timestamp;
 use wacore::types::events::{ClearChatUpdate, DeleteChatUpdate, DeleteMessageForMeUpdate};
 use wacore_binary::{Jid, JidExt};
+use waproto::whatsapp::sync_action_value::SyncActionMessageRange;
+
+/// The newest second a remote removal covers: where its range ends, else when it was made.
+fn covered_through(range: Option<&SyncActionMessageRange>, made_at: Timestamp) -> i64 {
+    range
+        .and_then(|range| range.last_message_timestamp)
+        .unwrap_or_else(|| made_at.as_secs())
+}
 
 impl BridgeContext {
     /// Another device can name a chat by its phone number or its hidden
@@ -47,34 +56,32 @@ impl BridgeContext {
         true
     }
 
+    async fn show_what_a_clear_kept(&self, chat_id: ChatId) {
+        let kept = chat_id.clone();
+        match self
+            .with_store(move |store| store.query_messages(&kept, None, ACTIVE_MESSAGE_WINDOW_LIMIT))
+            .await
+        {
+            Ok((messages, has_more_local)) => self.emit(BackendEvent::MessagesLoaded {
+                chat_id: chat_id.clone(),
+                messages,
+                has_more_local,
+                before_ts: None,
+            }),
+            Err(err) => self.emit_error(err),
+        }
+        self.emit_chat_upserted(&chat_id).await;
+    }
+
     pub(super) async fn apply_remote_clear(&mut self, update: &ClearChatUpdate) {
-        let covered = update.action.message_range.as_option();
         let scope = ClearScope {
-            through: covered
-                .and_then(|range| range.last_message_timestamp)
-                .unwrap_or_else(|| update.timestamp.as_secs()),
+            through: covered_through(update.action.message_range.as_option(), update.timestamp),
             keep_starred: !update.delete_starred,
         };
         for chat_id in self.addresses_of(&update.jid).await {
-            if !self.clear_cached_chat(&chat_id, scope).await {
-                continue;
+            if self.clear_cached_chat(&chat_id, scope).await {
+                self.show_what_a_clear_kept(chat_id).await;
             }
-            let kept = chat_id.clone();
-            match self
-                .with_store(move |store| {
-                    store.query_messages(&kept, None, ACTIVE_MESSAGE_WINDOW_LIMIT)
-                })
-                .await
-            {
-                Ok((messages, has_more_local)) => self.emit(BackendEvent::MessagesLoaded {
-                    chat_id: chat_id.clone(),
-                    messages,
-                    has_more_local,
-                    before_ts: None,
-                }),
-                Err(err) => self.emit_error(err),
-            }
-            self.emit_chat_upserted(&chat_id).await;
         }
     }
 
@@ -85,16 +92,46 @@ impl BridgeContext {
         }
     }
 
+    /// The addresses are one conversation, so it only leaves the list once none
+    /// of them holds a message the delete did not cover.
     pub(super) async fn apply_remote_chat_delete(&mut self, update: &DeleteChatUpdate) {
-        for chat_id in self.addresses_of(&update.jid).await {
-            let deleted = chat_id.clone();
-            match self
-                .with_store(move |store| store.delete_chat(&deleted))
-                .await
-            {
-                Ok(()) => self.emit(BackendEvent::ChatRemoved(chat_id)),
-                Err(err) => self.emit_error(err),
+        let scope = ClearScope {
+            through: covered_through(update.action.message_range.as_option(), update.timestamp),
+            keep_starred: false,
+        };
+        let addresses = self.addresses_of(&update.jid).await;
+        for chat_id in &addresses {
+            if !self.clear_cached_chat(chat_id, scope).await {
+                return;
             }
+        }
+        let held = addresses.clone();
+        let survives = self
+            .with_store(move |store| {
+                held.iter().try_fold(false, |found, chat_id| {
+                    Ok(found || !store.query_messages(chat_id, None, 1)?.0.is_empty())
+                })
+            })
+            .await;
+        match survives {
+            Ok(true) => {
+                for chat_id in addresses {
+                    self.show_what_a_clear_kept(chat_id).await;
+                }
+            }
+            Ok(false) => {
+                for chat_id in addresses {
+                    let emptied = chat_id.clone();
+                    match self
+                        .with_store(move |store| store.delete_chat(&emptied))
+                        .await
+                    {
+                        Ok(()) => self.emit(BackendEvent::ChatRemoved(chat_id)),
+                        Err(err) => self.emit_error(err),
+                    }
+                }
+            }
+            Err(err) => self.emit_error(err),
         }
         self.emit_current_chats_page().await;
     }

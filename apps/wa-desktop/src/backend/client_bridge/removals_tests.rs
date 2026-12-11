@@ -172,13 +172,38 @@ impl Desk {
     }
 
     fn stored(&self) -> Vec<String> {
+        self.stored_at(self.chat.as_str())
+    }
+
+    fn stored_at(&self, address: &str) -> Vec<String> {
         let (messages, _) = self
             .account
             .ctx
             .store
-            .query_messages(&self.chat, None, 50)
+            .query_messages(&ChatId::from(address), None, 50)
             .expect("messages");
         messages.iter().map(|m| m.id.to_string()).collect()
+    }
+
+    fn know_both_addresses(&self) {
+        self.account
+            .ctx
+            .store
+            .save_lid_numbers(&[(HIDDEN.to_string(), CHAT.to_string())])
+            .expect("mapping");
+    }
+
+    /// Writes `message` to the cache under `address` without putting it on screen.
+    fn file_away(&self, address: &str, message: UiMessage) {
+        let message = UiMessage {
+            chat_id: ChatId::from(address),
+            ..message
+        };
+        self.account
+            .ctx
+            .store
+            .upsert_message(&message, false)
+            .expect("message");
     }
 
     fn found(&self) -> Vec<&str> {
@@ -248,16 +273,24 @@ fn deleted_for_me(message_id: &str) -> Event {
     deleted_for_me_at(CHAT, message_id)
 }
 
-fn chat_deleted_at(address: &str) -> Event {
+fn chat_deleted_at(address: &str, range: Option<i64>, mutated: i64) -> Event {
+    let mut action = wa::sync_action_value::DeleteChatAction::default();
+    action.message_range = range
+        .map(|through| whatsapp_rust::message_range(through, None, []))
+        .into();
     Event::DeleteChatUpdate(
         DeleteChatUpdate::builder()
             .jid(jid(address))
             .delete_media(false)
-            .timestamp(wacore::time::now_utc())
-            .action(Box::default())
+            .timestamp(wacore::time::from_secs(mutated).expect("timestamp"))
+            .action(Box::new(action))
             .from_full_sync(false)
             .build(),
     )
+}
+
+fn chat_deleted(address: &str) -> Event {
+    chat_deleted_at(address, Some(THROUGH), LATER + 1)
 }
 
 #[test]
@@ -407,9 +440,89 @@ fn a_clear_made_elsewhere_empties_the_media_panel_and_the_starred_list() {
 fn a_chat_deleted_elsewhere_leaves_the_starred_list() {
     let mut desk = with_listed_messages("remote_delete_chat_listed");
 
-    desk.another_device(chat_deleted_at(CHAT));
+    desk.another_device(chat_deleted(CHAT));
 
     assert!(desk.state.starred_messages.is_empty());
+}
+
+#[test]
+fn a_chat_deleted_elsewhere_keeps_what_it_did_not_cover_under_the_other_address() {
+    let ways = [
+        ("range", Some(THROUGH), LATER + 1),
+        ("mutation_time", None, THROUGH),
+    ];
+    for (way, range, mutated) in ways {
+        let mut desk = Desk::open(&format!("remote_delete_chat_bound_{way}"));
+        desk.know_both_addresses();
+        for message in [
+            desk.message("old-1", THROUGH),
+            desk.message("new-1", LATER),
+            desk.pending("up-1"),
+        ] {
+            desk.file_away(HIDDEN, message);
+        }
+
+        desk.another_device(chat_deleted_at(CHAT, range, mutated));
+
+        assert_eq!(desk.stored_at(HIDDEN), ["up-1", "new-1"], "{way}");
+        assert!(desk.stored_at(CHAT).is_empty(), "{way}");
+        assert_eq!(desk.state.active_chat_id, Some(ChatId::from(CHAT)), "{way}");
+        assert!(desk.shown().is_empty(), "{way}");
+        assert!(
+            desk.state.chats.iter().any(|c| c.id.as_str() == HIDDEN),
+            "{way}"
+        );
+    }
+}
+
+#[test]
+fn the_open_chat_and_its_lists_keep_what_a_chat_delete_did_not_cover() {
+    let mut desk = Desk::open_at("remote_delete_chat_open", HIDDEN);
+    desk.know_both_addresses();
+    desk.file_away(CHAT, desk.message("old-1", THROUGH));
+    let old_photo = desk.file("p-old", "old.png", SendAs::Detect);
+    let new_photo = UiMessage {
+        timestamp: LATER,
+        ..desk.file("p-new", "new.png", SendAs::Detect)
+    };
+    let starred = UiMessage {
+        is_starred: true,
+        ..desk.message("s-new", LATER)
+    };
+    let uploading = desk.pending("up-1");
+    for message in [old_photo, new_photo, starred, uploading] {
+        desk.arrive(message);
+    }
+    let _ = desk.state.update(Message::SelectNavTab(NavTab::Starred));
+    let _ = desk
+        .state
+        .update(Message::Chats(ChatsAction::LoadMediaIndex(
+            desk.chat.clone(),
+        )));
+    desk.settle();
+    let _ = desk
+        .state
+        .update(Message::Selection(SelectionAction::Start(Some(Arc::from(
+            "p-old",
+        )))));
+    let _ = desk
+        .state
+        .update(Message::Selection(SelectionAction::Toggle(Arc::from(
+            "p-new",
+        ))));
+
+    desk.another_device(chat_deleted(CHAT));
+
+    assert_eq!(desk.state.active_chat_id, Some(ChatId::from(HIDDEN)));
+    assert_eq!(desk.shown(), ["up-1", "p-new", "s-new"]);
+    assert_eq!(desk.stored(), ["up-1", "p-new", "s-new"]);
+    assert!(desk.stored_at(CHAT).is_empty());
+    assert_eq!(
+        desk.listed(),
+        [vec!["p-new"], vec![], vec![], vec!["s-new"]]
+    );
+    let selected = desk.state.selection.as_ref().map(|s| s.ids.clone());
+    assert_eq!(selected, Some(vec![Arc::from("p-new")]));
 }
 
 #[test]
@@ -436,7 +549,7 @@ fn a_removal_addressed_by_the_other_address_of_a_chat_applies_to_it() {
         assert!(desk.stored().is_empty(), "{label}");
 
         let mut desk = open("other_address_delete_chat");
-        desk.another_device(chat_deleted_at(addressed));
+        desk.another_device(chat_deleted(addressed));
         assert!(desk.state.active_chat_id.is_none(), "{label}");
         assert!(desk.stored().is_empty(), "{label}");
     }
