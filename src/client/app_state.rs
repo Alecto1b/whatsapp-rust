@@ -2,6 +2,7 @@
 
 #[cfg(feature = "bench-harness")]
 pub(crate) mod prefetch_bench;
+mod replay;
 
 use super::*;
 pub(crate) use wacore::sync_engine::app_state::{
@@ -99,6 +100,8 @@ pub(crate) enum AppStateSyncFailureKind {
     AuthoritativeCannotRestoreSnapshot,
     #[error("app-state decode key(s) for {0:?} still missing after re-request; deferring sync")]
     DecodeKeysMissing(WAPatchName),
+    #[error("could not read all of {0:?} from the server")]
+    ReplayUnfinished(WAPatchName),
     #[error("app-state sync for {name:?} refused fatally by the server ({code}): {text}")]
     SyncRefusedFatal {
         name: WAPatchName,
