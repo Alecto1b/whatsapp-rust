@@ -11,7 +11,7 @@ use wacore_binary::Jid;
 fn status_participants_preserve_distribution_and_append_uncovered_users_in_order() {
     use wacore_binary::builder::NodeBuilder;
 
-    let covered: Jid = "123:2@s.whatsapp.net".parse().unwrap();
+    let covered: Jid = "123@s.whatsapp.net".parse().unwrap();
     let first = Jid::pn("234");
     let second = Jid::pn("345");
     let encrypted = NodeBuilder::new("to")
@@ -40,6 +40,29 @@ fn status_participants_preserve_distribution_and_append_uncovered_users_in_order
         Some(second)
     );
     assert!(participants[1..].iter().all(|node| node.content.is_none()));
+}
+
+#[test]
+fn status_participants_name_a_user_whose_companion_alone_gets_the_key() {
+    use wacore_binary::builder::NodeBuilder;
+
+    let user: Jid = "123@lid".parse().unwrap();
+    let companion: Jid = "123:5@lid".parse().unwrap();
+    let encrypted = NodeBuilder::new("to")
+        .attr("jid", companion)
+        .children([NodeBuilder::new("enc").bytes(vec![1, 2, 3]).build()])
+        .build();
+    let recipients = GroupRoutingInfo::new(vec![user.clone()], Default::default());
+    let existing = NodeBuilder::new("participants")
+        .children([encrypted])
+        .build();
+    let stanza = NodeBuilder::new("message").children([existing]).build();
+
+    let result = ensure_status_participants(stanza, &recipients);
+    let participants = result.children().unwrap()[0].children().unwrap();
+
+    assert!(participants.iter().any(|node| node.content.is_none()
+        && node.attrs.get("jid").and_then(|jid| jid.to_jid()) == Some(user.clone())));
 }
 
 mod assemble_status_participants {
