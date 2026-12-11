@@ -1,10 +1,14 @@
 use super::test_support::{demo_state, send_text};
 use crate::state::Message;
+use iced::advanced::graphics::text::Editor;
 use iced::advanced::graphics::text::cosmic_text::{
     Attrs, Buffer, FontSystem, Metrics, Shaping, Wrap,
 };
+use iced::advanced::text::editor::{Action, Editor as _, Motion, Selection};
+use iced::advanced::text::highlighter::PlainText;
+use iced::advanced::text::{LineHeight, Wrapping};
 use iced::widget::{column, rich_text, span, text, text_editor, text_input};
-use iced::{Element, Never};
+use iced::{Element, Font, Never, Pixels, Size};
 use iced_test::Simulator;
 
 const SEPARATORS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
@@ -91,6 +95,25 @@ fn bidirectional_text_lays_out_in_every_widget() {
 #[test]
 fn text_carrying_many_direction_marks_lays_out_in_every_widget() {
     assert_lays_out(&deeply_nested_texts());
+}
+
+#[test]
+fn the_editor_places_a_caret_in_bidirectional_text() {
+    for content in ["123 שלום", "12 مرحبا", "שלום\u{2029}abc"] {
+        let mut editor = Editor::with_text(content);
+        editor.update(
+            Size::new(200.0, 100.0),
+            Font::DEFAULT,
+            Pixels(14.0),
+            LineHeight::default(),
+            Wrapping::Word,
+            &mut PlainText,
+        );
+        for _ in 0..=content.chars().count() {
+            assert!(matches!(editor.selection(), Selection::Caret(_)));
+            editor.perform(Action::Move(Motion::Right));
+        }
+    }
 }
 
 #[test]

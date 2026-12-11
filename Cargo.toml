@@ -48,7 +48,7 @@ members = [
     "wacore/noise",
     "waproto",
 ]
-exclude = ["vendor/cosmic-text"]
+exclude = ["vendor/cosmic-text", "vendor/iced_graphics"]
 default-members = [
     ".",
     "http_clients/ureq-client",
@@ -524,11 +524,13 @@ name = "client_cache_maint"
 harness = false
 required-features = ["bench-harness"]
 
-# cosmic-text 0.15.0, the version iced 0.14 locks, panics on some bidirectional
-# text. The copy differs from upstream only in `ShapeLine::build` and `reorder`.
-# Drop it once iced accepts a cosmic-text release without either panic.
+# Both locked versions panic on some bidirectional text. Each copy differs from
+# upstream only in the fix: `ShapeLine::build` and `reorder` in cosmic-text, the
+# caret position in iced_graphics' `text/editor.rs`. Drop a copy once a usable
+# release no longer panics.
 [patch.crates-io]
 cosmic-text = { path = "vendor/cosmic-text" }
+iced_graphics = { path = "vendor/iced_graphics" }
 
 [profile.release]
 opt-level = 3
