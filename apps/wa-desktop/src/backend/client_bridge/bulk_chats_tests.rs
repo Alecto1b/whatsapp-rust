@@ -3,6 +3,8 @@ use super::super::session_end::tests::{linked_account, run};
 use crate::model::{
     BackendCommand, BackendEvent, BulkChatAction, ChatId, MessageContent, ReceiptStatus, UiMessage,
 };
+use diesel::connection::SimpleConnection;
+use diesel::{Connection, SqliteConnection};
 use std::sync::Arc;
 use whatsapp_rust::bot::Bot;
 use whatsapp_rust::store::SqliteStore;
@@ -93,6 +95,52 @@ fn errors(events: &[BackendEvent]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Makes the local database refuse to change one chat's unread count.
+fn reject_unread_update(ctx: &BridgeContext, id: &str) {
+    let path = ctx.config.data_dir.join("ui_cache.db");
+    let mut conn =
+        SqliteConnection::establish(path.to_string_lossy().as_ref()).expect("second connection");
+    conn.batch_execute(&format!(
+        "CREATE TRIGGER reject_unread BEFORE UPDATE OF unread_count ON chats
+         WHEN OLD.jid = '{id}' BEGIN SELECT RAISE(ABORT, 'rejected'); END;"
+    ))
+    .expect("trigger");
+}
+
+#[test]
+fn a_chat_that_cannot_be_marked_read_locally_is_reported_and_the_others_still_are() {
+    let mut account = linked_account("bulk_read_local_failure");
+    add_chats(&account.ctx);
+    reject_unread_update(&account.ctx, CY);
+
+    run(account.ctx.handle_command(BackendCommand::BulkChats {
+        chat_ids: [BO, CY].into_iter().map(ChatId::from).collect(),
+        action: BulkChatAction::SetRead(true),
+    }));
+
+    let events = account.drain();
+    let unread: Vec<Vec<(String, u32)>> = events
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::ChatsLoaded { chats, .. } => Some(
+                chats
+                    .iter()
+                    .filter(|chat| [BO, CY].contains(&chat.id.as_str()))
+                    .map(|chat| (chat.id.as_str().to_string(), chat.unread_count))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unread.len(), 1, "one reload: {unread:?}");
+    let count = |id: &str| unread[0].iter().find(|(chat, _)| chat == id).map(|c| c.1);
+    assert_eq!(count(BO), Some(0));
+    assert!(count(CY) > Some(0), "{unread:?}");
+    let errors = errors(&events);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("1 of 2 failed"), "{errors:?}");
 }
 
 #[test]

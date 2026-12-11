@@ -67,10 +67,13 @@ impl BridgeContext {
         };
         let store = self.store.clone();
         let cid = chat_id.clone();
-        if let Err(err) = off_thread(move || store.update_chat_read(&cid, true)).await {
-            log::warn!("store chat read: {err}");
-        }
-        synced
+        let stored = off_thread(move || store.update_chat_read(&cid, true))
+            .await
+            .map_err(|err| {
+                log::warn!("store chat read: {err}");
+                err.to_string()
+            });
+        synced.and(stored)
     }
 
     async fn send_read_receipts(
