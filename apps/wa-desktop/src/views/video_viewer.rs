@@ -28,9 +28,8 @@ fn sender_avatar<'a>(
         );
     }
     state
-        .chats
-        .iter()
-        .find(|chat| chat.id == viewer.chat_id && !chat.is_group)
+        .chat(&viewer.chat_id)
+        .filter(|chat| !chat.is_group)
         .map_or((AvatarSubject::Person, None), |chat| {
             (AvatarSubject::of_summary(chat), chat.avatar_path.as_deref())
         })
@@ -179,6 +178,45 @@ mod tests {
         let viewer = state.video.as_ref().expect("viewer");
         assert_eq!(viewer.message_id.as_ref(), "cl-2");
         let _ = state.update(Message::Video(VideoAction::Close));
+    }
+
+    #[test]
+    fn a_video_from_a_locked_chat_keeps_its_senders_photo() {
+        use crate::backend::chat_lock::ChatLockSnapshot;
+        use crate::model::{BackendEvent, ChatSummary};
+
+        let mut state = demo_state("video_view_locked_avatar");
+        let photo = PathBuf::from("/tmp/wa-video-view-clara.jpg");
+        let chats: Vec<ChatSummary> = state
+            .chats
+            .iter()
+            .filter(|chat| chat.id.as_str() == CHAT_CLARA)
+            .map(|chat| ChatSummary {
+                is_locked: true,
+                avatar_path: Some(photo.clone()),
+                ..chat.clone()
+            })
+            .collect();
+        let jids = chats.iter().map(|chat| chat.id.clone()).collect();
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+                check: crate::backend::chat_lock::LockCheck::Verified,
+                chats,
+                jids,
+                settings: Default::default(),
+            })),
+        )));
+        let frame = VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![0; 16].into(),
+            position_ms: 0,
+        };
+        let from_clara = VideoViewer::preview("Clara", VideoPicture::from(frame), 0, 1_000);
+
+        let (_, shown) = sender_avatar(&state, &from_clara);
+
+        assert_eq!(shown, Some(photo.as_path()));
     }
 
     #[test]

@@ -68,6 +68,7 @@ whatsapp-rust = { path = "../..", default-features = false, features = [
     "voip",
 ] }
 cpal = "0.18"
+ring = "0.17"
 ringbuf = "0.6"
 rubato = "5.1"
 
@@ -76,6 +77,7 @@ rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 iced_test = "0.14"
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

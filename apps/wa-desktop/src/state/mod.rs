@@ -1,6 +1,7 @@
 pub mod account;
 pub mod attach_preview;
 pub mod calls;
+pub mod chat_lock;
 mod chat_timer;
 pub mod chat_window;
 pub mod chats;
@@ -46,6 +47,7 @@ use crate::backend::api::{
     ChannelPreview, ChatList, ChatMediaIndex, ContactEntry, FeatureCommand, StickerItem,
 };
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
+use crate::backend::chat_lock::LockCheck;
 use crate::backend::notifier::{NoopNotifier, Notifier, SystemNotifier};
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
@@ -279,6 +281,7 @@ pub enum Message {
     Video(VideoAction),
     Desktop(desktop::DesktopAction),
     Motion(motion::MotionAction),
+    ChatLock(chat_lock::ChatLockAction),
 }
 
 pub struct AppState {
@@ -295,6 +298,7 @@ pub struct AppState {
     pub chat_filter: ChatFilter,
     pub search_query: String,
     pub chats: Vec<ChatSummary>,
+    pub chat_lock: chat_lock::ChatLock,
     pub archived_count: u32,
     pub total_unread: u32,
     pub active_chat_id: Option<ChatId>,
@@ -474,6 +478,7 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
         };
 
+        let chat_lock = chat_lock::ChatLock::for_mode(config.demo_mode);
         let mut state = Self {
             account: AccountState {
                 notifications: preferences.notifications,
@@ -530,6 +535,7 @@ impl AppState {
             chat_filter: ChatFilter::All,
             search_query: String::new(),
             chats: Vec::new(),
+            chat_lock,
             archived_count: 0,
             total_unread: 0,
             active_chat_id: None,
@@ -643,10 +649,19 @@ impl AppState {
     }
 
     pub fn title(&self) -> String {
-        if self.total_unread > 0 {
-            format!("({}) WhatsApp", self.total_unread)
+        match self.badge_count() {
+            0 => "WhatsApp".to_string(),
+            unread => format!("({unread}) WhatsApp"),
+        }
+    }
+
+    /// The unread count shown outside the window, which could count a locked chat before
+    /// the locks are known.
+    fn badge_count(&self) -> u32 {
+        if self.chats_withheld() {
+            0
         } else {
-            "WhatsApp".to_string()
+            self.total_unread
         }
     }
 
@@ -675,6 +690,7 @@ impl AppState {
         self.chats
             .iter()
             .find(|c| &c.id == active)
+            .or_else(|| self.open_locked_chat(active))
             .or_else(|| self.unlisted_active_chat())
     }
 
@@ -709,6 +725,15 @@ impl AppState {
     /// Returns chats filtered for the current nav tab (`Chats` vs `Archived`),
     /// active filter pill (`All` / `Unread` / `Favorites` / `Groups`), and search query.
     pub fn visible_chats(&self) -> Vec<&ChatSummary> {
+        if self.nav_tab == NavTab::LockedChats && self.chat_lock.is_unlocked() {
+            let query = self.chat_lock.search.trim().to_lowercase();
+            return self
+                .chat_lock
+                .chats()
+                .iter()
+                .filter(|chat| chat.title.to_lowercase().contains(&query))
+                .collect();
+        }
         let show_archived = matches!(self.nav_tab, NavTab::Archived);
         let query = self.search_query.trim().to_lowercase();
 
@@ -832,6 +857,7 @@ impl AppState {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
+        self.enforce_chat_lock();
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
             self.take_timeline_snap(),
@@ -870,11 +896,16 @@ impl AppState {
             Message::SearchChatsChanged(query) => {
                 self.search_query = query;
                 self.request_live_chats();
+                return self.check_search_for_code();
             }
             Message::SelectChat(chat_id) => {
+                if self.chat_lock.seals(&chat_id) {
+                    return self.ask_secret_code(Some(chat_id));
+                }
                 self.handle_select_chat(chat_id);
                 return iced::widget::operation::focus(COMPOSER_ID);
             }
+            Message::ChatLock(action) => return self.handle_chat_lock(action),
             Message::CloseActiveChat => self.handle_close_active_chat(),
             Message::LoadOlderMessages => self.handle_load_older_messages(),
             Message::ComposerAction(action) => {
@@ -1154,6 +1185,8 @@ impl AppState {
         if self.loading_older_messages
             || self.has_media_upload_in_flight()
             || !self.pending_chat_timers.is_empty()
+            || (self.chat_lock.check() == LockCheck::Checking
+                && crate::views::shows_shell(&self.auth, self.has_chats()))
         {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
@@ -1322,6 +1355,7 @@ impl AppState {
     /// Whether something that takes keyboard input sits above the conversation.
     fn has_modal(&self) -> bool {
         self.popup != Popup::None
+            || self.chat_lock.prompt.is_some()
             || self.confirm.is_some()
             || self.selection.is_some()
             || self.forward.is_some()
@@ -1341,6 +1375,8 @@ impl AppState {
     fn dismiss_topmost(&mut self) {
         if self.popup != Popup::None {
             self.popup = Popup::None;
+        } else if self.chat_lock.prompt.is_some() {
+            self.chat_lock.prompt = None;
         } else if self.confirm.is_some() {
             self.confirm = None;
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
@@ -1381,6 +1417,8 @@ impl AppState {
             self.right_drawer = RightDrawerMode::Closed;
         } else if self.active_chat_id.is_some() {
             self.handle_close_active_chat();
+        } else if self.nav_tab == NavTab::LockedChats {
+            self.nav_tab = NavTab::Chats;
         }
     }
 
@@ -1447,8 +1485,8 @@ impl AppState {
         match tab {
             NavTab::Chats | NavTab::Archived => self.request_live_chats(),
             NavTab::Starred => {
-                if let Some(store) = &self.demo_store {
-                    self.starred_messages = store.collect_starred(&self.chats);
+                if self.demo_store.is_some() {
+                    self.sync_demo_starred();
                 } else {
                     self.send_backend(BackendCommand::LoadStarredMessages);
                 }
@@ -1469,11 +1507,14 @@ impl AppState {
                     self.load_media_index(chat_id);
                 }
             }
-            NavTab::Calls | NavTab::Status => {}
+            NavTab::Calls | NavTab::Status | NavTab::LockedChats => {}
         }
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        if self.chats_withheld() {
+            return;
+        }
         self.notifier.close_chat(&chat_id);
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
@@ -1495,20 +1536,23 @@ impl AppState {
             self.media_viewer = None;
         }
 
-        let unread = self
+        let archived = self
             .chats
-            .iter_mut()
+            .iter()
             .find(|c| c.id == chat_id)
-            .map_or(0, |chat| {
-                if chat.is_archived && !matches!(self.nav_tab, NavTab::Archived) {
-                    self.nav_tab = NavTab::Archived;
-                } else if !chat.is_archived
-                    && !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
-                {
-                    self.nav_tab = NavTab::Chats;
-                }
-                std::mem::take(&mut chat.unread_count)
-            });
+            .map(|chat| chat.is_archived);
+        match archived {
+            Some(true) if !matches!(self.nav_tab, NavTab::Archived) => {
+                self.nav_tab = NavTab::Archived;
+            }
+            Some(false) if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) => {
+                self.nav_tab = NavTab::Chats;
+            }
+            _ => {}
+        }
+        let unread = self
+            .chat_mut(&chat_id)
+            .map_or(0, |chat| std::mem::take(&mut chat.unread_count));
         self.recompute_chat_counters();
         self.note_chat_opened(&chat_id, unread);
 
@@ -1714,7 +1758,7 @@ impl AppState {
         }
 
         self.list_unlisted_chat(&chat_id);
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+        if let Some(chat) = self.chat_mut(&chat_id) {
             chat.last_message_preview = if chat.is_group {
                 format!("You: {text}")
             } else {
@@ -1725,7 +1769,7 @@ impl AppState {
             chat.last_message_receipt = Some(receipt);
             chat.last_message_media_tag = None;
         }
-        sort_chats(&mut self.chats);
+        self.sort_chat_lists();
         self.refresh_local_memory_stats();
 
         if !is_demo {
@@ -1979,12 +2023,12 @@ impl AppState {
     }
 
     fn handle_toggle_pin_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+        let Some(chat) = self.chat_mut(&chat_id) else {
             return;
         };
         chat.is_pinned = !chat.is_pinned;
         let pinned = chat.is_pinned;
-        sort_chats(&mut self.chats);
+        self.sort_chat_lists();
 
         if let Some(details) = &mut self.active_details
             && details.chat_id == chat_id
@@ -2002,7 +2046,7 @@ impl AppState {
     }
 
     fn handle_toggle_archive_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+        let Some(chat) = self.chat_mut(&chat_id) else {
             return;
         };
         chat.is_archived = !chat.is_archived;
@@ -2069,7 +2113,7 @@ impl AppState {
     }
 
     fn handle_toggle_mark_unread(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+        let Some(chat) = self.chat_mut(&chat_id) else {
             return;
         };
         let mark_read = chat.unread_count > 0;
@@ -2090,7 +2134,7 @@ impl AppState {
     }
 
     fn handle_toggle_favorite_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+        let Some(chat) = self.chat_mut(&chat_id) else {
             return;
         };
         chat.is_favorite = !chat.is_favorite;
@@ -2105,7 +2149,7 @@ impl AppState {
             self.with_chat_window(ChatWindow::clear);
             self.search_in_chat_results.clear();
         }
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+        if let Some(chat) = self.chat_mut(&chat_id) {
             chat.last_message_preview.clear();
             chat.last_message_media_tag = None;
             chat.last_message_receipt = None;
@@ -2142,7 +2186,7 @@ impl AppState {
         }
         self.forget_attach_preview(&chat_id);
         self.drop_draft(&chat_id);
-        self.chats.retain(|c| c.id != chat_id);
+        self.remove_listed_chat(&chat_id);
         self.warm.remove(&chat_id);
         self.recompute_chat_counters();
 
@@ -2322,6 +2366,7 @@ impl AppState {
     fn sync_demo_starred(&mut self) {
         if let Some(store) = &self.demo_store {
             self.starred_messages = store.collect_starred(&self.chats);
+            self.hide_locked_content();
         }
     }
 
@@ -2333,7 +2378,7 @@ impl AppState {
             .and_then(|list| list.last())
             .cloned();
 
-        let Some(chat) = self.chats.iter_mut().find(|c| &c.id == chat_id) else {
+        let Some(chat) = self.chat_mut(chat_id) else {
             return;
         };
 
@@ -2415,6 +2460,7 @@ impl AppState {
                     .filter(|open| chats.iter().all(|c| c.id != open.id))
                     .cloned();
                 chats.extend(open_chat);
+                chats.retain(|chat| !self.chat_lock.holds(&chat.id));
                 sort_chats(&mut chats);
                 self.chats = chats;
                 self.archived_count = archived_count;
@@ -2423,14 +2469,10 @@ impl AppState {
                 self.request_list_chats();
                 self.preload_listed_chats();
             }
+            BackendEvent::ChatLockChanged(snapshot) => self.apply_chat_lock(*snapshot),
+            BackendEvent::ChatLockCheckFailed => self.chat_lock.note_check_failed(),
             BackendEvent::ChatUpserted(chat) => {
-                let incoming = *chat;
-                if let Some(existing) = self.chats.iter_mut().find(|c| c.id == incoming.id) {
-                    *existing = incoming;
-                } else {
-                    self.chats.push(incoming);
-                }
-                sort_chats(&mut self.chats);
+                self.upsert_chat(*chat);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
             }
@@ -2440,7 +2482,7 @@ impl AppState {
                 }
                 self.forget_attach_preview(&chat_id);
                 self.drop_draft(&chat_id);
-                self.chats.retain(|c| c.id != chat_id);
+                self.remove_listed_chat(&chat_id);
                 self.warm.remove(&chat_id);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
@@ -2495,7 +2537,7 @@ impl AppState {
                     }
                 }
 
-                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id)
+                if let Some(chat) = self.chat_mut(&chat_id)
                     && incoming.timestamp >= chat.last_message_ts
                 {
                     chat.last_message_preview = if chat.is_group
@@ -2522,7 +2564,7 @@ impl AppState {
                         chat.unread_count = chat.unread_count.saturating_add(1);
                     }
                 }
-                sort_chats(&mut self.chats);
+                self.sort_chat_lists();
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
             }
@@ -2551,7 +2593,7 @@ impl AppState {
                 self.with_chat_window(|win| {
                     win.reconcile_optimistic(&chat_id, temp_id.as_ref(), server_id, receipt);
                 });
-                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id)
+                if let Some(chat) = self.chat_mut(&chat_id)
                     && chat.last_message_from_me
                 {
                     chat.last_message_receipt = Some(
@@ -2583,7 +2625,7 @@ impl AppState {
                     win.patch_receipt(&chat_id, message_id.as_ref(), receipt);
                 });
                 if is_newest
-                    && let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id)
+                    && let Some(chat) = self.chat_mut(&chat_id)
                     && chat.last_message_from_me
                 {
                     chat.last_message_receipt = Some(
@@ -2655,23 +2697,27 @@ impl AppState {
             }
             BackendEvent::StarredMessagesLoaded(items) => {
                 self.starred_messages = items;
+                self.hide_locked_content();
             }
             BackendEvent::StatusesLoaded(items) => {
                 self.ask_photos(items.iter().map(|status| status.author_jid.as_ref()));
                 self.replace_statuses(items);
+                self.hide_locked_content();
             }
             BackendEvent::StatusUpserted(status) => {
                 self.ask_photos([status.author_jid.as_ref()]);
                 self.upsert_status(*status);
+                self.hide_locked_content();
             }
             BackendEvent::ChannelsLoaded(items) => {
                 self.channels = items;
             }
             BackendEvent::CommunitiesLoaded(items) => {
                 self.communities = items;
+                self.hide_locked_content();
             }
             BackendEvent::PresenceUpdated { chat_id, presence } => {
-                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+                if let Some(chat) = self.chat_mut(&chat_id) {
                     chat.presence = presence;
                 }
             }

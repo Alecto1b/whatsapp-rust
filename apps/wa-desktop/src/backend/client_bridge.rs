@@ -15,7 +15,7 @@ use crate::model::{
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
 use wacore::time::Instant;
-use wacore::types::events::{Event, EventHandler, EventInterest, EventKind};
+use wacore::types::events::{Event, EventInterest, EventKind};
 use wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use wacore_binary::{Jid, JidExt};
 use waproto::whatsapp as wa;
@@ -30,6 +30,7 @@ use whatsapp_rust::{
 
 mod account;
 mod avatars;
+mod chat_lock;
 mod dispatch;
 mod inbound;
 mod media_job;
@@ -41,6 +42,7 @@ mod names;
 mod older_history;
 mod own_photo;
 mod read_receipts;
+mod sdk_queue;
 mod send;
 mod session_end;
 mod social;
@@ -49,6 +51,7 @@ pub(crate) use media_send::local_attachment;
 use older_history::{
     HistorySyncKind, PendingOlderHistories, PendingOlderHistory, history_sync_kind,
 };
+use sdk_queue::{BridgeEventHandler, SdkInput, StaleLists, sdk_event_queue};
 
 const STATUS_LIFETIME_SECS: i64 = 24 * 60 * 60;
 
@@ -88,6 +91,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
     EventKind::LockChatUpdate,
+    EventKind::ChatLockSettingsUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
     EventKind::DeleteChatUpdate,
@@ -107,22 +111,6 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
 
 pub fn bridge_event_interest() -> EventInterest {
     EventInterest::of(BRIDGE_INTEREST_KINDS)
-}
-
-struct BridgeEventHandler {
-    tx: async_channel::Sender<Arc<Event>>,
-}
-
-impl EventHandler for BridgeEventHandler {
-    fn handle_event(&self, event: Arc<Event>) {
-        if let Err(err) = self.tx.try_send(event) {
-            log::warn!("bridge sdk event queue full/closed: {err}");
-        }
-    }
-
-    fn interest(&self) -> EventInterest {
-        bridge_event_interest()
-    }
 }
 
 struct PairingUiState {
@@ -169,7 +157,9 @@ struct BridgeContext {
     media_cache: MediaCache,
     http_client: Arc<UreqHttpClient>,
     evt_tx: async_channel::Sender<BackendEvent>,
-    sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+    sdk_evt_tx: async_channel::Sender<SdkInput>,
+    stale: StaleLists,
+    lock_read: chat_lock::LockRead,
     bot_handle: Option<BotHandle>,
     client: Option<Arc<Client>>,
     pairing: PairingUiState,
@@ -190,7 +180,7 @@ impl BridgeContext {
         store: UiCacheStore,
         media_cache: MediaCache,
         evt_tx: async_channel::Sender<BackendEvent>,
-        sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+        sdk_evt_tx: async_channel::Sender<SdkInput>,
     ) -> Self {
         Self {
             config,
@@ -199,6 +189,8 @@ impl BridgeContext {
             http_client: Arc::new(UreqHttpClient::new()),
             evt_tx,
             sdk_evt_tx,
+            stale: StaleLists::default(),
+            lock_read: Default::default(),
             bot_handle: None,
             client: None,
             pairing: PairingUiState::default(),
@@ -270,6 +262,7 @@ impl BridgeContext {
                 // A pending phone link can open as soon as the first chat page arrives.
                 self.emit_person_chats().await;
                 self.queue_avatars(&page.chats);
+                self.emit_chat_lock().await;
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
                     archived_count: page.archived_count,
@@ -368,6 +361,7 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        self.lock_read.stop();
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
         }
@@ -378,7 +372,7 @@ impl BridgeContext {
         }
     }
 
-    async fn handle_sdk_event(&mut self, event: Arc<Event>) {
+    async fn apply_sdk_event(&mut self, event: Arc<Event>) {
         if let Some(calls) = &self.calls {
             calls.sdk_event(&event);
         }
@@ -431,6 +425,7 @@ impl BridgeContext {
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
                 self.refresh_own_photo();
                 self.emit_current_chats_page().await;
+                self.read_chat_locks_again().await;
             }
             Event::Disconnected(disc) => {
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
@@ -548,6 +543,7 @@ impl BridgeContext {
             Event::Messages(batch) => {
                 let mut refreshed_chats = false;
                 for inbound in batch.iter() {
+                    self.learn_inbound_addresses(&inbound.info.source).await;
                     let chat_str = inbound.info.source.chat.to_non_ad_string();
                     if chat_str == "status@broadcast" {
                         if let Some(id) = revoked_message_id(inbound.message.get_base_message()) {
@@ -819,7 +815,7 @@ impl BridgeContext {
                     .is_ok()
                 {
                     self.emit_chat_upserted(&chat_id).await;
-                    self.emit_current_chats_page().await;
+                    self.stale.chats = true;
                 }
             }
             Event::PinUpdate(upd) => {
@@ -832,7 +828,7 @@ impl BridgeContext {
                     .is_ok()
                 {
                     self.emit_chat_upserted(&chat_id).await;
-                    self.emit_current_chats_page().await;
+                    self.stale.chats = true;
                 }
             }
             Event::MuteUpdate(upd) => {
@@ -850,18 +846,8 @@ impl BridgeContext {
                     self.emit_chat_upserted(&chat_id).await;
                 }
             }
-            Event::LockChatUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let locked = upd.action.locked.unwrap_or(false);
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.update_chat_lock(&cid, locked))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                }
-            }
+            Event::LockChatUpdate(upd) => self.apply_chat_lock(upd).await,
+            Event::ChatLockSettingsUpdate(upd) => self.apply_chat_lock_settings(upd).await,
             Event::StarUpdate(upd) => {
                 let chat_id = ChatId::new(upd.chat_jid.to_non_ad_string());
                 let starred = upd.action.starred.unwrap_or(false);
@@ -892,7 +878,7 @@ impl BridgeContext {
                     .is_ok()
                 {
                     self.emit_chat_upserted(&chat_id).await;
-                    self.emit_current_chats_page().await;
+                    self.stale.chats = true;
                 }
             }
             Event::DeleteChatUpdate(upd) => {
@@ -904,7 +890,7 @@ impl BridgeContext {
                     .is_ok()
                 {
                     self.emit(BackendEvent::ChatRemoved(chat_id));
-                    self.emit_current_chats_page().await;
+                    self.stale.chats = true;
                 }
             }
             Event::ClearChatUpdate(upd) => {
@@ -943,7 +929,7 @@ impl BridgeContext {
                     .await
                     .is_ok()
                 {
-                    self.emit_current_chats_page().await;
+                    self.stale.chats = true;
                 }
             }
             Event::ContactUpdate(upd) => {
@@ -1092,6 +1078,7 @@ impl BridgeContext {
                 self.shutdown_bot().await;
                 self.start_session().await;
             }
+            BackendCommand::RetryChatLockRead => self.retry_chat_lock_read().await,
             BackendCommand::RequestPairCode { phone_number } => {
                 let Some(client) = self.client.clone() else {
                     self.emit_error(AppError::Pairing("Session not started yet".to_string()));
@@ -1138,6 +1125,7 @@ impl BridgeContext {
                             self.emit_person_chats().await;
                         }
                         self.queue_avatars(&page.chats);
+                        self.emit_chat_lock().await;
                         self.emit(BackendEvent::ChatsLoaded {
                             chats: page.chats,
                             archived_count: page.archived_count,
@@ -2043,7 +2031,7 @@ pub async fn run_bridge(
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
-    let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
+    let (sdk_evt_tx, sdk_evt_rx) = sdk_event_queue();
     let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
@@ -2066,9 +2054,9 @@ pub async fn run_bridge(
                     }
                 }
             }
-            sdk_evt = sdk_evt_rx.recv() => {
-                if let Ok(event) = sdk_evt {
-                    ctx.handle_sdk_event(event).await;
+            input = sdk_evt_rx.recv() => {
+                if let Ok(first) = input {
+                    ctx.drain_sdk_queue(first, &sdk_evt_rx).await;
                 }
             }
         }

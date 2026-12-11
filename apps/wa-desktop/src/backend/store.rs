@@ -20,6 +20,7 @@ use wacore::types::events::LazyHistorySync;
 use waproto::whatsapp as wa;
 
 mod business;
+mod chat_lock;
 mod chat_settings;
 mod extras;
 mod identity;
@@ -29,6 +30,7 @@ mod reactions;
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
 };
+pub(crate) use identity::address_pair;
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
@@ -218,7 +220,6 @@ const SNAPSHOT_CHAT_UPDATE: &str = "
     is_pinned = excluded.is_pinned,
     is_muted = excluded.is_muted,
     mute_until_ts = excluded.mute_until_ts,
-    is_locked = excluded.is_locked,
     unread_count = MAX(chats.unread_count, excluded.unread_count),
     last_message_ts = MAX(chats.last_message_ts, excluded.last_message_ts),
     about_or_description = COALESCE(excluded.about_or_description, chats.about_or_description),
@@ -561,6 +562,7 @@ impl UiCacheStore {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
             })
+            .and_then(|()| conn.batch_execute(chat_lock::CHAT_LOCK_SCHEMA_SQL))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 
@@ -699,7 +701,6 @@ impl UiCacheStore {
         let is_pinned = conv.pinned.unwrap_or(0) > 0;
         let mute_until = conv.mute_end_time.map(|v| v as i64).filter(|&v| v != 0);
         let is_muted = mute_until.is_some();
-        let is_locked = conv.locked.unwrap_or(false);
         let unread_count = conv.unread_count.unwrap_or(0) as i32;
         let conv_ts = conv
             .last_msg_timestamp
@@ -719,11 +720,19 @@ impl UiCacheStore {
         };
 
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            if conv.locked == Some(true) {
+                let aliases: Vec<&str> = [Some(chat_jid), conv.pn_jid.as_deref(), conv.lid_jid.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                chat_lock::history_lock_tx(conn, &aliases)?;
+            }
+
             sql_query(format!(
                 "INSERT INTO chats (
                     jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts,
-                    is_locked, unread_count, last_message_ts, about_or_description, ephemeral_secs
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    unread_count, last_message_ts, about_or_description, ephemeral_secs
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(jid) DO UPDATE SET {on_existing_chat}"
             ))
             .bind::<Text, _>(chat_jid)
@@ -733,12 +742,18 @@ impl UiCacheStore {
             .bind::<Integer, _>(i32::from(is_pinned))
             .bind::<Integer, _>(i32::from(is_muted))
             .bind::<Nullable<BigInt>, _>(mute_until)
-            .bind::<Integer, _>(i32::from(is_locked))
             .bind::<Integer, _>(unread_count)
             .bind::<BigInt, _>(conv_ts)
             .bind::<Nullable<Text>, _>(description)
             .bind::<Nullable<Integer>, _>(ephemeral_secs)
             .execute(conn)?;
+
+            if let Some((lid, pn)) = address_pair(
+                conv.lid_jid.as_deref().unwrap_or(chat_jid),
+                conv.pn_jid.as_deref().unwrap_or(chat_jid),
+            ) {
+                identity::learn_lid_number_tx(conn, lid, pn)?;
+            }
 
             for participant in &conv.participant {
                 let p_jid = participant.user_jid.as_str();
@@ -924,8 +939,8 @@ impl UiCacheStore {
                     last_message_ts, last_message_from_me, last_message_receipt,
                     last_message_media_tag, about_or_description, ephemeral_secs,
                     avatar_path, avatar_id
-             FROM chats
-             WHERE is_archived = ?1
+             FROM chat_view
+             WHERE is_archived = ?1 AND is_locked = 0
                AND (title LIKE ?2 ESCAPE '\\' OR jid LIKE ?2 ESCAPE '\\' OR last_message_preview LIKE ?2 ESCAPE '\\'
                     OR jid IN (SELECT lid_jid FROM lid_numbers WHERE pn_jid LIKE ?2 ESCAPE '\\'))
                {filter_clause}
@@ -941,14 +956,16 @@ impl UiCacheStore {
             .load(&mut conn)
             .map_err(|e| crate::model::AppError::Database(format!("query_chats: {e}")))?;
 
-        let archived_count: i64 =
-            sql_query("SELECT COUNT(*) AS val FROM chats WHERE is_archived = 1")
-                .get_result::<CountRow>(&mut conn)
-                .map_err(|e| crate::model::AppError::Database(format!("archived_count: {e}")))?
-                .val;
+        let archived_count: i64 = sql_query(
+            "SELECT COUNT(*) AS val FROM chat_view WHERE is_archived = 1 AND is_locked = 0",
+        )
+        .get_result::<CountRow>(&mut conn)
+        .map_err(|e| crate::model::AppError::Database(format!("archived_count: {e}")))?
+        .val;
 
         let total_unread: i64 = sql_query(
-            "SELECT COUNT(*) AS val FROM chats WHERE is_archived = 0 AND unread_count > 0",
+            "SELECT COUNT(*) AS val FROM chat_view
+             WHERE is_archived = 0 AND unread_count > 0 AND is_locked = 0",
         )
         .get_result::<CountRow>(&mut conn)
         .map_err(|e| crate::model::AppError::Database(format!("total_unread: {e}")))?
@@ -978,7 +995,7 @@ impl UiCacheStore {
                     last_message_ts, last_message_from_me, last_message_receipt,
                     last_message_media_tag, about_or_description, ephemeral_secs,
                     avatar_path, avatar_id
-             FROM chats WHERE jid = ?1",
+             FROM chat_view WHERE jid = ?1",
         )
         .bind::<Text, _>(chat_id.as_str())
         .get_result::<ChatRow>(&mut conn)
@@ -1091,7 +1108,7 @@ impl UiCacheStore {
                     m.is_edited, m.is_starred, m.is_forwarded, m.quoted_json
              FROM messages m
              LEFT JOIN chats c ON c.jid = m.chat_jid
-             WHERE m.is_starred = 1
+             WHERE m.is_starred = 1 AND m.chat_jid NOT IN (SELECT jid FROM locked_jids)
              ORDER BY m.timestamp DESC, m.id DESC
              LIMIT 200",
         )
@@ -1191,7 +1208,7 @@ impl UiCacheStore {
                         last_message_ts, last_message_from_me, last_message_receipt,
                         last_message_media_tag, about_or_description, ephemeral_secs,
                         avatar_path, avatar_id
-                 FROM chats WHERE jid = ?1",
+                 FROM chat_view WHERE jid = ?1",
             )
             .bind::<Text, _>(chat_jid)
             .get_result(conn)?;
@@ -1404,20 +1421,6 @@ impl UiCacheStore {
             .bind::<Integer, _>(i32::from(pinned))
             .execute(&mut conn)
             .map_err(|e| crate::model::AppError::Database(format!("update_chat_pin: {e}")))?;
-        Ok(())
-    }
-
-    pub fn update_chat_lock(
-        &self,
-        chat_id: &ChatId,
-        locked: bool,
-    ) -> Result<(), crate::model::AppError> {
-        let mut conn = self.conn()?;
-        sql_query("UPDATE chats SET is_locked = ?2 WHERE jid = ?1")
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Integer, _>(i32::from(locked))
-            .execute(&mut conn)
-            .map_err(|e| crate::model::AppError::Database(format!("update_chat_lock: {e}")))?;
         Ok(())
     }
 
@@ -1801,7 +1804,7 @@ impl UiCacheStore {
                     last_message_ts, last_message_from_me, last_message_receipt,
                     last_message_media_tag, about_or_description, ephemeral_secs,
                     avatar_path, avatar_id
-             FROM chats WHERE jid = ?1",
+             FROM chat_view WHERE jid = ?1",
         )
         .bind::<Text, _>(chat_id.as_str())
         .get_result(&mut conn)
@@ -2038,18 +2041,24 @@ impl UiCacheStore {
         )
         .load(&mut conn)
         .map_err(|e| crate::model::AppError::Database(format!("load_communities: {e}")))?;
+        let locked = chat_lock::locked_jids_tx(&mut conn)
+            .map_err(|e| crate::model::AppError::Database(format!("load_communities lock: {e}")))?;
 
         Ok(rows
             .into_iter()
             .map(|r| {
-                let subgroups: Vec<ChatSummary> =
-                    serde_json::from_str(&r.subgroups_json).unwrap_or_default();
+                let (hidden, subgroups): (Vec<ChatSummary>, Vec<ChatSummary>) =
+                    serde_json::from_str::<Vec<ChatSummary>>(&r.subgroups_json)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .partition(|subgroup| locked.contains(&subgroup.id));
                 CommunitySummary {
                     avatar_color_idx: avatar_color_index_for(&r.jid),
                     id: ChatId::new(r.jid),
                     name: Arc::from(r.name),
                     description: r.description,
-                    subgroup_count: r.subgroup_count.max(0) as u32,
+                    subgroup_count: (r.subgroup_count.max(0) as u32)
+                        .saturating_sub(hidden.len() as u32),
                     subgroups,
                 }
             })
@@ -2092,7 +2101,7 @@ impl UiCacheStore {
         let rows: Vec<StatusRow> = sql_query(
             "SELECT id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen, has_media
              FROM statuses
-             WHERE timestamp >= ?1
+             WHERE timestamp >= ?1 AND author_jid NOT IN (SELECT jid FROM locked_jids)
              ORDER BY timestamp DESC
              LIMIT 100",
         )

@@ -168,9 +168,7 @@ struct ConfirmCopy {
 fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
     let title_of = |id| {
         state
-            .chats
-            .iter()
-            .find(|chat| &chat.id == id)
+            .chat(id)
             .map_or("this chat", |chat| chat.title.as_ref())
     };
     match confirmation {

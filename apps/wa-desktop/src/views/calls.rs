@@ -5,6 +5,7 @@ use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::backend::calls::{CallDirection, CallLogEntry, CallOutcome};
 use crate::model::{ChatId, ChatSummary, ThemeMode};
 use crate::state::calls::{CallInfo, CallState, CallsMessage, CallsMode, CallsModel, can_call};
+use crate::state::chat_lock::ChatLock;
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
 use iced::alignment::{Horizontal, Vertical};
@@ -230,15 +231,23 @@ fn actions<'a>(mode: ThemeMode, state: &CallState) -> Vec<Element<'a, CallsMessa
     }
 }
 
-/// The floating call card, or `None` when there is no call.
+/// The floating call card, or `None` when there is no call. Without `chats` the caller stays
+/// unnamed.
 pub fn overlay<'a>(
     model: &'a CallsModel,
     mode: ThemeMode,
-    chats: &'a [ChatSummary],
+    chats: Option<&'a [ChatSummary]>,
 ) -> Option<Element<'a, CallsMessage>> {
     let info = model.state().info()?;
     let p = palette(mode);
-    let who = peer(chats, &info.peer, info.name_hint.as_deref());
+    let who = chats.map_or_else(
+        || Peer {
+            name: "WhatsApp call".to_string(),
+            photo: None,
+            subject: AvatarSubject::of_chat(info.peer.is_group()),
+        },
+        |chats| peer(chats, &info.peer, info.name_hint.as_deref()),
+    );
     let note = matches!(model.state(), CallState::Incoming(_))
         .then(|| limitation(info))
         .flatten()
@@ -348,9 +357,15 @@ pub fn history<'a>(
     model: &'a CallsModel,
     mode: ThemeMode,
     chats: &'a [ChatSummary],
+    lock: &'a ChatLock,
 ) -> Element<'a, CallsMessage> {
     let p = palette(mode);
     let now_secs = wacore::time::now_secs();
+    let mut listed = model
+        .log()
+        .iter()
+        .filter(|entry| !lock.holds(&entry.peer))
+        .peekable();
     let demo_caller = (model.mode() == CallsMode::Demo)
         .then(|| chats.iter().find(|chat| can_call(&chat.id)))
         .flatten();
@@ -369,7 +384,7 @@ pub fn history<'a>(
     .padding(spacing::LG)
     .align_y(Alignment::Center);
 
-    let list: Element<'a, CallsMessage> = if model.log().is_empty() {
+    let list: Element<'a, CallsMessage> = if listed.peek().is_none() {
         container(
             text("No calls yet")
                 .size(typography::CHAT_PREVIEW)
@@ -381,10 +396,7 @@ pub fn history<'a>(
         .into()
     } else {
         scrollable(column(
-            model
-                .log()
-                .iter()
-                .map(|entry| history_row(mode, chats, entry, now_secs)),
+            listed.map(|entry| history_row(mode, chats, entry, now_secs)),
         ))
         .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode))
@@ -409,7 +421,7 @@ mod tests {
     const PEER: &str = "15550100101@s.whatsapp.net";
 
     fn click(model: &CallsModel, label: &str) -> Vec<CallsMessage> {
-        let card = overlay(model, ThemeMode::Dark, &[]).expect("a call card");
+        let card = overlay(model, ThemeMode::Dark, Some(&[])).expect("a call card");
         let mut ui = iced_test::simulator(card);
         ui.click(label).expect("visible control");
         ui.into_messages().collect()
@@ -418,7 +430,7 @@ mod tests {
     #[test]
     fn the_card_offers_the_controls_that_fit_each_stage() {
         let mut model = CallsModel::new(CallsMode::Demo);
-        assert!(overlay(&model, ThemeMode::Dark, &[]).is_none());
+        assert!(overlay(&model, ThemeMode::Dark, Some(&[])).is_none());
 
         model.update(CallsMessage::SimulateIncoming(ChatId::new(PEER)), 0);
         assert_eq!(click(&model, "Accept"), [CallsMessage::Accept]);

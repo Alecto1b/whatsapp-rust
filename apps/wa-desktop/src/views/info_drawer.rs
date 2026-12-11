@@ -763,7 +763,8 @@ fn quick_settings_section<'a>(
     .on_press(Message::ToggleFavoriteChat(chat.id.clone()));
 
     let rows = column![
-        starred_row,
+        // The starred list is outside a locked chat, so going there would lock it again.
+        (!chat.is_locked).then_some(starred_row),
         mute_row,
         disappearing_row,
         encryption_row,

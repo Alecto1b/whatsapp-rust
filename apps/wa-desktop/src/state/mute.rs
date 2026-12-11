@@ -83,10 +83,15 @@ impl AppState {
     /// A chat opened from New chat is not in the list until its first message, yet it can be
     /// muted already.
     fn known_chat_mut(&mut self, chat_id: &ChatId) -> Option<&mut ChatSummary> {
-        self.chats
-            .iter_mut()
-            .chain(self.unlisted_chat.iter_mut())
-            .find(|c| &c.id == chat_id)
+        if self
+            .unlisted_chat
+            .as_ref()
+            .is_some_and(|c| &c.id == chat_id)
+            && self.chats.iter().all(|c| &c.id != chat_id)
+        {
+            return self.unlisted_chat.as_mut();
+        }
+        self.chat_mut(chat_id)
     }
 
     fn apply_mute(&mut self, chat_id: ChatId, mute: ChatMute) {

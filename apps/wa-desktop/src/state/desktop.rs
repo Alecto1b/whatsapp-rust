@@ -257,7 +257,7 @@ impl AppState {
 
     /// A known chat opens directly; any other number starts a new contact with it filled in.
     fn open_pending_link(&mut self) -> Task<Message> {
-        if self.chats.is_empty() {
+        if !self.has_chats() || self.chats_withheld() {
             return Task::none();
         }
         let Some(phone) = self.desktop.pending_link.take() else {
@@ -265,7 +265,7 @@ impl AppState {
         };
         let number = phone.chat_id();
         let chat_id = self.chat_of_person(number.clone());
-        if self.chats.iter().any(|chat| chat.id == chat_id) {
+        if self.chats.iter().any(|chat| chat.id == chat_id) || self.chat_lock.holds(&chat_id) {
             return self.update(Message::SelectChat(chat_id));
         }
         if chat_id != number {
@@ -293,6 +293,7 @@ impl AppState {
             WindowChange::Closed => {
                 self.desktop.window = None;
                 self.handle_window_focus(false);
+                self.lock_chats_again();
                 match self.desktop.host {
                     TrayHost::Present => Task::none(),
                     TrayHost::Starting | TrayHost::Missing => self.quit(),
@@ -315,6 +316,7 @@ impl AppState {
         };
         self.save_window_prefs();
         self.handle_window_focus(false);
+        self.lock_chats_again();
         window::close(id)
     }
 
@@ -348,7 +350,7 @@ impl AppState {
 
     fn tray_model(&self) -> TrayModel {
         TrayModel {
-            unread_chats: self.total_unread,
+            unread_chats: self.badge_count(),
             window_visible: self.desktop.window.is_some(),
         }
     }
@@ -532,6 +534,33 @@ mod tests {
         let dir = temp_dir("desktop_link_known");
         let state = boot(dir.clone(), true, link("https://wa.me/15550100101"));
         assert!(visible(&state));
+        assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_MAYA)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_followed_before_the_account_locks_are_known_opens_once_they_are() {
+        let dir = temp_dir("desktop_link_withheld");
+        let mut state = launch(dir.clone(), false);
+        state.handle_close_active_chat();
+        state.chat_lock = crate::state::chat_lock::ChatLock::for_mode(DemoMode::Live);
+
+        act(
+            &mut state,
+            DesktopAction::Launched(link("https://wa.me/15550100101")),
+        );
+        assert_eq!(state.active_chat_id, None);
+
+        let snapshot = crate::backend::chat_lock::ChatLockSnapshot {
+            check: crate::backend::chat_lock::LockCheck::Verified,
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::BackendEvent(Box::new(crate::model::BackendEvent::ChatLockChanged(
+                Box::new(snapshot),
+            ))),
+        );
         assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_MAYA)));
         let _ = std::fs::remove_dir_all(dir);
     }

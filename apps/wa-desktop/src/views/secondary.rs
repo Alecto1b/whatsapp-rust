@@ -32,6 +32,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         | NavTab::Archived
         | NavTab::NewChat
         | NavTab::Media
+        | NavTab::LockedChats
         | NavTab::Settings => status_view(state),
     }
 }

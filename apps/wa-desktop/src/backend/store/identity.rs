@@ -1,4 +1,6 @@
-use super::{ContactInfoRow, TextRow, UiCacheStore, fallback_display_name, phone_display_from_jid};
+use super::{
+    ContactInfoRow, TextRow, UiCacheStore, chat_lock, fallback_display_name, phone_display_from_jid,
+};
 use crate::model::{AppError, ChatId, PeerIdentity, UiMessage};
 use crate::phone::is_phone_number;
 use diesel::prelude::*;
@@ -36,6 +38,38 @@ struct TitleRow {
     jid: String,
     #[diesel(sql_type = Text)]
     title: String,
+}
+
+/// The `(lid, number)` pair two addresses of one person make, given in either order.
+pub(crate) fn address_pair<'a>(first: &'a str, second: &'a str) -> Option<(&'a str, &'a str)> {
+    let hidden = |jid: &str| jid.ends_with("@lid");
+    let number = |jid: &str| jid.ends_with("@s.whatsapp.net");
+    if hidden(first) && number(second) {
+        return Some((first, second));
+    }
+    (hidden(second) && number(first)).then_some((second, first))
+}
+
+/// Records the number behind a hidden identifier and renames its chats, answering whether
+/// that was news.
+pub(super) fn learn_lid_number_tx(
+    conn: &mut SqliteConnection,
+    lid: &str,
+    pn: &str,
+) -> QueryResult<bool> {
+    let news = sql_query(
+        "INSERT INTO lid_numbers (lid_jid, pn_jid) VALUES (?1, ?2)
+         ON CONFLICT(lid_jid) DO UPDATE SET pn_jid = excluded.pn_jid
+         WHERE lid_numbers.pn_jid != excluded.pn_jid",
+    )
+    .bind::<Text, _>(lid)
+    .bind::<Text, _>(pn)
+    .execute(conn)?
+        > 0;
+    if news {
+        retitle_contact_chats_tx(conn, pn)?;
+    }
+    Ok(news)
 }
 
 pub(super) struct Peer {
@@ -351,6 +385,8 @@ impl UiCacheStore {
                  SELECT jid FROM chats
                  UNION SELECT sender_jid FROM messages
                  UNION SELECT participant_jid FROM group_participants
+                 UNION SELECT jid FROM chat_locks
+                 UNION SELECT author_jid FROM statuses
              )
              WHERE jid LIKE '%@lid' AND jid NOT IN (SELECT lid_jid FROM lid_numbers)
              ORDER BY jid",
@@ -358,6 +394,24 @@ impl UiCacheStore {
         .load(&mut conn)
         .map_err(|e| AppError::Database(format!("unmapped_lid_jids: {e}")))?;
         Ok(rows.into_iter().map(|row| row.val).collect())
+    }
+
+    /// Records pairs learned from live traffic, answering whether one of them changed which
+    /// addresses are locked.
+    pub fn learn_addresses(&self, pairs: &[(String, String)]) -> Result<bool, AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            pairs.iter().try_fold(false, |moved, (lid, pn)| {
+                let covered = |conn: &mut SqliteConnection| {
+                    chat_lock::locked_jids_tx(conn)
+                        .map(|jids| [lid, pn].map(|jid| jids.contains(&ChatId::new(jid.as_str()))))
+                };
+                let before = covered(conn)?;
+                let news = learn_lid_number_tx(conn, lid, pn)?;
+                Ok(moved || (news && covered(conn)? != before))
+            })
+        })
+        .map_err(|e| AppError::Database(format!("learn_addresses: {e}")))
     }
 
     /// Takes `(lid_jid, pn_jid)` pairs and renames the chats they identify.

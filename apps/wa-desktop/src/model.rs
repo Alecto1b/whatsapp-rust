@@ -58,6 +58,8 @@ pub enum NavTab {
     Settings,
     NewChat,
     Media,
+    /// The drawer behind the Locked chats row, open only while unlocked.
+    LockedChats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -682,6 +684,7 @@ pub enum AppError {
 pub enum BackendCommand {
     StartSession,
     Reconnect,
+    RetryChatLockRead,
     RequestPairCode {
         phone_number: String,
     },
@@ -840,6 +843,9 @@ pub enum BackendEvent {
     },
     ChatUpserted(Box<ChatSummary>),
     ChatRemoved(ChatId),
+    ChatLockChanged(Box<crate::backend::chat_lock::ChatLockSnapshot>),
+    /// The account's locks could not be checked, and no snapshot may be there to say so.
+    ChatLockCheckFailed,
     MessagesLoaded {
         chat_id: ChatId,
         messages: Vec<UiMessage>,

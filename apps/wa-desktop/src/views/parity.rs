@@ -1,15 +1,19 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::chat_lock::{
+    ChatLockSettings, ChatLockSnapshot, CodeEncoding, LockCheck, SecretCode,
+};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
-    ThemeMode, UiMessage,
+    AuthState, BackendEvent, ChatId, ChatSummary, LinkPreview, MediaAttachment, MediaBadge,
+    MediaDownloadState, MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus,
+    RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
+use crate::state::chat_lock::ChatLockAction;
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
@@ -19,6 +23,7 @@ use crate::state::{AppState, Message};
 use crate::theme::{UI_FONT, UI_FONT_FILES};
 use iced_test::Simulator;
 use image::imageops::{self, FilterType};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -659,6 +664,97 @@ fn render_parity_snapshots_timeline_cues() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+    }
+}
+
+fn lock_demo_chats(state: &mut AppState, ids: &[&str], has_code: bool) {
+    let jids: HashSet<ChatId> = ids.iter().map(|id| ChatId::from(*id)).collect();
+    let chats = state
+        .chats
+        .iter()
+        .filter(|chat| jids.contains(&chat.id))
+        .map(|chat| ChatSummary {
+            is_locked: true,
+            ..chat.clone()
+        })
+        .collect();
+    let secret_code = has_code.then(|| SecretCode {
+        encoding: CodeEncoding::Utf8,
+        iterations: std::num::NonZeroU32::MIN,
+        salt: Vec::new(),
+        digest: Vec::new(),
+    });
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+            check: LockCheck::Verified,
+            chats,
+            jids,
+            settings: ChatLockSettings {
+                hide_entry: false,
+                secret_code,
+            },
+        })),
+    )));
+}
+
+fn answer_code(state: &mut AppState, matches: bool) {
+    let code = "0000".to_string();
+    for action in [
+        ChatLockAction::CodeChanged(code.clone()),
+        ChatLockAction::CodeChecked { code, matches },
+    ] {
+        let _ = state.update(Message::ChatLock(action));
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_locked_chats_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let locked = [CHAT_CLARA, CHAT_MAYA];
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let save = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let mut state = sized_demo_state("parity_locked", theme, false, size);
+        lock_demo_chats(&mut state, &locked, true);
+        save(&state, "locked_row");
+
+        let _ = state.update(Message::ChatLock(ChatLockAction::OpenFolder));
+        save(&state, "locked_enter_code");
+        answer_code(&mut state, false);
+        save(&state, "locked_wrong_code");
+        answer_code(&mut state, true);
+        save(&state, "locked_drawer");
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        save(&state, "locked_drawer_chat");
+
+        let mut state = sized_demo_state("parity_locked_setup", theme, false, size);
+        lock_demo_chats(&mut state, &locked, false);
+        let _ = state.update(Message::ChatLock(ChatLockAction::OpenFolder));
+        save(&state, "locked_setup_code");
+
+        let mut state = sized_demo_state("parity_lock_check", theme, false, size);
+        for (name, check) in [
+            ("lock_checking", LockCheck::Checking),
+            ("lock_check_failed", LockCheck::Failed),
+        ] {
+            let snapshot = ChatLockSnapshot {
+                check,
+                ..Default::default()
+            };
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::ChatLockChanged(Box::new(snapshot)),
+            )));
+            save(&state, name);
+        }
     }
 }
 

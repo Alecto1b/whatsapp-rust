@@ -83,7 +83,7 @@ pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'
     let chosen = picker
         .selected
         .iter()
-        .filter_map(|jid| state.library.contacts.iter().find(|c| &c.jid == jid))
+        .filter_map(|jid| state.listed_contacts().find(|c| &c.jid == jid))
         .map(|contact| contact.name.as_ref())
         .collect();
 

@@ -15,6 +15,8 @@ mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
 pub mod info_drawer;
+mod lock_check;
+mod locked_chats;
 mod media_panel;
 mod media_viewer;
 mod menus;
@@ -38,7 +40,7 @@ mod status_compose;
 pub(crate) mod test_support;
 mod video_viewer;
 
-use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
+use crate::model::{Confirmation, MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, UI_FONT, icon, layout, palette, spacing, styles, typography};
 use crate::timefmt;
@@ -60,7 +62,10 @@ pub(super) const FONT_BOLD: Font = Font {
 };
 
 pub fn root(state: &AppState) -> Element<'_, Message> {
-    let shell = shows_shell(&state.auth, !state.chats.is_empty());
+    let shell = shows_shell(&state.auth, state.has_chats());
+    if shell && state.chats_withheld() {
+        return withheld(state);
+    }
     let base: Element<'_, Message> = if shell {
         authenticated_shell(state)
     } else {
@@ -90,6 +95,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
             .confirm
             .as_ref()
             .map(|confirmation| scrimmed(state, overlays::confirm_dialog(state, confirmation))),
+        locked_chats::prompt(state).map(|layer| scrimmed(state, layer)),
     ]
     .into_iter()
     .flatten()
@@ -99,7 +105,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .as_deref()
         .map(|message| overlays::toast(mode, message));
 
-    let call = calls::overlay(&state.calls, mode, &state.chats)
+    let call = calls::overlay(&state.calls, mode, Some(&state.chats))
         .map(|card| card.map(Message::Calls))
         .filter(|_| shell);
 
@@ -108,6 +114,31 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// The window while the account's locks are unknown: no chat, and nobody named anywhere.
+fn withheld(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let logout = state
+        .confirm
+        .as_ref()
+        .filter(|confirmation| **confirmation == Confirmation::Logout)
+        .map(|confirmation| scrimmed(state, overlays::confirm_dialog(state, confirmation)));
+    let call = calls::overlay(&state.calls, mode, None).map(|card| card.map(Message::Calls));
+    let toast = state
+        .toast_error
+        .as_deref()
+        .map(|message| overlays::toast(mode, message));
+
+    stack(
+        std::iter::once(lock_check::view(state))
+            .chain(logout)
+            .chain(call)
+            .chain(toast),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// A modal layer zooming in over a scrim that fades in first.
@@ -146,9 +177,12 @@ fn main_pane(state: &AppState) -> Element<'_, Message> {
             "Groups that belong to your communities appear in the list.",
         )),
         NavTab::Settings => Some((Icon::Settings, "Settings", "")),
-        NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media => {
-            None
-        }
+        NavTab::Chats
+        | NavTab::Archived
+        | NavTab::Starred
+        | NavTab::NewChat
+        | NavTab::Media
+        | NavTab::LockedChats => None,
     };
 
     if state.nav_tab == NavTab::Channels
@@ -244,7 +278,9 @@ fn authenticated_shell(state: &AppState) -> Element<'_, Message> {
         }
         ShellBreakpoint::Narrow => {
             let show_conversation = match state.nav_tab {
-                NavTab::Chats | NavTab::Archived => state.active_chat_id.is_some(),
+                NavTab::Chats | NavTab::Archived | NavTab::LockedChats => {
+                    state.active_chat_id.is_some()
+                }
                 NavTab::Channels => state.library.channel_feed.is_some(),
                 NavTab::Calls
                 | NavTab::Status
@@ -282,9 +318,14 @@ fn left_panel(state: &AppState, width: Length) -> Element<'_, Message> {
     let content = match state.nav_tab {
         NavTab::Chats | NavTab::Archived => chat_list::view(state),
         NavTab::NewChat => new_chat::view(state),
-        NavTab::Calls => {
-            calls::history(&state.calls, state.theme_mode, &state.chats).map(Message::Calls)
-        }
+        NavTab::LockedChats => locked_chats::drawer(state),
+        NavTab::Calls => calls::history(
+            &state.calls,
+            state.theme_mode,
+            &state.chats,
+            &state.chat_lock,
+        )
+        .map(Message::Calls),
         NavTab::Status | NavTab::Communities | NavTab::Starred => secondary::view(state),
         NavTab::Channels => channels::panel(state),
         NavTab::Media => media_panel::pane(state),
