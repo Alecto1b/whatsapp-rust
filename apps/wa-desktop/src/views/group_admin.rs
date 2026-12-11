@@ -74,7 +74,9 @@ pub(super) fn member_actions<'a>(
             Message::Groups(GroupAction::OpenInvite),
         )
     });
-    (add.is_some() || invite.is_some()).then(|| column![].push(add).push(invite).into())
+    let pending = super::group_requests::entry_row(state, details);
+    (add.is_some() || invite.is_some())
+        .then(|| column![].push(add).push(invite).push(pending).into())
 }
 
 /// A member row that opens WhatsApp Web's participant menu, offering only what this account may do.
@@ -224,6 +226,9 @@ fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, M
                     "Make group admin",
                 ),
             }
+        }
+        GroupConfirm::RemoveIcon { .. } => {
+            ("Remove this group's icon?".to_string(), None, "Remove")
         }
         GroupConfirm::ResetInvite { chat_id } => (
             format!(

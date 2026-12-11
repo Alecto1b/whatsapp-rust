@@ -287,6 +287,24 @@ impl UiCacheStore {
         phone_jid_tx(&mut conn, jid).map_err(|e| AppError::Database(format!("phone_jid_of: {e}")))
     }
 
+    /// Each person as a list names them: the saved or business name, else the number,
+    /// with the profile name of someone who has neither.
+    pub fn name_people(&self, jids: &[String]) -> Result<Vec<(String, Option<String>)>, AppError> {
+        let mut conn = self.conn()?;
+        jids.iter()
+            .map(|jid| {
+                let peer = peer_tx(&mut conn, jid)?;
+                let push_name = peer.identity.tilde_name().map(str::to_string);
+                let name = peer
+                    .name
+                    .or(peer.phone)
+                    .unwrap_or_else(|| fallback_display_name(jid));
+                Ok((name, push_name))
+            })
+            .collect::<QueryResult<Vec<_>>>()
+            .map_err(|e| AppError::Database(format!("name_people: {e}")))
+    }
+
     pub fn label_group_sender(&self, message: UiMessage) -> Result<UiMessage, AppError> {
         let mut conn = self.conn()?;
         label_group_sender_tx(&mut conn, message)
@@ -490,6 +508,24 @@ mod tests {
 
     fn save_name(store: &UiCacheStore, full: Option<&str>, push: Option<&str>) {
         store.upsert_contact(PN, full, None, push).expect("contact");
+    }
+
+    #[test]
+    fn people_are_listed_by_saved_name_else_number_with_the_profile_name() {
+        let store = UiCacheStore::open_in_memory().expect("store");
+        let lids = [LID.to_string()];
+        map(&store);
+        save_name(&store, None, Some("Ally"));
+        assert_eq!(
+            store.name_people(&lids).expect("names"),
+            [(number(), Some("Ally".to_string()))]
+        );
+
+        save_name(&store, Some("Alice Example"), Some("Ally"));
+        assert_eq!(
+            store.name_people(&lids).expect("names"),
+            [("Alice Example".to_string(), None)]
+        );
     }
 
     #[test]

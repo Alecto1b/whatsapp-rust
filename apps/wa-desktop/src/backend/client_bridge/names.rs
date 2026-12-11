@@ -125,11 +125,16 @@ impl BridgeContext {
 
     /// Copies the library's LID mappings into the UI cache so chats get names.
     pub(super) async fn learn_lid_numbers(&self) -> Result<(), AppError> {
+        let unmapped = self.with_store(|store| store.unmapped_lid_jids()).await?;
+        self.learn_numbers_of(unmapped).await
+    }
+
+    /// Records the numbers of hidden ids the library already knows.
+    pub(super) async fn learn_numbers_of(&self, lids: Vec<String>) -> Result<(), AppError> {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        let unmapped = self.with_store(|store| store.unmapped_lid_jids()).await?;
-        let pairs: Vec<(String, String)> = futures::stream::iter(unmapped)
+        let pairs: Vec<(String, String)> = futures::stream::iter(lids)
             .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
             .collect()
             .await;

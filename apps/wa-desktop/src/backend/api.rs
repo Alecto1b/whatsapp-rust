@@ -322,6 +322,44 @@ pub enum GroupCommand {
         setting: GroupSetting,
         on: bool,
     },
+    /// `None` removes the icon.
+    SetIcon {
+        chat_id: ChatId,
+        path: Option<PathBuf>,
+    },
+    LoadJoinRequests {
+        chat_id: ChatId,
+    },
+    AnswerJoinRequest {
+        chat_id: ChatId,
+        member: ChatId,
+        approve: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub member: ChatId,
+    /// The saved or business name, else the number.
+    pub name: Arc<str>,
+    pub push_name: Option<Arc<str>>,
+    pub requested_at: Option<i64>,
+}
+
+/// Why a join request was not answered, with the server's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinRequestError {
+    /// The request was accepted by the server and refused for this person.
+    Person(u16),
+    /// The whole request was refused for the group.
+    Group(u16),
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconError {
+    TooSmall,
+    Failed,
 }
 
 /// The switches of WhatsApp Web's Group permissions drawer. The first three grant members a
@@ -383,6 +421,8 @@ pub struct GroupControls {
     pub announce: bool,
     pub approval: bool,
     pub members_can_add: bool,
+    /// A community's announcement group, whose icon is the community's.
+    pub community_announcements: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,6 +435,21 @@ pub enum GroupEvent {
     Controls {
         chat_id: ChatId,
         controls: GroupControls,
+    },
+    IconAnswered {
+        chat_id: ChatId,
+        removed: bool,
+        result: Result<(), IconError>,
+    },
+    JoinRequestsLoaded {
+        chat_id: ChatId,
+        requests: Result<Vec<JoinRequest>, String>,
+    },
+    JoinRequestAnswered {
+        chat_id: ChatId,
+        member: ChatId,
+        approve: bool,
+        result: Result<(), JoinRequestError>,
     },
     InviteLink {
         chat_id: ChatId,

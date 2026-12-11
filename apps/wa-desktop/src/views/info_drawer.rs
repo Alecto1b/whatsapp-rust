@@ -50,6 +50,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Encryption => super::encryption_drawer::view(state),
         RightDrawerMode::GroupInvite => super::group_info::invite_drawer(state),
         RightDrawerMode::GroupPermissions => super::group_permissions::drawer(state),
+        RightDrawerMode::GroupRequests => super::group_requests::drawer(state),
     };
 
     container(body)
@@ -372,6 +373,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
             details,
             is_group,
             group_details.and_then(|d| super::group_info::subject_title(state, d)),
+            group_details.map(|d| super::group_icon::hero_photo(state, chat, d)),
         ),
         section_gap(mode),
         match group_details {
@@ -417,6 +419,7 @@ fn profile_hero_section<'a>(
     details: Option<&'a ChatDetails>,
     is_group: bool,
     title_override: Option<Element<'a, Message>>,
+    photo_override: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let title = details.map_or(chat.title.as_ref(), |d| d.title.as_ref());
@@ -446,12 +449,14 @@ fn profile_hero_section<'a>(
         peer_line(chat, title, &phone).unwrap_or_default()
     };
 
-    let hero_avatar = avatar(
-        mode,
-        AvatarSubject::of_summary(chat),
-        chat.avatar_path.as_deref(),
-        layout::AVATAR_HERO,
-    );
+    let hero_avatar = photo_override.unwrap_or_else(|| {
+        avatar(
+            mode,
+            AvatarSubject::of_summary(chat),
+            chat.avatar_path.as_deref(),
+            layout::AVATAR_HERO,
+        )
+    });
 
     let title_line = title_override.unwrap_or_else(|| {
         text(title)

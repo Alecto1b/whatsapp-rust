@@ -77,6 +77,7 @@ pub enum Popup {
     ListChipMenu(Arc<str>),
     /// A group participant's menu in the info drawer, by participant address.
     ParticipantMenu(Arc<str>),
+    GroupIconMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +168,7 @@ pub enum RightDrawerMode {
     Encryption,
     GroupInvite,
     GroupPermissions,
+    GroupRequests,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

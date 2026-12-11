@@ -319,23 +319,57 @@ impl MediaCache {
         })
     }
 
-    pub fn avatar_path(&self, chat_id: &ChatId) -> PathBuf {
-        self.avatars_dir
-            .join(format!("{}.png", sanitize_key(chat_id.as_str())))
+    /// Named after the picture as well as the chat, because the renderer caches
+    /// images by path and would keep showing a replaced photo.
+    fn avatar_path(&self, chat_id: &ChatId, picture_id: &str) -> PathBuf {
+        self.avatars_dir.join(format!(
+            "{}.{}.png",
+            sanitize_key(chat_id.as_str()),
+            sanitize_key(picture_id)
+        ))
+    }
+
+    /// The photo kept for each of `ids`, reading the folder once.
+    pub fn cached_avatars(&self, ids: Vec<ChatId>) -> Vec<(ChatId, Option<PathBuf>)> {
+        let kept: HashMap<String, PathBuf> = std::fs::read_dir(&self.avatars_dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                Some((avatar_stem(&path)?.to_string(), path))
+            })
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                let path = kept.get(&sanitize_key(id.as_str())).cloned();
+                (id, path)
+            })
+            .collect()
+    }
+
+    pub fn forget_avatar(&self, chat_id: &ChatId) {
+        remove_pictures(&self.avatars_dir, &sanitize_key(chat_id.as_str()), None);
     }
 
     pub async fn store_avatar_bytes(
         &self,
         chat_id: &ChatId,
+        picture_id: &str,
         raw_bytes: Vec<u8>,
     ) -> Result<PathBuf, AppError> {
-        let dest = self.avatar_path(chat_id);
+        let dest = self.avatar_path(chat_id, picture_id);
         let dest_clone = dest.clone();
+        let stem = sanitize_key(chat_id.as_str());
+        let dir = self.avatars_dir.clone();
         let lru = Arc::clone(&self.lru);
         let key = MediaCacheKey::Avatar(chat_id.clone());
 
         let (width, height, rgba) = tokio::task::spawn_blocking(move || {
-            downscale_bytes_to_png(&raw_bytes, &dest_clone, AVATAR_MAX_DIM, AVATAR_MAX_DIM)
+            let saved =
+                downscale_bytes_to_png(&raw_bytes, &dest_clone, AVATAR_MAX_DIM, AVATAR_MAX_DIM)?;
+            remove_pictures(&dir, &stem, Some(&dest_clone));
+            Ok::<_, AppError>(saved)
         })
         .await
         .map_err(|e| AppError::Media(format!("avatar resize join error: {e}")))??;
@@ -468,6 +502,26 @@ fn downscale_bytes_to_png(
     Ok((w, h, rgba.into_raw()))
 }
 
+/// The chat part of an avatar file name.
+fn avatar_stem(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.split('.').next()
+}
+
+fn remove_pictures(dir: &Path, stem: &str, keep: Option<&Path>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| Some(path.as_path()) != keep && avatar_stem(path) == Some(stem))
+        .for_each(|path| {
+            if let Err(err) = std::fs::remove_file(&path) {
+                log::debug!("old avatar not removed: {err}");
+            }
+        });
+}
+
 fn sanitize_key(raw: &str) -> String {
     raw.chars()
         .map(|c| {
@@ -574,6 +628,38 @@ mod tests {
         );
         assert!(!oversized);
         assert!(lru.stats().used_bytes <= 64 * 1024);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_avatar_gets_a_new_path_and_leaves_no_old_file() {
+        let cache = MediaCache::new(&crate::backend::test_support::temp_dir("avatar-replace"))
+            .expect("cache");
+        let group = ChatId::new("120363000000000001@g.us");
+        let other = ChatId::new("120363000000000002@g.us");
+        let png = || {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgba8(4, 4)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .expect("png");
+            bytes.into_inner()
+        };
+        let kept = |id: &ChatId| cache.cached_avatars(vec![id.clone()]).remove(0).1;
+
+        let first = cache.store_avatar_bytes(&group, "111", png()).await;
+        let neighbour = cache.store_avatar_bytes(&other, "111", png()).await;
+        let second = cache.store_avatar_bytes(&group, "222", png()).await;
+        let (first, neighbour, second) = (
+            first.expect("first"),
+            neighbour.expect("neighbour"),
+            second.expect("second"),
+        );
+
+        assert_ne!(first, second);
+        assert!(!first.exists());
+        assert_eq!(kept(&group), Some(second));
+        cache.forget_avatar(&group);
+        assert_eq!(kept(&group), None);
+        assert_eq!(kept(&other), Some(neighbour));
     }
 
     #[test]

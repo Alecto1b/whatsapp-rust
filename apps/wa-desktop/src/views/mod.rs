@@ -15,8 +15,10 @@ mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
 mod group_admin;
+mod group_icon;
 mod group_info;
 mod group_permissions;
+pub(crate) mod group_requests;
 pub mod info_drawer;
 mod media_panel;
 mod media_viewer;
@@ -635,6 +637,7 @@ mod tests {
                     RightDrawerMode::Encryption,
                     RightDrawerMode::GroupInvite,
                     RightDrawerMode::GroupPermissions,
+                    RightDrawerMode::GroupRequests,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [

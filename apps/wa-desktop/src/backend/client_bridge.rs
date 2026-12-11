@@ -31,8 +31,10 @@ use whatsapp_rust::{
 mod account;
 mod avatars;
 mod dispatch;
+mod group_icon;
 mod groups;
 mod inbound;
+mod join_requests;
 mod media_job;
 #[cfg(test)]
 mod media_job_tests;
@@ -1063,10 +1065,14 @@ impl BridgeContext {
         let ephemeral_secs = meta.ephemeral.as_ref().and_then(|e| e.expiration);
         let controls = groups::group_controls(&meta, &[client.pn(), client.lid()]);
         let can_change_settings = !controls.locked || controls.i_am_admin;
+        let reviews_joiners = controls.i_am_admin && controls.approval;
         self.emit_group(crate::backend::api::GroupEvent::Controls {
             chat_id: chat_id.clone(),
             controls,
         });
+        if reviews_joiners {
+            self.publish_join_requests(group_jid, chat_id).await;
+        }
 
         let store = self.store.clone();
         let cid = chat_id.clone();

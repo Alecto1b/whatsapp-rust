@@ -102,6 +102,7 @@ impl AppState {
                 change,
             } => self.apply_member_change(chat_id, member, &name, change),
             GroupConfirm::ResetInvite { chat_id } => self.reset_invite_link(chat_id),
+            GroupConfirm::RemoveIcon { chat_id } => self.remove_group_icon(chat_id),
         }
     }
 
