@@ -31,6 +31,7 @@ mod reactions;
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
 };
+pub use identity::Requester;
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };

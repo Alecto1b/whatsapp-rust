@@ -1,10 +1,24 @@
 use super::BridgeContext;
 use super::dispatch::{parse_jid, protocol_failed};
 use crate::backend::api::{GroupEvent, JoinRequest, JoinRequestError};
+use crate::backend::store::Requester;
 use crate::model::{AppError, ChatId};
 use std::sync::Arc;
 use wacore_binary::Jid;
-use whatsapp_rust::{GroupError, IqError, MembershipRequest, ParticipantChangeResponse};
+use whatsapp_rust::{GroupError, IdentifiedMembershipRequest, IqError, ParticipantChangeResponse};
+
+fn requester(pending: &IdentifiedMembershipRequest) -> Requester {
+    let jid = &pending.request.jid;
+    Requester {
+        jid: jid.to_non_ad_string(),
+        number: pending
+            .phone_number
+            .as_ref()
+            .filter(|number| jid.is_lid() && number.is_pn())
+            .map(Jid::to_non_ad_string),
+        username: pending.username.clone(),
+    }
+}
 
 fn refusal(error: GroupError) -> JoinRequestError {
     log::warn!("join request not answered: {error}");
@@ -39,35 +53,33 @@ impl BridgeContext {
     }
 
     async fn join_requests(&self, group: &Jid) -> Result<Vec<JoinRequest>, AppError> {
-        let pending: Vec<MembershipRequest> = self
+        let pending: Vec<IdentifiedMembershipRequest> = self
             .connected()?
             .groups()
-            .get_membership_requests(group.clone())
+            .get_identified_membership_requests(group.clone())
             .await
             .map_err(protocol_failed)?;
+        let asked: Vec<Requester> = pending.iter().map(requester).collect();
         let hidden = pending
             .iter()
-            .filter(|request| request.jid.is_lid())
-            .map(|request| request.jid.to_non_ad_string())
+            .filter(|pending| pending.request.jid.is_lid() && pending.phone_number.is_none())
+            .map(|pending| pending.request.jid.to_non_ad_string())
             .collect();
         self.learn_numbers_of(hidden).await?;
-        let jids: Vec<String> = pending
-            .iter()
-            .map(|request| request.jid.to_non_ad_string())
-            .collect();
-        let asked = jids.clone();
         let names = self
-            .with_store(move |store| store.name_people(&asked))
+            .with_store(move |store| store.name_requesters(&asked))
             .await?;
         Ok(pending
             .iter()
-            .zip(jids)
             .zip(names)
-            .map(|((request, jid), (name, push_name))| JoinRequest {
-                member: ChatId::new(jid),
+            .map(|(pending, (name, push_name))| JoinRequest {
+                member: ChatId::new(pending.request.jid.to_non_ad_string()),
                 name: Arc::from(name),
                 push_name: push_name.map(Arc::from),
-                requested_at: request.request_time.and_then(|at| i64::try_from(at).ok()),
+                requested_at: pending
+                    .request
+                    .request_time
+                    .and_then(|at| i64::try_from(at).ok()),
             })
             .collect())
     }

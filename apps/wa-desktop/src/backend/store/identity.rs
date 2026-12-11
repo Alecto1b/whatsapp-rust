@@ -38,6 +38,13 @@ struct TitleRow {
     title: String,
 }
 
+pub struct Requester {
+    pub jid: String,
+    /// The phone-number address the server sent beside a hidden id.
+    pub number: Option<String>,
+    pub username: Option<String>,
+}
+
 pub(super) struct Peer {
     pub(super) identity: PeerIdentity,
     /// The name that stands as a title: saved, or else verified business.
@@ -289,20 +296,35 @@ impl UiCacheStore {
 
     /// Each person as a list names them: the saved or business name, else the number,
     /// with the profile name of someone who has neither.
-    pub fn name_people(&self, jids: &[String]) -> Result<Vec<(String, Option<String>)>, AppError> {
+    /// Who asked to join, as `(name, push name)`, keeping the numbers that came with
+    /// hidden ids. A hidden id is never shown as if it were a number.
+    pub fn name_requesters(
+        &self,
+        requesters: &[Requester],
+    ) -> Result<Vec<(String, Option<String>)>, AppError> {
+        let numbers: Vec<(String, String)> = requesters
+            .iter()
+            .filter_map(|requester| Some((requester.jid.clone(), requester.number.clone()?)))
+            .collect();
+        if !numbers.is_empty() {
+            self.save_lid_numbers(&numbers)?;
+        }
         let mut conn = self.conn()?;
-        jids.iter()
-            .map(|jid| {
+        requesters
+            .iter()
+            .map(|requester| {
+                let jid = &requester.jid;
                 let peer = peer_tx(&mut conn, jid)?;
                 let push_name = peer.identity.tilde_name().map(str::to_string);
                 let name = peer
                     .name
                     .or(peer.phone)
-                    .unwrap_or_else(|| fallback_display_name(jid));
+                    .or_else(|| requester.username.as_ref().map(|name| format!("@{name}")))
+                    .unwrap_or_else(|| "Unknown user".to_string());
                 Ok((name, push_name))
             })
             .collect::<QueryResult<Vec<_>>>()
-            .map_err(|e| AppError::Database(format!("name_people: {e}")))
+            .map_err(|e| AppError::Database(format!("name_requesters: {e}")))
     }
 
     pub fn label_group_sender(&self, message: UiMessage) -> Result<UiMessage, AppError> {
@@ -436,7 +458,7 @@ struct PersonChatRow {
 
 #[cfg(test)]
 mod tests {
-    use crate::backend::store::{UiCacheStore, phone_display_from_jid};
+    use crate::backend::store::{Requester, UiCacheStore, phone_display_from_jid};
     use crate::model::{
         ChatFilter, ChatId, MessageContent, PeerIdentity, ReceiptStatus, UiMessage,
     };
@@ -513,19 +535,42 @@ mod tests {
     #[test]
     fn people_are_listed_by_saved_name_else_number_with_the_profile_name() {
         let store = UiCacheStore::open_in_memory().expect("store");
-        let lids = [LID.to_string()];
+        let lids = [requester(None, None)];
         map(&store);
         save_name(&store, None, Some("Ally"));
         assert_eq!(
-            store.name_people(&lids).expect("names"),
+            store.name_requesters(&lids).expect("names"),
             [(number(), Some("Ally".to_string()))]
         );
 
         save_name(&store, Some("Alice Example"), Some("Ally"));
         assert_eq!(
-            store.name_people(&lids).expect("names"),
+            store.name_requesters(&lids).expect("names"),
             [("Alice Example".to_string(), None)]
         );
+    }
+
+    #[test]
+    fn a_hidden_id_is_never_listed_as_a_number() {
+        let named = |number: Option<&str>, username: Option<&str>| {
+            let store = UiCacheStore::open_in_memory().expect("store");
+            let mut names = store
+                .name_requesters(&[requester(number, username)])
+                .expect("names");
+            names.remove(0).0
+        };
+
+        assert_eq!(named(None, None), "Unknown user");
+        assert_eq!(named(None, Some("alice.example")), "@alice.example");
+        assert_eq!(named(Some(PN), Some("alice.example")), number());
+    }
+
+    fn requester(number: Option<&str>, username: Option<&str>) -> Requester {
+        Requester {
+            jid: LID.to_string(),
+            number: number.map(str::to_string),
+            username: username.map(str::to_string),
+        }
     }
 
     #[test]
