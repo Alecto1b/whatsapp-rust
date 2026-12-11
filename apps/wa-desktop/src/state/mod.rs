@@ -1067,7 +1067,9 @@ impl AppState {
             Message::StatusReplyChanged(reply) => self.status_reply = reply,
             Message::SendStatusReply => self.send_status_reply(),
             Message::StatusTick => {
-                if !self.status_reply.is_empty() {
+                // The menu and its confirmation act on the status on screen, so it must not change.
+                let acting_on_it = self.popup == Popup::StatusMenu || self.confirm.is_some();
+                if acting_on_it || !self.status_reply.is_empty() {
                     return Task::none();
                 }
                 self.status_elapsed_ms += STATUS_TICK_MS;

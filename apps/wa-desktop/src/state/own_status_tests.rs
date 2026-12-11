@@ -2,7 +2,7 @@ use super::OwnStatusAction;
 use crate::backend::BackendHandle;
 use crate::backend::api::FeatureCommand;
 use crate::backend::test_support::temp_dir;
-use crate::model::{BackendCommand, BackendEvent, Confirmation, ThemeMode};
+use crate::model::{BackendCommand, BackendEvent, Confirmation, Popup, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state_with;
 use async_channel::Receiver;
@@ -44,7 +44,7 @@ fn has_status(state: &AppState, id: &str) -> bool {
 }
 
 #[test]
-fn deleting_your_status_asks_first_and_it_leaves_once_the_revoke_went_out() {
+fn deleting_your_status_asks_first_and_it_stays_until_the_backend_removes_it() {
     let (mut state, id) = with_own_status("own-status-delete");
     let commands = go_live(&mut state, "own-status-delete");
     let _ = state.update(Message::SelectStatus(Arc::clone(&id)));
@@ -67,6 +67,31 @@ fn deleting_your_status_asks_first_and_it_leaves_once_the_revoke_went_out() {
     )));
     assert!(!has_status(&state, &id));
     assert!(state.active_status_id.is_none());
+}
+
+#[test]
+fn the_player_stays_on_a_status_while_its_menu_or_delete_confirmation_is_open() {
+    let (mut state, id) = with_own_status("own-status-hold");
+    let _ = state.update(Message::SelectStatus(Arc::clone(&id)));
+    let wait = |state: &mut AppState| {
+        (0..1_000).for_each(|_| {
+            let _ = state.update(Message::StatusTick);
+        });
+    };
+
+    let _ = state.update(Message::TogglePopup(Popup::StatusMenu));
+    wait(&mut state);
+    assert_eq!(state.active_status_id.as_ref(), Some(&id));
+
+    let _ = state.update(Message::OwnStatus(OwnStatusAction::AskDelete(Arc::clone(
+        &id,
+    ))));
+    wait(&mut state);
+    assert_eq!(state.active_status_id.as_ref(), Some(&id));
+
+    let _ = state.update(Message::CancelConfirm);
+    wait(&mut state);
+    assert_ne!(state.active_status_id.as_ref(), Some(&id));
 }
 
 #[test]
