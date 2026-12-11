@@ -154,6 +154,28 @@ fn backfilled_tx(conn: &mut SqliteConnection) -> QueryResult<bool> {
         .map(|row| row.count > 0)
 }
 
+#[cfg(test)]
+impl UiCacheStore {
+    /// Makes saving a lock fail, until called again with `false`.
+    pub(crate) fn refuse_chat_locks(&self, refuse: bool) {
+        let statement = if refuse {
+            "CREATE TRIGGER refuse_locks BEFORE INSERT ON chat_locks
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        } else {
+            "DROP TRIGGER refuse_locks"
+        };
+        let mut conn = self.conn().expect("connection");
+        sql_query(statement).execute(&mut conn).expect("trigger");
+    }
+
+    pub(crate) fn drop_chat_lock_marker(&self) {
+        let mut conn = self.conn().expect("connection");
+        sql_query("DROP TABLE chat_lock_backfill")
+            .execute(&mut conn)
+            .expect("drop");
+    }
+}
+
 impl UiCacheStore {
     /// `decided_at` is the app state action's time in milliseconds.
     pub fn set_chat_lock(

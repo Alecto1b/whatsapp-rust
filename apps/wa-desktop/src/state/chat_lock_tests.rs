@@ -620,6 +620,19 @@ fn a_failed_read_keeps_chats_hidden_and_offers_a_retry() {
 }
 
 #[test]
+fn a_check_that_could_not_start_stops_spinning_but_never_hides_a_checked_app() {
+    let (mut state, chats) = first_start("lock-check-failed");
+    let team = named(&chats, CHAT_RUST_CORE);
+    first_page(&mut state, chats);
+    send(&mut state, BackendEvent::ChatLockCheckFailed);
+    assert!(shows_label(&state, "Couldn't check your locked chats"));
+
+    lock(&mut state, &[]);
+    send(&mut state, BackendEvent::ChatLockCheckFailed);
+    assert!(shows_label(&state, &team));
+}
+
+#[test]
 fn a_call_before_the_account_locks_are_known_names_nobody() {
     let (mut state, chats) = first_start("lock-first-call");
     let maya = named(&chats, CHAT_MAYA);

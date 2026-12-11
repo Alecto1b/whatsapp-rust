@@ -63,6 +63,13 @@ impl ChatLock {
         self.check
     }
 
+    /// A check that already passed stands.
+    pub(super) fn note_check_failed(&mut self) {
+        if self.check == LockCheck::Checking {
+            self.check = LockCheck::Failed;
+        }
+    }
+
     pub fn chats(&self) -> &[ChatSummary] {
         &self.chats
     }

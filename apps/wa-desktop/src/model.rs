@@ -844,6 +844,8 @@ pub enum BackendEvent {
     ChatUpserted(Box<ChatSummary>),
     ChatRemoved(ChatId),
     ChatLockChanged(Box<crate::backend::chat_lock::ChatLockSnapshot>),
+    /// The account's locks could not be checked, and no snapshot may be there to say so.
+    ChatLockCheckFailed,
     MessagesLoaded {
         chat_id: ChatId,
         messages: Vec<UiMessage>,

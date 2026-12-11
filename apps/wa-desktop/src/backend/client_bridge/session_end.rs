@@ -95,6 +95,7 @@ pub(super) mod tests {
     };
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
     use wacore::types::events::{ConnectFailureReason, Event, LoggedOut};
 
     pub(in crate::backend::client_bridge) struct Account {
@@ -131,10 +132,22 @@ pub(super) mod tests {
             std::iter::from_fn(|| self.events.try_recv().ok()).collect()
         }
 
-        /// Waits for background work to queue something and applies it with what is behind it.
-        pub(in crate::backend::client_bridge) async fn apply_next(&mut self) {
-            let first = self.sdk_events.recv().await.expect("queued");
+        /// Waits for background work to queue something.
+        pub(in crate::backend::client_bridge) async fn next_input(&mut self) -> SdkInput {
+            tokio::time::timeout(Duration::from_secs(10), self.sdk_events.recv())
+                .await
+                .expect("queued in time")
+                .expect("queued")
+        }
+
+        /// Applies `first` and whatever is queued behind it.
+        pub(in crate::backend::client_bridge) async fn apply(&mut self, first: SdkInput) {
             self.ctx.drain_sdk_queue(first, &self.sdk_events).await;
+        }
+
+        pub(in crate::backend::client_bridge) async fn apply_next(&mut self) {
+            let first = self.next_input().await;
+            self.apply(first).await;
         }
     }
 

@@ -77,6 +77,7 @@ rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 iced_test = "0.14"
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

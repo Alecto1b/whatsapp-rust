@@ -10,9 +10,15 @@ const BATCH: usize = 256;
 /// What the bridge applies, in order.
 pub(super) enum SdkInput {
     Event(Arc<Event>),
-    /// Follows the events a replay of the chat locks dispatched.
-    ChatLocksReplayed,
-    ChatLocksReadFailed,
+    /// Follows the events a replay of the chat locks dispatched. `verdict` tells the read
+    /// whether all of them were kept.
+    ChatLocksReplayed {
+        generation: u64,
+        verdict: tokio::sync::oneshot::Sender<bool>,
+    },
+    ChatLocksReadFailed {
+        generation: u64,
+    },
 }
 
 /// Unbounded: the handler runs on the dispatch path, where a full queue could only drop, and
@@ -85,8 +91,13 @@ impl BridgeContext {
                     }
                     self.apply_sdk_event(event).await;
                 }
-                SdkInput::ChatLocksReplayed => self.finish_chat_lock_backfill().await,
-                SdkInput::ChatLocksReadFailed => self.note_chat_lock_read_failed().await,
+                SdkInput::ChatLocksReplayed {
+                    generation,
+                    verdict,
+                } => self.finish_chat_lock_backfill(generation, verdict).await,
+                SdkInput::ChatLocksReadFailed { generation } => {
+                    self.note_chat_lock_read_failed(generation).await;
+                }
             }
         }
         self.redraw_stale_lists().await;

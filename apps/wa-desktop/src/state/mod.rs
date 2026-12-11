@@ -2470,6 +2470,7 @@ impl AppState {
                 self.preload_listed_chats();
             }
             BackendEvent::ChatLockChanged(snapshot) => self.apply_chat_lock(*snapshot),
+            BackendEvent::ChatLockCheckFailed => self.chat_lock.note_check_failed(),
             BackendEvent::ChatUpserted(chat) => {
                 self.upsert_chat(*chat);
                 self.recompute_chat_counters();
