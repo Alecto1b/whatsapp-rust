@@ -1,5 +1,7 @@
 use super::{ChatRow, UiCacheStore, summarize_tx};
-use crate::backend::chat_lock::{ChatLockSettings, ChatLockSnapshot, CodeEncoding, SecretCode};
+use crate::backend::chat_lock::{
+    ChatLockSettings, ChatLockSnapshot, CodeEncoding, LockCheck, SecretCode,
+};
 use crate::model::{AppError, ChatId};
 use diesel::prelude::*;
 use diesel::sql_query;
@@ -146,6 +148,12 @@ pub(super) fn locked_jids_tx(conn: &mut SqliteConnection) -> QueryResult<HashSet
         .collect())
 }
 
+fn backfilled_tx(conn: &mut SqliteConnection) -> QueryResult<bool> {
+    sql_query("SELECT COUNT(*) AS count FROM chat_lock_backfill")
+        .get_result::<CountRow>(conn)
+        .map(|row| row.count > 0)
+}
+
 impl UiCacheStore {
     /// `decided_at` is the app state action's time in milliseconds.
     pub fn set_chat_lock(
@@ -162,9 +170,7 @@ impl UiCacheStore {
     /// Whether locks from before the app listened for them have been read again.
     pub fn chat_lock_backfilled(&self) -> Result<bool, AppError> {
         let mut conn = self.conn()?;
-        sql_query("SELECT COUNT(*) AS count FROM chat_lock_backfill")
-            .get_result::<CountRow>(&mut conn)
-            .map(|row| row.count > 0)
+        backfilled_tx(&mut conn)
             .map_err(|e| AppError::Database(format!("chat_lock_backfilled: {e}")))
     }
 
@@ -217,7 +223,13 @@ impl UiCacheStore {
             .optional()?
             .map(SettingsRow::into_settings)
             .unwrap_or_default();
+            let check = if backfilled_tx(conn)? {
+                LockCheck::Verified
+            } else {
+                LockCheck::Checking
+            };
             Ok(ChatLockSnapshot {
+                check,
                 chats,
                 jids,
                 settings,

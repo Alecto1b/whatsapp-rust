@@ -94,8 +94,19 @@ pub struct ChatLockSettings {
     pub secret_code: Option<SecretCode>,
 }
 
+/// Whether the account's locks have been read at least once. Until then no cached chat can
+/// be told apart from a locked one, so none of them may be shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LockCheck {
+    #[default]
+    Checking,
+    Failed,
+    Verified,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChatLockSnapshot {
+    pub check: LockCheck,
     pub chats: Vec<ChatSummary>,
     /// Every address a locked chat is known by, including chats with no cached row.
     pub jids: HashSet<ChatId>,

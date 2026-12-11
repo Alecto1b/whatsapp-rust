@@ -151,6 +151,10 @@ impl AppState {
         if let Shortcut::Window(window) = shortcut {
             return self.handle_window_shortcut(window);
         }
+        // Everything else acts on content that is not on screen yet.
+        if self.chats_withheld() && shortcut != Shortcut::Escape {
+            return Task::none();
+        }
         if shortcut == Shortcut::Escape {
             self.dismiss_topmost();
             return Task::none();

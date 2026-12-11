@@ -1,6 +1,8 @@
 use super::root;
 use super::test_support::demo_state_with;
-use crate::backend::chat_lock::{ChatLockSettings, ChatLockSnapshot, CodeEncoding, SecretCode};
+use crate::backend::chat_lock::{
+    ChatLockSettings, ChatLockSnapshot, CodeEncoding, LockCheck, SecretCode,
+};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
@@ -684,6 +686,7 @@ fn lock_demo_chats(state: &mut AppState, ids: &[&str], has_code: bool) {
     });
     let _ = state.update(Message::BackendEvent(Box::new(
         BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+            check: LockCheck::Verified,
             chats,
             jids,
             settings: ChatLockSettings {
@@ -737,6 +740,21 @@ fn render_locked_chats_snapshots() {
         lock_demo_chats(&mut state, &locked, false);
         let _ = state.update(Message::ChatLock(ChatLockAction::OpenFolder));
         save(&state, "locked_setup_code");
+
+        let mut state = sized_demo_state("parity_lock_check", theme, false, size);
+        for (name, check) in [
+            ("lock_checking", LockCheck::Checking),
+            ("lock_check_failed", LockCheck::Failed),
+        ] {
+            let snapshot = ChatLockSnapshot {
+                check,
+                ..Default::default()
+            };
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::ChatLockChanged(Box::new(snapshot)),
+            )));
+            save(&state, name);
+        }
     }
 }
 

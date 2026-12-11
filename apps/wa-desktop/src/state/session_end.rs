@@ -13,7 +13,7 @@ impl super::AppState {
         self.alerted_chats.clear();
         self.warm.clear();
         self.chats.clear();
-        self.chat_lock = Default::default();
+        self.chat_lock = super::chat_lock::ChatLock::for_mode(self.config.demo_mode);
         self.unlisted_chat = None;
         self.person_chats = Default::default();
         self.number_lookup = None;

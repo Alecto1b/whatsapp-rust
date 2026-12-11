@@ -684,6 +684,7 @@ pub enum AppError {
 pub enum BackendCommand {
     StartSession,
     Reconnect,
+    RetryChatLockRead,
     RequestPairCode {
         phone_number: String,
     },

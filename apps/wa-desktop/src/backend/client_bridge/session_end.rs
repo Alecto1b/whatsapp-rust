@@ -131,14 +131,10 @@ pub(super) mod tests {
             std::iter::from_fn(|| self.events.try_recv().ok()).collect()
         }
 
-        /// Lets background work finish and applies what it queued.
-        pub(in crate::backend::client_bridge) async fn settle(&mut self) {
-            if let Some(task) = &mut self.ctx.lock_backfill {
-                task.await.expect("backfill task");
-            }
-            if let Ok(first) = self.sdk_events.try_recv() {
-                self.ctx.drain_sdk_queue(first, &self.sdk_events).await;
-            }
+        /// Waits for background work to queue something and applies it with what is behind it.
+        pub(in crate::backend::client_bridge) async fn apply_next(&mut self) {
+            let first = self.sdk_events.recv().await.expect("queued");
+            self.ctx.drain_sdk_queue(first, &self.sdk_events).await;
         }
     }
 

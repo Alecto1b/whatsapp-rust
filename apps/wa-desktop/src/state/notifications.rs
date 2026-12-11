@@ -126,6 +126,12 @@ impl super::AppState {
             window_focused: self.window_focused,
             active_chat: self.active_chat_id.clone(),
         };
+        // Any chat could be a locked one until the locks are known.
+        let withheld = self.chats_withheld().then(|| ChatSummary {
+            is_locked: true,
+            ..chat.clone()
+        });
+        let chat = withheld.as_ref().unwrap_or(chat);
         if let Some(request) = notification_for(msg, chat, self.account.notifications, view) {
             if !chat.is_locked {
                 self.alerted_chats.insert(chat.id.clone(), chat.clone());
@@ -135,6 +141,9 @@ impl super::AppState {
     }
 
     pub(super) fn handle_notification_click(&mut self, chat_id: ChatId) -> Task<super::Message> {
+        if self.chats_withheld() {
+            return self.show_window();
+        }
         if self.chat_lock.seals(&chat_id) {
             let prompt = self.ask_secret_code(Some(chat_id));
             return Task::batch([prompt, self.show_window()]);
@@ -540,6 +549,7 @@ mod tests {
             .find(|c| c.id.as_str() == chat_id)
             .expect("demo chat");
         let snapshot = crate::backend::chat_lock::ChatLockSnapshot {
+            check: crate::backend::chat_lock::LockCheck::Verified,
             chats: vec![ChatSummary {
                 is_locked: true,
                 ..chat.clone()
@@ -577,6 +587,26 @@ mod tests {
         assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_MAYA)));
         assert!(state.chats.iter().all(|c| c.id.as_str() != CHAT_OWEN));
         assert!(state.chat_lock.prompt.is_some());
+    }
+
+    #[test]
+    fn a_message_arriving_before_the_account_locks_are_known_names_nobody() {
+        let (mut state, notifier) = watched_state("notify_before_locks");
+        let event = live_message(&state, CHAT_OWEN, "the secret");
+        state.config.demo_mode = crate::model::DemoMode::Live;
+        state.chat_lock = Default::default();
+
+        receive(&mut state, event);
+
+        let shown: Vec<_> = notifier
+            .shown()
+            .into_iter()
+            .map(|request| (request.title, request.body))
+            .collect();
+        assert_eq!(
+            shown,
+            [("WhatsApp".to_string(), "1 new message".to_string())]
+        );
     }
 
     fn list_without(state: &mut AppState, hidden: &str) {

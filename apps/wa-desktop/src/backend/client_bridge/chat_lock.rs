@@ -1,9 +1,10 @@
 use super::names::mapping_for;
 use super::{BridgeContext, SdkInput};
-use crate::backend::chat_lock::{ChatLockSettings, SecretCode};
+use crate::backend::chat_lock::{ChatLockSettings, ChatLockSnapshot, LockCheck, SecretCode};
 use crate::backend::store::address_pair;
 use crate::model::{BackendEvent, ChatId};
 use std::future::Future;
+use std::time::Duration;
 use wacore::appstate::patch_decode::WAPatchName;
 use wacore::types::events::{ChatLockSettingsUpdate, LockChatUpdate};
 use wacore::types::message::MessageSource;
@@ -14,13 +15,67 @@ use whatsapp_rust::schemas;
 /// The app state actions chat lock is made of.
 const LOCK_ACTIONS: [&str; 2] = [schemas::LOCK_CHAT.name, schemas::CHAT_LOCK_SETTINGS.name];
 
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+const FIRST_RETRY_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_RETRY_PAUSE: Duration = Duration::from_secs(60);
+
+/// The one-time read of the locks the account already holds.
+#[derive(Default)]
+pub(super) struct LockRead {
+    /// Reads, and reads again after growing pauses, until one attempt gets everything.
+    task: Option<tokio::task::JoinHandle<()>>,
+    failed: bool,
+    /// A lock the store refused leaves the read unfinished.
+    write_failed: bool,
+}
+
+impl LockRead {
+    pub(super) fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.failed = false;
+    }
+}
+
+async fn read_until_complete<F>(replay: impl Fn() -> F, queue: async_channel::Sender<SdkInput>)
+where
+    F: Future<Output = Result<(), AppStateError>>,
+{
+    let report = |input| {
+        if let Err(err) = queue.try_send(input) {
+            log::warn!("bridge sdk event queue closed: {err}");
+        }
+    };
+    let pauses = std::iter::successors(Some(FIRST_RETRY_PAUSE), |pause| {
+        Some((*pause * 2).min(LONGEST_RETRY_PAUSE))
+    });
+    for pause in pauses {
+        match tokio::time::timeout(READ_TIMEOUT, replay()).await {
+            // Queued behind the events the replay dispatched, so they are applied first.
+            Ok(Ok(())) => return report(SdkInput::ChatLocksReplayed),
+            Ok(Err(err)) => log::warn!("could not read the chat locks: {err}"),
+            Err(_) => log::warn!("reading the chat locks timed out"),
+        }
+        report(SdkInput::ChatLocksReadFailed);
+        tokio::time::sleep(pause).await;
+    }
+}
+
 impl BridgeContext {
     /// Sent ahead of every chat page, so the UI never shows a page it cannot filter.
     pub(super) async fn emit_chat_lock(&self) {
         match self.with_store(|store| store.chat_lock_snapshot()).await {
             Ok(snapshot) => {
+                let check = match snapshot.check {
+                    LockCheck::Checking if self.lock_read.failed => LockCheck::Failed,
+                    check => check,
+                };
                 self.queue_avatars(&snapshot.chats);
-                self.emit(BackendEvent::ChatLockChanged(Box::new(snapshot)));
+                self.emit(BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+                    check,
+                    ..snapshot
+                })));
             }
             Err(err) => self.emit_error(err),
         }
@@ -37,7 +92,7 @@ impl BridgeContext {
         {
             Ok(()) => self.stale.locked_content = true,
             Err(err) => {
-                self.lock_write_failed = true;
+                self.lock_read.write_failed = true;
                 self.emit_error(err);
             }
         }
@@ -58,34 +113,46 @@ impl BridgeContext {
         {
             Ok(()) => self.stale.chats = true,
             Err(err) => {
-                self.lock_write_failed = true;
+                self.lock_read.write_failed = true;
                 self.emit_error(err);
             }
         }
     }
 
     /// Locks set before the app listened for them are not sent again, so they are read once.
+    /// The UI shows no chat until that read has succeeded.
     pub(super) async fn read_chat_locks_again(&mut self) {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.backfill_chat_locks(async move {
-            client
-                .replay_app_state(WAPatchName::RegularLow, &LOCK_ACTIONS)
-                .await
+        self.backfill_chat_locks(move || {
+            let client = client.clone();
+            async move {
+                client
+                    .replay_app_state(WAPatchName::RegularLow, &LOCK_ACTIONS)
+                    .await
+            }
         })
         .await;
     }
 
-    async fn backfill_chat_locks(
-        &mut self,
-        replay: impl Future<Output = Result<(), AppStateError>> + Send + 'static,
-    ) {
-        if self
-            .lock_backfill
+    pub(super) async fn retry_chat_lock_read(&mut self) {
+        self.lock_read.stop();
+        self.emit_chat_lock().await;
+        self.read_chat_locks_again().await;
+    }
+
+    async fn backfill_chat_locks<F>(&mut self, replay: impl Fn() -> F + Send + 'static)
+    where
+        F: Future<Output = Result<(), AppStateError>> + Send + 'static,
+    {
+        let running = self
+            .lock_read
+            .task
             .as_ref()
-            .is_some_and(|task| !task.is_finished())
-        {
+            .is_some_and(|task| !task.is_finished());
+        // After a failure the task is only pausing, which a new connection cuts short.
+        if running && !self.lock_read.failed {
             return;
         }
         match self.with_store(|store| store.chat_lock_backfilled()).await {
@@ -93,31 +160,40 @@ impl BridgeContext {
             Ok(true) => return,
             Err(err) => return self.emit_error(err),
         }
-        self.lock_write_failed = false;
-        let done = self.sdk_evt_tx.clone();
-        self.lock_backfill = Some(tokio::spawn(async move {
-            match replay.await {
-                // Queued behind the events the replay dispatched, so they are applied first.
-                Ok(()) => {
-                    if let Err(err) = done.try_send(SdkInput::ChatLocksReplayed) {
-                        log::warn!("bridge sdk event queue closed: {err}");
-                    }
-                }
-                Err(err) => log::warn!("could not read the chat locks again: {err}"),
-            }
-        }));
+        let had_failed = self.lock_read.failed;
+        self.lock_read.stop();
+        self.lock_read.write_failed = false;
+        if had_failed {
+            self.emit_chat_lock().await;
+        }
+        let queue = self.sdk_evt_tx.clone();
+        self.lock_read.task = Some(tokio::spawn(read_until_complete(replay, queue)));
     }
 
     pub(super) async fn finish_chat_lock_backfill(&mut self) {
         // Nothing to finish once a shutdown has taken the task away.
-        if self.lock_backfill.take().is_none() || self.lock_write_failed {
+        if self.lock_read.task.take().is_none() {
             return;
         }
-        if let Err(err) = self
-            .with_store(|store| store.mark_chat_lock_backfilled())
-            .await
-        {
-            self.emit_error(err);
+        let marked = !self.lock_read.write_failed
+            && match self
+                .with_store(|store| store.mark_chat_lock_backfilled())
+                .await
+            {
+                Ok(()) => true,
+                Err(err) => {
+                    self.emit_error(err);
+                    false
+                }
+            };
+        self.lock_read.failed = !marked;
+        self.stale.locked_content = true;
+    }
+
+    pub(super) async fn note_chat_lock_read_failed(&mut self) {
+        if self.lock_read.task.is_some() {
+            self.lock_read.failed = true;
+            self.emit_chat_lock().await;
         }
     }
 
@@ -203,9 +279,10 @@ impl BridgeContext {
 mod tests {
     use super::super::session_end::tests::{Account, linked_account, run};
     use super::super::{SdkInput, bridge_event_interest};
+    use crate::backend::chat_lock::LockCheck;
     use crate::model::{BackendCommand, BackendEvent, ChatFilter, ChatId};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use wacore::proto_helpers::MessageBuilderExt;
     use wacore::types::events::{
         BatchOrigin, ChatLockSettingsUpdate, Event, InboundMessage, LockChatUpdate, MessageBatch,
@@ -417,46 +494,91 @@ mod tests {
         });
     }
 
+    /// What each lock snapshot told the UI about the account's locks.
+    fn checks(events: &[BackendEvent]) -> Vec<LockCheck> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                BackendEvent::ChatLockChanged(lock) => Some(lock.check),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn marked(account: &Account) -> bool {
+        account.ctx.store.chat_lock_backfilled().expect("marker")
+    }
+
     #[test]
-    fn locks_set_before_the_app_listened_are_read_once_and_only_marked_when_all_arrived() {
+    fn a_failed_read_is_tried_again_until_the_locks_are_all_in() {
         run(async {
-            let mut account = linked_account("bridge-lock-backfill");
-            let backfilled =
-                |account: &Account| account.ctx.store.chat_lock_backfilled().expect("marker");
+            let mut account = linked_account("bridge-lock-read");
+            account.ctx.handle_command(load_chats()).await;
+            assert_eq!(checks(&account.drain()), [LockCheck::Checking]);
 
-            account
-                .ctx
-                .backfill_chat_locks(async { Err(AppStateError::NotConnected) })
-                .await;
-            account.settle().await;
-            assert!(!backfilled(&account));
-
-            let queue = account.ctx.sdk_evt_tx.clone();
-            account
-                .ctx
-                .backfill_chat_locks(async move {
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let (counted, queue) = (Arc::clone(&attempts), account.ctx.sdk_evt_tx.clone());
+            let replay = move || {
+                let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                let queue = queue.clone();
+                async move {
+                    if first {
+                        return Err(AppStateError::NotConnected);
+                    }
                     queue
                         .try_send(SdkInput::Event(lock_event(true)))
                         .expect("queued");
                     Ok(())
-                })
-                .await;
-            account.drain();
-            account.settle().await;
-            assert!(backfilled(&account));
-            assert_eq!(pages(&account.drain()), [(false, true)]);
+                }
+            };
+            account.ctx.backfill_chat_locks(replay).await;
+            account.apply_next().await;
+            assert_eq!(checks(&account.drain()), [LockCheck::Failed]);
+            assert!(!marked(&account));
 
-            let again = Arc::new(AtomicBool::new(false));
-            let ran = Arc::clone(&again);
+            account.apply_next().await;
+            let events = account.drain();
+            assert_eq!(checks(&events).last(), Some(&LockCheck::Verified));
+            assert_eq!(pages(&events), [(false, true)]);
+            assert!(marked(&account));
+
             account
                 .ctx
-                .backfill_chat_locks(async move {
-                    ran.store(true, Ordering::SeqCst);
-                    Ok(())
-                })
+                .backfill_chat_locks(|| async { Err(AppStateError::NotConnected) })
                 .await;
-            account.settle().await;
-            assert!(!again.load(Ordering::SeqCst));
+            assert!(account.ctx.lock_read.task.is_none());
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+            // A later start has nothing to wait for.
+            account.drain();
+            account.ctx.handle_command(load_chats()).await;
+            assert_eq!(checks(&account.drain()), [LockCheck::Verified]);
+        });
+    }
+
+    #[test]
+    fn a_retry_or_a_new_connection_starts_a_failed_read_over() {
+        run(async {
+            let mut account = linked_account("bridge-lock-retry");
+            let failing = || async { Err(AppStateError::NotConnected) };
+            account.ctx.backfill_chat_locks(failing).await;
+            account.apply_next().await;
+            account.drain();
+
+            account
+                .ctx
+                .handle_command(BackendCommand::RetryChatLockRead)
+                .await;
+            assert_eq!(checks(&account.drain()), [LockCheck::Checking]);
+
+            account.ctx.backfill_chat_locks(failing).await;
+            account.apply_next().await;
+            account.drain();
+            account.ctx.backfill_chat_locks(|| async { Ok(()) }).await;
+            assert_eq!(checks(&account.drain()), [LockCheck::Checking]);
+
+            account.apply_next().await;
+            assert_eq!(checks(&account.drain()).last(), Some(&LockCheck::Verified));
         });
     }
 

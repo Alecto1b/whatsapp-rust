@@ -47,6 +47,7 @@ use crate::backend::api::{
     ChannelPreview, ChatList, ChatMediaIndex, ContactEntry, FeatureCommand, StickerItem,
 };
 use crate::backend::capture::{ProcessLauncher, SystemLauncher};
+use crate::backend::chat_lock::LockCheck;
 use crate::backend::notifier::{NoopNotifier, Notifier, SystemNotifier};
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
@@ -477,6 +478,7 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
         };
 
+        let chat_lock = chat_lock::ChatLock::for_mode(config.demo_mode);
         let mut state = Self {
             account: AccountState {
                 notifications: preferences.notifications,
@@ -533,7 +535,7 @@ impl AppState {
             chat_filter: ChatFilter::All,
             search_query: String::new(),
             chats: Vec::new(),
-            chat_lock: Default::default(),
+            chat_lock,
             archived_count: 0,
             total_unread: 0,
             active_chat_id: None,
@@ -647,10 +649,19 @@ impl AppState {
     }
 
     pub fn title(&self) -> String {
-        if self.total_unread > 0 {
-            format!("({}) WhatsApp", self.total_unread)
+        match self.badge_count() {
+            0 => "WhatsApp".to_string(),
+            unread => format!("({unread}) WhatsApp"),
+        }
+    }
+
+    /// The unread count shown outside the window, which could count a locked chat before
+    /// the locks are known.
+    fn badge_count(&self) -> u32 {
+        if self.chats_withheld() {
+            0
         } else {
-            "WhatsApp".to_string()
+            self.total_unread
         }
     }
 
@@ -1174,6 +1185,8 @@ impl AppState {
         if self.loading_older_messages
             || self.has_media_upload_in_flight()
             || !self.pending_chat_timers.is_empty()
+            || (self.chat_lock.check() == LockCheck::Checking
+                && crate::views::shows_shell(&self.auth, self.has_chats()))
         {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
@@ -1499,6 +1512,9 @@ impl AppState {
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        if self.chats_withheld() {
+            return;
+        }
         self.notifier.close_chat(&chat_id);
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();

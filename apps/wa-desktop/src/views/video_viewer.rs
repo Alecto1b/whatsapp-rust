@@ -200,6 +200,7 @@ mod tests {
         let jids = chats.iter().map(|chat| chat.id.clone()).collect();
         let _ = state.update(Message::BackendEvent(Box::new(
             BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+                check: crate::backend::chat_lock::LockCheck::Verified,
                 chats,
                 jids,
                 settings: Default::default(),

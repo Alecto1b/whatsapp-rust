@@ -1,15 +1,17 @@
 use super::*;
-use crate::backend::chat_lock::CodeEncoding;
+use crate::backend::BackendHandle;
+use crate::backend::chat_lock::{CodeEncoding, LockCheck};
 use crate::backend::playback::PlaybackSpeed;
 use crate::model::{
     BackendEvent, CommunitySummary, ComposerMode, MessageContent, QuotedMessage, ReceiptStatus,
     StarredMessageItem, StatusItem, ThemeMode, UiMessage,
 };
-use crate::model::{Confirmation, RightDrawerMode};
+use crate::model::{Confirmation, DemoMode, RightDrawerMode};
 use crate::state::calls::CallsMessage;
 use crate::state::chats::{LibraryDialog, PickPurpose};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
 use crate::state::playback::PlaybackState;
+use crate::state::shortcuts::Shortcut;
 use crate::views::test_support::{click_label, demo_state_with, shows_label};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -64,6 +66,7 @@ fn snapshot(state: &mut AppState, ids: &[&str], settings: ChatLockSettings) {
     send(
         state,
         BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+            check: LockCheck::Verified,
             chats,
             jids,
             settings,
@@ -526,6 +529,123 @@ async fn deleting_or_blocking_a_locked_chat_names_it() {
     assert!(shows_label(&state, &format!("Delete chat with {name}?")));
     state.confirm = Some(Confirmation::BlockChat(ChatId::from(CHAT_CLARA)));
     assert!(shows_label(&state, &format!("Block {name}?")));
+}
+
+/// A live app's first start: the chats are in its cache, the account's locks are not known.
+fn first_start(label: &str) -> (AppState, Vec<ChatSummary>) {
+    let mut state = state(label);
+    state.config.demo_mode = DemoMode::Live;
+    state.chat_lock = Default::default();
+    let chats = std::mem::take(&mut state.chats);
+    state.total_unread = 0;
+    (state, chats)
+}
+
+fn named(chats: &[ChatSummary], id: &str) -> Arc<str> {
+    chats
+        .iter()
+        .find(|chat| chat.id.as_str() == id)
+        .expect("demo chat")
+        .title
+        .clone()
+}
+
+fn first_page(state: &mut AppState, chats: Vec<ChatSummary>) {
+    send(
+        state,
+        BackendEvent::ChatsLoaded {
+            chats,
+            archived_count: 0,
+            total_unread: 3,
+        },
+    );
+}
+
+#[test]
+fn the_first_page_shows_no_chat_before_the_account_locks_are_known() {
+    let (mut state, chats) = first_start("lock-first-page");
+    let team = chats
+        .iter()
+        .find(|chat| chat.id.as_str() == CHAT_RUST_CORE)
+        .expect("demo chat")
+        .clone();
+
+    first_page(&mut state, chats);
+
+    assert!(!shows_label(&state, &team.title));
+    assert!(!shows_label(&state, &team.last_message_preview));
+    assert_eq!(state.title(), "WhatsApp");
+
+    let clara = title(&state, CHAT_CLARA);
+    lock(&mut state, &[CHAT_CLARA]);
+
+    assert!(shows_label(&state, &team.title));
+    assert!(shows_label(&state, &team.last_message_preview));
+    assert!(!shows_label(&state, &clara));
+    assert_ne!(state.title(), "WhatsApp");
+}
+
+#[test]
+fn a_failed_read_keeps_chats_hidden_and_offers_a_retry() {
+    let (mut state, chats) = first_start("lock-first-failed");
+    let maya = named(&chats, CHAT_MAYA);
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&state.config.data_dir.join("backend"))
+            .expect("backend");
+    state.backend = Some(backend);
+    first_page(&mut state, chats);
+    send(
+        &mut state,
+        BackendEvent::ChatLockChanged(Box::new(ChatLockSnapshot {
+            check: LockCheck::Failed,
+            ..Default::default()
+        })),
+    );
+
+    assert!(shows_label(&state, "Couldn't check your locked chats"));
+    assert!(!shows_label(&state, &maya));
+
+    while commands.try_recv().is_ok() {}
+    click_label(&mut state, "Retry");
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(BackendCommand::RetryChatLockRead)
+    ));
+
+    state.auth = AuthState::Disconnected {
+        reason: "offline".to_string(),
+    };
+    click_label(&mut state, "Retry");
+    assert!(matches!(commands.try_recv(), Ok(BackendCommand::Reconnect)));
+}
+
+#[test]
+fn a_call_before_the_account_locks_are_known_names_nobody() {
+    let (mut state, chats) = first_start("lock-first-call");
+    let maya = named(&chats, CHAT_MAYA);
+    first_page(&mut state, chats);
+
+    let _ = state.update(Message::Calls(CallsMessage::SimulateIncoming(
+        ChatId::from(CHAT_MAYA),
+    )));
+
+    assert!(shows_label(&state, "WhatsApp call"));
+    assert!(!shows_label(&state, &maya));
+}
+
+#[test]
+fn no_chat_opens_before_the_account_locks_are_known() {
+    let (mut state, chats) = first_start("lock-first-open");
+    first_page(&mut state, chats);
+
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    assert_eq!(state.active_chat_id, None);
+
+    let _ = state.update(Message::Shortcut(Shortcut::NextChat));
+    assert_eq!(state.active_chat_id, None);
+
+    let _ = state.update(Message::NotificationClicked(ChatId::from(CHAT_MAYA)));
+    assert_eq!(state.active_chat_id, None);
 }
 
 #[test]

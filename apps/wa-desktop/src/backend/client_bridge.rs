@@ -159,10 +159,7 @@ struct BridgeContext {
     evt_tx: async_channel::Sender<BackendEvent>,
     sdk_evt_tx: async_channel::Sender<SdkInput>,
     stale: StaleLists,
-    /// The one-time read of locks set before the app listened for them.
-    lock_backfill: Option<tokio::task::JoinHandle<()>>,
-    /// A lock the store refused leaves that read unfinished.
-    lock_write_failed: bool,
+    lock_read: chat_lock::LockRead,
     bot_handle: Option<BotHandle>,
     client: Option<Arc<Client>>,
     pairing: PairingUiState,
@@ -193,8 +190,7 @@ impl BridgeContext {
             evt_tx,
             sdk_evt_tx,
             stale: StaleLists::default(),
-            lock_backfill: None,
-            lock_write_failed: false,
+            lock_read: Default::default(),
             bot_handle: None,
             client: None,
             pairing: PairingUiState::default(),
@@ -365,9 +361,7 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
-        if let Some(backfill) = self.lock_backfill.take() {
-            backfill.abort();
-        }
+        self.lock_read.stop();
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
         }
@@ -1084,6 +1078,7 @@ impl BridgeContext {
                 self.shutdown_bot().await;
                 self.start_session().await;
             }
+            BackendCommand::RetryChatLockRead => self.retry_chat_lock_read().await,
             BackendCommand::RequestPairCode { phone_number } => {
                 let Some(client) = self.client.clone() else {
                     self.emit_error(AppError::Pairing("Session not started yet".to_string()));

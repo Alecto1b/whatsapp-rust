@@ -15,6 +15,7 @@ mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
 pub mod info_drawer;
+mod lock_check;
 mod locked_chats;
 mod media_panel;
 mod media_viewer;
@@ -39,7 +40,7 @@ mod status_compose;
 pub(crate) mod test_support;
 mod video_viewer;
 
-use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
+use crate::model::{Confirmation, MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, UI_FONT, icon, layout, palette, spacing, styles, typography};
 use crate::timefmt;
@@ -62,6 +63,9 @@ pub(super) const FONT_BOLD: Font = Font {
 
 pub fn root(state: &AppState) -> Element<'_, Message> {
     let shell = shows_shell(&state.auth, state.has_chats());
+    if shell && state.chats_withheld() {
+        return withheld(state);
+    }
     let base: Element<'_, Message> = if shell {
         authenticated_shell(state)
     } else {
@@ -101,7 +105,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .as_deref()
         .map(|message| overlays::toast(mode, message));
 
-    let call = calls::overlay(&state.calls, mode, &state.chats)
+    let call = calls::overlay(&state.calls, mode, Some(&state.chats))
         .map(|card| card.map(Message::Calls))
         .filter(|_| shell);
 
@@ -110,6 +114,31 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// The window while the account's locks are unknown: no chat, and nobody named anywhere.
+fn withheld(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let logout = state
+        .confirm
+        .as_ref()
+        .filter(|confirmation| **confirmation == Confirmation::Logout)
+        .map(|confirmation| scrimmed(state, overlays::confirm_dialog(state, confirmation)));
+    let call = calls::overlay(&state.calls, mode, None).map(|card| card.map(Message::Calls));
+    let toast = state
+        .toast_error
+        .as_deref()
+        .map(|message| overlays::toast(mode, message));
+
+    stack(
+        std::iter::once(lock_check::view(state))
+            .chain(logout)
+            .chain(call)
+            .chain(toast),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// A modal layer zooming in over a scrim that fades in first.

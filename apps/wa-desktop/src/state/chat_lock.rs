@@ -3,8 +3,10 @@
 
 use super::{AppState, COMPOSER_ID, Message, sort_chats};
 use crate::backend::api::ContactEntry;
-use crate::backend::chat_lock::{ChatLockSettings, ChatLockSnapshot, SecretCode};
-use crate::model::{ChatId, ChatSummary, NavTab, SettingsPage};
+use crate::backend::chat_lock::{ChatLockSettings, ChatLockSnapshot, LockCheck, SecretCode};
+use crate::model::{
+    AuthState, BackendCommand, ChatId, ChatSummary, DemoMode, NavTab, SettingsPage,
+};
 use iced::Task;
 use std::collections::HashSet;
 
@@ -35,6 +37,7 @@ pub enum Prompt {
 
 #[derive(Debug, Default)]
 pub struct ChatLock {
+    check: LockCheck,
     chats: Vec<ChatSummary>,
     /// Every address of a locked chat, a superset of the ids in `chats`.
     jids: HashSet<ChatId>,
@@ -45,6 +48,21 @@ pub struct ChatLock {
 }
 
 impl ChatLock {
+    /// A live account starts unchecked. Demo data has no account to read locks from.
+    pub(super) fn for_mode(mode: DemoMode) -> Self {
+        Self {
+            check: match mode {
+                DemoMode::Live => LockCheck::Checking,
+                DemoMode::DemoChats | DemoMode::DemoPairing => LockCheck::Verified,
+            },
+            ..Self::default()
+        }
+    }
+
+    pub fn check(&self) -> LockCheck {
+        self.check
+    }
+
     pub fn chats(&self) -> &[ChatSummary] {
         &self.chats
     }
@@ -76,11 +94,19 @@ pub enum ChatLockAction {
     OpenFolder,
     CodeChanged(String),
     Submit,
-    CodeChecked { code: String, matches: bool },
-    SearchChecked { query: String, matches: bool },
+    CodeChecked {
+        code: String,
+        matches: bool,
+    },
+    SearchChecked {
+        query: String,
+        matches: bool,
+    },
     Cancel,
     SearchChanged(String),
     CloseFolder,
+    /// Reads the account's locks again after that failed.
+    Retry,
 }
 
 /// The verifier is deliberately slow, so it runs off the UI thread.
@@ -139,8 +165,22 @@ impl AppState {
             ChatLockAction::CloseFolder => {
                 return self.update(Message::SelectNavTab(NavTab::Chats));
             }
+            ChatLockAction::Retry => {
+                // Offline, the read can only be reached by connecting again.
+                self.send_backend(if matches!(self.auth, AuthState::Disconnected { .. }) {
+                    BackendCommand::Reconnect
+                } else {
+                    BackendCommand::RetryChatLockRead
+                });
+            }
         }
         Task::none()
+    }
+
+    /// Nothing from a chat may reach the screen, a notification or a badge while this holds,
+    /// since a locked one cannot yet be told apart.
+    pub(crate) fn chats_withheld(&self) -> bool {
+        self.chat_lock.check != LockCheck::Verified
     }
 
     /// With the entry point hidden, the code typed into chat search is the way in.
@@ -324,10 +364,12 @@ impl AppState {
 
     pub(super) fn apply_chat_lock(&mut self, snapshot: ChatLockSnapshot) {
         let ChatLockSnapshot {
+            check,
             chats,
             jids,
             settings,
         } = snapshot;
+        self.chat_lock.check = check;
         let newly_locked: Vec<ChatId> = jids.difference(&self.chat_lock.jids).cloned().collect();
         let previous = std::mem::replace(&mut self.chat_lock.chats, chats);
         self.chat_lock.jids = jids;
