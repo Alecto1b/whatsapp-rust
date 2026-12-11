@@ -223,6 +223,7 @@ impl AppState {
             Popup::ListFilter => self.load_lists(),
             Popup::None
             | Popup::ListMenu
+            | Popup::SelectionMenu
             | Popup::ListChipMenu(_)
             | Popup::AttachMenu
             | Popup::EmojiPanel

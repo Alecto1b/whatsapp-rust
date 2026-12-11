@@ -8,9 +8,9 @@ use crate::backend::store::{
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, StatusItem, UiMessage,
-    avatar_color_index_for,
+    BulkChatAction, CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary,
+    GroupParticipantInfo, MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus,
+    StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -30,6 +30,7 @@ use whatsapp_rust::{
 
 mod account;
 mod avatars;
+mod bulk_chats;
 mod dispatch;
 mod inbound;
 mod media_job;
@@ -1830,26 +1831,8 @@ impl BridgeContext {
             }
             BackendCommand::SetMute { chat_id, mute } => self.set_mute(chat_id, mute).await,
             BackendCommand::ToggleArchive { chat_id, archived } => {
-                if let Some(ref client) = self.client
-                    && let Ok(jid) = chat_id.as_str().parse::<Jid>()
-                {
-                    let res = if archived {
-                        client.chat_actions().archive_chat(&jid, None).await
-                    } else {
-                        client.chat_actions().unarchive_chat(&jid, None).await
-                    };
-                    if let Err(err) = res {
-                        self.emit_error(AppError::Protocol(format!("archive chat: {err}")));
-                        return true;
-                    }
-                }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_archive(&cid, archived))
-                        .await;
-                self.emit_chat_upserted(&chat_id).await;
-                self.emit_current_chats_page().await;
+                self.apply_to_chats(vec![chat_id], BulkChatAction::SetArchived(archived))
+                    .await;
             }
             BackendCommand::ToggleStar {
                 chat_id,
@@ -1939,19 +1922,11 @@ impl BridgeContext {
                 self.emit_chat_upserted(&chat_id).await;
             }
             BackendCommand::DeleteChat { chat_id } => {
-                if let Some(ref client) = self.client
-                    && let Ok(jid) = chat_id.as_str().parse::<Jid>()
-                    && let Err(err) = client.chat_actions().delete_chat(&jid, false, None).await
-                {
-                    self.emit_error(AppError::Protocol(format!("delete chat: {err}")));
-                    return true;
-                }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ = tokio::task::spawn_blocking(move || store.delete_chat(&cid)).await;
-                self.media_cache.clear_chat_previews(Some(&chat_id));
-                self.emit(BackendEvent::ChatRemoved(chat_id));
-                self.emit_current_chats_page().await;
+                self.apply_to_chats(vec![chat_id], BulkChatAction::Delete)
+                    .await;
+            }
+            BackendCommand::BulkChats { chat_ids, action } => {
+                self.apply_to_chats(chat_ids, action).await;
             }
             BackendCommand::LeaveGroup { chat_id } => {
                 if let Some(ref client) = self.client

@@ -2,6 +2,7 @@ use super::ellipsis::ellipsis;
 use crate::model::{ChatSummary, Confirmation, NavTab, RightDrawerMode, ThemeMode};
 use crate::phone::is_phone_number;
 use crate::state::Message;
+use crate::state::chat_selection::ChatSelectionAction;
 use crate::state::chats::ChatsAction;
 use crate::state::selection::SelectionAction;
 use crate::theme::{Icon, icon, layout, motion, palette, styles, typography};
@@ -256,8 +257,15 @@ pub fn row_entries(chat: &ChatSummary, saved: Option<bool>) -> Vec<MenuEntry> {
     chat_entries(chat, saved).collect()
 }
 
-pub fn list_entries() -> Vec<MenuEntry> {
-    vec![
+pub fn list_entries(selecting_chats: bool) -> Vec<MenuEntry> {
+    let select = (!selecting_chats).then(|| {
+        MenuEntry::new(
+            Icon::CheckSingle,
+            "Select chats",
+            Message::ChatSelection(ChatSelectionAction::Start),
+        )
+    });
+    let navigation = [
         MenuEntry::new(
             Icon::NewChat,
             "New chat",
@@ -268,6 +276,8 @@ pub fn list_entries() -> Vec<MenuEntry> {
             "Starred messages",
             Message::SelectNavTab(NavTab::Starred),
         ),
+    ];
+    let rest = [
         MenuEntry::new(Icon::CheckDouble, "Mark all as read", Message::MarkAllRead),
         MenuEntry::new(
             Icon::Settings,
@@ -279,7 +289,8 @@ pub fn list_entries() -> Vec<MenuEntry> {
             "Log out",
             Message::RequestConfirm(Confirmation::Logout),
         ),
-    ]
+    ];
+    navigation.into_iter().chain(select).chain(rest).collect()
 }
 
 #[cfg(test)]

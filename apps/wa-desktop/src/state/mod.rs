@@ -1,6 +1,7 @@
 pub mod account;
 pub mod attach_preview;
 pub mod calls;
+pub mod chat_selection;
 mod chat_timer;
 pub mod chat_window;
 pub mod chats;
@@ -60,6 +61,7 @@ use crate::model::{
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
+use crate::state::chat_selection::{ChatSelection, ChatSelectionAction};
 use crate::state::chat_window::{ChatWindow, apply_local_reaction, upgrade_receipt};
 use crate::state::chats::{ChatsAction, LibraryDialog, MediaTab};
 use crate::state::compose::{ComposeAction, Drafts, ExpressionTab};
@@ -267,6 +269,7 @@ pub enum Message {
     DismissToast,
     Logout,
     Selection(SelectionAction),
+    ChatSelection(ChatSelectionAction),
     Forward(ForwardAction),
     Edit(EditAction),
     Compose(ComposeAction),
@@ -340,6 +343,7 @@ pub struct AppState {
     pub memory_stats: MemoryStats,
     pub toast_error: Option<String>,
     pub selection: Option<Selection>,
+    pub chat_selection: Option<ChatSelection>,
     pub forward: Option<ForwardDraft>,
     pub edit_draft: Option<EditDraft>,
     pub drafts: Drafts,
@@ -481,6 +485,7 @@ impl AppState {
                 ..AccountState::default()
             },
             selection: None,
+            chat_selection: None,
             forward: None,
             edit_draft: None,
             drafts: Drafts::default(),
@@ -832,6 +837,7 @@ impl AppState {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
+        self.settle_chat_selection();
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
             self.take_timeline_snap(),
@@ -851,6 +857,7 @@ impl AppState {
         match message {
             Message::BackendEvent(event) => self.handle_backend_event(*event),
             Message::WindowResized(width, height) => {
+                self.resize_chat_selection(width, height);
                 self.window_width = width;
                 self.window_height = height;
             }
@@ -1017,6 +1024,9 @@ impl AppState {
                     return self.update(match confirmation {
                         Confirmation::ClearChat(chat_id) => Message::ClearChat(chat_id),
                         Confirmation::DeleteChat(chat_id) => Message::DeleteChat(chat_id),
+                        Confirmation::DeleteChats(chat_ids) => {
+                            Message::ChatSelection(ChatSelectionAction::Delete(chat_ids))
+                        }
                         Confirmation::BlockChat(chat_id) => Message::ToggleBlockChat(chat_id),
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
                         Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
@@ -1080,6 +1090,7 @@ impl AppState {
             }
             Message::Logout => self.handle_logout(),
             Message::Selection(action) => return self.handle_selection(action),
+            Message::ChatSelection(action) => self.handle_chat_selection(action),
             Message::Forward(action) => return self.handle_forward(action),
             Message::Edit(action) => return self.handle_edit(action),
             Message::Compose(action) => return self.handle_compose(action),
@@ -1371,6 +1382,8 @@ impl AppState {
             self.close_video();
         } else if self.active_status_id.is_some() {
             self.show_status(None);
+        } else if self.chat_selection.is_some() {
+            self.end_chat_selection();
         } else if self.library.channel_preview.is_some() {
             self.library.channel_preview = None;
         } else if self.nav_tab == NavTab::Channels && self.library.channel_feed.is_some() {
@@ -2002,9 +2015,16 @@ impl AppState {
     }
 
     fn handle_toggle_archive_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
-            return;
-        };
+        if let Some(archived) = self.apply_toggle_archive(&chat_id)
+            && !self.is_demo_mode()
+        {
+            self.send_backend(BackendCommand::ToggleArchive { chat_id, archived });
+        }
+    }
+
+    /// The new value, once shown. Telling the backend is the caller's.
+    fn apply_toggle_archive(&mut self, chat_id: &ChatId) -> Option<bool> {
+        let chat = self.chats.iter_mut().find(|c| &c.id == chat_id)?;
         chat.is_archived = !chat.is_archived;
         let archived = chat.is_archived;
         if archived {
@@ -2013,7 +2033,7 @@ impl AppState {
         self.recompute_chat_counters();
 
         if let Some(details) = &mut self.active_details
-            && details.chat_id == chat_id
+            && &details.chat_id == chat_id
         {
             details.is_archived = archived;
             if archived {
@@ -2021,16 +2041,14 @@ impl AppState {
             }
         }
         if let Some(store) = &mut self.demo_store
-            && let Some(details) = store.details_by_chat.get_mut(&chat_id)
+            && let Some(details) = store.details_by_chat.get_mut(chat_id)
         {
             details.is_archived = archived;
             if archived {
                 details.is_pinned = false;
             }
         }
-        if !self.is_demo_mode() {
-            self.send_backend(BackendCommand::ToggleArchive { chat_id, archived });
-        }
+        Some(archived)
     }
 
     fn handle_toggle_block_chat(&mut self, chat_id: ChatId) {
@@ -2068,14 +2086,19 @@ impl AppState {
         }
     }
 
-    fn handle_toggle_mark_unread(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
-            return;
-        };
+    /// Whether the chat is now read, once shown. Telling the backend is the caller's.
+    fn apply_toggle_unread(&mut self, chat_id: &ChatId) -> Option<bool> {
+        let chat = self.chats.iter_mut().find(|c| &c.id == chat_id)?;
         let mark_read = chat.unread_count > 0;
         chat.unread_count = if mark_read { 0 } else { 1 };
         self.recompute_chat_counters();
+        Some(mark_read)
+    }
 
+    fn handle_toggle_mark_unread(&mut self, chat_id: ChatId) {
+        let Some(mark_read) = self.apply_toggle_unread(&chat_id) else {
+            return;
+        };
         if self.is_demo_mode() {
             return;
         }
@@ -2137,21 +2160,26 @@ impl AppState {
     }
 
     fn handle_delete_chat(&mut self, chat_id: ChatId) {
-        if self.active_chat_id.as_ref() == Some(&chat_id) {
+        self.apply_delete_chat(&chat_id);
+        if self.demo_store.is_none() {
+            self.send_backend(BackendCommand::DeleteChat { chat_id });
+        }
+    }
+
+    fn apply_delete_chat(&mut self, chat_id: &ChatId) {
+        if self.active_chat_id.as_ref() == Some(chat_id) {
             self.handle_close_active_chat();
         }
-        self.forget_attach_preview(&chat_id);
-        self.drop_draft(&chat_id);
-        self.chats.retain(|c| c.id != chat_id);
-        self.warm.remove(&chat_id);
+        self.forget_attach_preview(chat_id);
+        self.drop_draft(chat_id);
+        self.chats.retain(|c| &c.id != chat_id);
+        self.warm.remove(chat_id);
         self.recompute_chat_counters();
 
         if let Some(store) = &mut self.demo_store {
-            store.messages_by_chat.remove(&chat_id);
-            store.details_by_chat.remove(&chat_id);
+            store.messages_by_chat.remove(chat_id);
+            store.details_by_chat.remove(chat_id);
             self.sync_demo_starred();
-        } else {
-            self.send_backend(BackendCommand::DeleteChat { chat_id });
         }
         self.refresh_local_memory_stats();
     }
@@ -2415,6 +2443,7 @@ impl AppState {
                     .filter(|open| chats.iter().all(|c| c.id != open.id))
                     .cloned();
                 chats.extend(open_chat);
+                chats.extend(self.selected_chats_outside(&chats));
                 sort_chats(&mut chats);
                 self.chats = chats;
                 self.archived_count = archived_count;

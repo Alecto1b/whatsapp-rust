@@ -3,6 +3,7 @@ mod avatar;
 pub mod calls;
 mod channels;
 pub mod chat_list;
+mod chat_selection;
 mod composer;
 mod connection_banner;
 pub mod conversation;
@@ -664,6 +665,7 @@ mod tests {
                 Popup::AttachMenu,
                 Popup::EmojiPanel,
                 Popup::ChatRowMenu(chat_id.clone()),
+                Popup::SelectionMenu,
             ] {
                 state.popup = popup;
                 let _ = root(&state);
@@ -671,6 +673,7 @@ mod tests {
             for confirmation in [
                 Confirmation::ClearChat(chat_id.clone()),
                 Confirmation::DeleteChat(chat_id.clone()),
+                Confirmation::DeleteChats(vec![chat_id.clone()]),
                 Confirmation::BlockChat(chat_id.clone()),
                 Confirmation::LeaveGroup(chat_id.clone()),
                 Confirmation::DeleteList(Arc::from("1")),

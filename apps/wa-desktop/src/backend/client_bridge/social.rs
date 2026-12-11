@@ -38,8 +38,14 @@ fn channel_summary(metadata: NewsletterMetadata) -> ChannelSummary {
 
 impl BridgeContext {
     pub(super) async fn mark_unread(&self, chat_id: ChatId) -> Result<(), AppError> {
+        self.sync_chat_unread(&chat_id).await?;
+        self.emit_chat_upserted(&chat_id).await;
+        Ok(())
+    }
+
+    pub(super) async fn sync_chat_unread(&self, chat_id: &ChatId) -> Result<(), AppError> {
         let client = self.connected()?;
-        let jid = parse_jid(&chat_id)?;
+        let jid = parse_jid(chat_id)?;
         client
             .chat_actions()
             .mark_chat_as_read(&jid, false, None)
@@ -47,9 +53,7 @@ impl BridgeContext {
             .map_err(protocol_failed)?;
         let chat = chat_id.clone();
         self.with_store(move |store| store.update_chat_read(&chat, false))
-            .await?;
-        self.emit_chat_upserted(&chat_id).await;
-        Ok(())
+            .await
     }
 
     pub(super) async fn emit_contacts(&self) -> Result<(), AppError> {

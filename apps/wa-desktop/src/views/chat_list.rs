@@ -1,7 +1,9 @@
 use super::avatar::{AvatarSubject, avatar};
+use super::chat_selection;
 use super::connection_banner::connection_banner;
 use super::ellipsis::ellipsis;
 use super::menus;
+use super::overlays::check_indicator;
 use super::popover::{Anchor, popover};
 use super::rich_text as formatting;
 use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, header_button};
@@ -10,11 +12,13 @@ use crate::model::{
     ChatFilter, ChatSummary, Confirmation, MediaBadge, NavTab, Popup, PresenceState, ReceiptStatus,
     ThemeMode, Withheld,
 };
+use crate::state::chat_selection::ChatSelectionAction;
 use crate::state::chats::ChatsAction;
 use crate::state::{AppState, CHAT_SEARCH_ID, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{
-    button, column, container, hover, rich_text, row, scrollable, space, span, text, text_input,
+    Button, button, column, container, hover, rich_text, row, scrollable, space, span, text,
+    text_input,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -32,21 +36,29 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         is_archived_view,
         state.popup == Popup::ListMenu,
         state.motion.menu(),
+        state.chat_selection.is_some(),
     );
-    let search_bar = search_pill(mode, &state.search_query);
+    let selection = state.chat_selection.as_ref();
 
-    let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
-    top_items.extend(connection_banner(state));
+    let top_items: Vec<Element<'_, Message>> = if selection.is_some() {
+        vec![header, chat_selection::bar(state)]
+    } else {
+        let search_bar = search_pill(mode, &state.search_query);
+        let filters = (!is_archived_view).then(|| filter_chips_row(state));
+        let archived =
+            (!is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty())
+                .then(|| archived_banner_row(mode, state.archived_count));
+        [Some(header), Some(search_bar), connection_banner(state)]
+            .into_iter()
+            .chain([filters, archived])
+            .flatten()
+            .collect()
+    };
 
-    if !is_archived_view {
-        top_items.push(filter_chips_row(state));
-    }
-
-    if !is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty() {
-        top_items.push(archived_banner_row(mode, state.archived_count));
-    }
-
-    let visible_chats = state.visible_chats();
+    let visible_chats = match selection {
+        Some(_) => state.selectable_chats(),
+        None => state.visible_chats(),
+    };
 
     let list_body: Element<'_, Message> = if visible_chats.is_empty() {
         let empty_text = if !state.search_query.trim().is_empty() {
@@ -88,6 +100,16 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .into_iter()
             .map(|chat| {
                 let selected = state.active_chat_id.as_ref() == Some(&chat.id);
+                if let Some(selection) = selection {
+                    return selectable_row(
+                        mode,
+                        chat,
+                        state.draft_of(&chat.id),
+                        selected,
+                        selection.contains(&chat.id),
+                        now_ts,
+                    );
+                }
                 let menu_open = matches!(&state.popup, Popup::ChatRowMenu(id) if *id == chat.id);
                 popover(
                     chat_row_item(mode, chat, state.draft_of(&chat.id), selected, now_ts),
@@ -121,9 +143,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
     };
 
-    top_items.push(list_body);
+    let panel = column(top_items.into_iter().chain([list_body]));
 
-    container(column(top_items).width(Length::Fill).height(Length::Fill))
+    container(panel.width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(styles::surface_panel(mode))
@@ -135,6 +157,7 @@ fn header_bar<'a>(
     is_archived: bool,
     menu_open: bool,
     menu_reveal: f32,
+    selecting: bool,
 ) -> Element<'a, Message> {
     let p = palette(mode);
 
@@ -169,7 +192,9 @@ fn header_bar<'a>(
                     header_button(Icon::MoreVert, p.text_primary)
                         .style(styles::rail_icon_button(mode, menu_open))
                         .on_press(Message::TogglePopup(Popup::ListMenu)),
-                    menu_open.then(|| menus::menu_panel(mode, menus::list_entries(), menu_reveal)),
+                    menu_open.then(|| {
+                        menus::menu_panel(mode, menus::list_entries(selecting), menu_reveal)
+                    }),
                     Anchor::BelowLeft,
                     menus::MENU_WIDTH,
                 )
@@ -448,6 +473,38 @@ fn chat_row_item<'a>(
     selected: bool,
     now_ts: i64,
 ) -> Element<'a, Message> {
+    let card = chat_card(mode, chat, draft, selected, None, now_ts)
+        .on_press(Message::SelectChat(chat.id.clone()));
+    let muted = chat.is_muted_at(now_ts);
+
+    hover(card, hover_actions(mode, chat, selected, muted))
+}
+
+/// While selecting, the whole row ticks the chat and its menus are gone.
+fn selectable_row<'a>(
+    mode: ThemeMode,
+    chat: &'a ChatSummary,
+    draft: Option<&'a str>,
+    selected: bool,
+    ticked: bool,
+    now_ts: i64,
+) -> Element<'a, Message> {
+    let tick = check_indicator(mode, ticked, false);
+    chat_card(mode, chat, draft, selected, Some(tick), now_ts)
+        .on_press(Message::ChatSelection(ChatSelectionAction::Toggle(
+            chat.id.clone(),
+        )))
+        .into()
+}
+
+fn chat_card<'a>(
+    mode: ThemeMode,
+    chat: &'a ChatSummary,
+    draft: Option<&'a str>,
+    selected: bool,
+    leading: Option<Element<'a, Message>>,
+    now_ts: i64,
+) -> Button<'a, Message> {
     let p = palette(mode);
 
     let row_avatar = avatar(
@@ -485,17 +542,18 @@ fn chat_row_item<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let card = button(
+    button(
         container(
-            row![
-                row_avatar,
-                column![top_line, bottom_line]
-                    .spacing(spacing::XS)
-                    .width(Length::Fill),
-            ]
-            .spacing(layout::CHAT_ROW_AVATAR_GAP)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
+            row(leading)
+                .push(row_avatar)
+                .push(
+                    column![top_line, bottom_line]
+                        .spacing(spacing::XS)
+                        .width(Length::Fill),
+                )
+                .spacing(layout::CHAT_ROW_AVATAR_GAP)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fixed(layout::CHAT_ROW_HEIGHT))
@@ -509,9 +567,6 @@ fn chat_row_item<'a>(
         left: layout::CHAT_ROW_LEADING,
     })
     .style(styles::chat_row(mode, selected))
-    .on_press(Message::SelectChat(chat.id.clone()));
-
-    hover(card, hover_actions(mode, chat, selected, muted))
 }
 
 fn trailing_meta<'a>(
