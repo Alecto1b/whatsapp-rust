@@ -432,7 +432,7 @@ impl BridgeContext {
                 self.emit_cached_account_kind().await;
                 self.refresh_own_photo();
                 self.emit_current_chats_page().await;
-                self.refresh_account_kind().await;
+                self.refresh_account_kind();
             }
             Event::Disconnected(disc) => {
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {

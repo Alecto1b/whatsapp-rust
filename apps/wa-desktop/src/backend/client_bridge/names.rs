@@ -1,5 +1,7 @@
 use super::BridgeContext;
+use super::dispatch::off_thread;
 use crate::backend::api::FeatureEvent;
+use crate::backend::store::UiCacheStore;
 use crate::model::{AccountKind, AppError, BackendEvent, ChatId, UiMessage};
 use futures::StreamExt;
 use std::sync::Arc;
@@ -13,6 +15,41 @@ async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String
             log::warn!("phone number lookup failed: {err}");
             None
         }
+    }
+}
+
+/// `None` when WhatsApp did not give a usable answer about our own number.
+async fn own_business_answer(client: &Client) -> Option<bool> {
+    let own = client.pn().or_else(|| client.lid())?.to_non_ad();
+    let found = match client.contacts().get_user_info(&[own]).await {
+        Ok(found) => found,
+        Err(err) => {
+            log::warn!("could not ask whether this is a Business account: {err}");
+            return None;
+        }
+    };
+    let info = found.values().next()?;
+    info.business_error.is_none().then_some(info.is_business)
+}
+
+/// Usync reports a missing or failed business entry as "not a business" without failing the
+/// request, so only a positive answer is trusted. A consumer is what the app assumes anyway.
+async fn record_account_kind(
+    store: UiCacheStore,
+    events: async_channel::Sender<BackendEvent>,
+    is_business: Option<bool>,
+) {
+    if is_business != Some(true) {
+        return;
+    }
+    let kind = AccountKind::Business;
+    match off_thread(move || store.save_account_kind(kind)).await {
+        Ok(()) => {
+            if let Err(err) = events.try_send(BackendEvent::AccountKindLoaded(kind)) {
+                log::debug!("account kind event dropped: {err}");
+            }
+        }
+        Err(err) => log::warn!("could not cache the account kind: {err}"),
     }
 }
 
@@ -151,31 +188,17 @@ impl BridgeContext {
         }
     }
 
-    pub(super) async fn refresh_account_kind(&self) {
-        let Some(client) = self.client.clone() else {
+    /// Runs beside the bridge loop, because the lookup is a network round trip.
+    pub(super) fn refresh_account_kind(&self) {
+        let Some(client) = self.client.clone().filter(|client| client.is_logged_in()) else {
             return;
         };
-        let Some(own) = client.pn().or_else(|| client.lid()) else {
-            return;
-        };
-        let found = match client.contacts().get_user_info(&[own.to_non_ad()]).await {
-            Ok(found) => found,
-            Err(err) => {
-                log::warn!("could not ask whether this is a Business account: {err}");
-                return;
-            }
-        };
-        let Some(info) = found.values().next() else {
-            return;
-        };
-        let kind = AccountKind::from_is_business(info.is_business);
-        match self
-            .with_store(move |store| store.save_account_kind(kind))
-            .await
-        {
-            Ok(()) => self.emit(BackendEvent::AccountKindLoaded(kind)),
-            Err(err) => log::warn!("could not cache the account kind: {err}"),
-        }
+        let store = self.store.clone();
+        let events = self.evt_tx.clone();
+        self.photo_tasks.spawn(async move {
+            let answer = own_business_answer(&client).await;
+            record_account_kind(store, events, answer).await;
+        });
     }
 
     /// Asks WhatsApp for the verified business name of chats that have no name.
@@ -219,9 +242,82 @@ impl BridgeContext {
 #[cfg(test)]
 mod tests {
     use super::super::session_end::tests::{linked_account, run};
+    use super::record_account_kind;
     use crate::model::{AccountKind, BackendEvent};
     use std::sync::Arc;
+    use std::time::Duration;
     use wacore::types::events::{Connected, Event};
+
+    fn announced_kinds(events: Vec<BackendEvent>) -> Vec<AccountKind> {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                BackendEvent::AccountKindLoaded(kind) => Some(kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_or_partial_lookup_keeps_a_cached_business_account() {
+        let account = linked_account("account_kind_partial");
+        account
+            .ctx
+            .store
+            .save_account_kind(AccountKind::Business)
+            .expect("cached kind");
+
+        for answer in [None, Some(false)] {
+            run(record_account_kind(
+                account.ctx.store.clone(),
+                account.ctx.evt_tx.clone(),
+                answer,
+            ));
+        }
+
+        assert_eq!(
+            account.ctx.store.account_kind().expect("read"),
+            Some(AccountKind::Business)
+        );
+        assert!(announced_kinds(account.drain()).is_empty());
+    }
+
+    #[test]
+    fn a_positive_answer_is_cached_and_announced() {
+        let account = linked_account("account_kind_positive");
+
+        run(record_account_kind(
+            account.ctx.store.clone(),
+            account.ctx.evt_tx.clone(),
+            Some(true),
+        ));
+
+        assert_eq!(
+            account.ctx.store.account_kind().expect("read"),
+            Some(AccountKind::Business)
+        );
+        assert_eq!(
+            announced_kinds(account.drain()),
+            vec![AccountKind::Business]
+        );
+    }
+
+    #[test]
+    fn a_lookup_still_running_when_the_account_is_removed_cannot_write_the_next_one() {
+        let mut account = linked_account("account_kind_late");
+        let store = account.ctx.store.clone();
+
+        run(async {
+            account.ctx.photo_tasks.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                record_account_kind(store, async_channel::unbounded().0, Some(true)).await;
+            });
+            account.ctx.end_session("removed".to_string()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+
+        assert_eq!(account.ctx.store.account_kind().expect("read"), None);
+    }
 
     fn connected() -> Arc<Event> {
         Arc::new(Event::Connected(Connected::builder().build()))
