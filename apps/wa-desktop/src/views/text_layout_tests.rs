@@ -9,8 +9,9 @@ use iced::advanced::text::editor::{Action, Edit, Editor as _, Motion, Selection}
 use iced::advanced::text::highlighter::PlainText;
 use iced::advanced::text::{LineHeight, Wrapping};
 use iced::widget::{column, rich_text, span, text, text_editor, text_input};
-use iced::{Element, Font, Never, Pixels, Point, Size};
+use iced::{Element, Font, Never, Pixels, Point, Size, Theme};
 use iced_test::Simulator;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use wacore::time::Instant;
 
@@ -43,7 +44,7 @@ fn deeply_nested_texts() -> Vec<String> {
         .collect()
 }
 
-fn lay_out_widgets(content: &str) {
+fn draw_widgets(content: &str) {
     let editor = text_editor::Content::with_text(content);
     assert_eq!(
         editor.text().trim_end_matches('\n'),
@@ -58,7 +59,9 @@ fn lay_out_widgets(content: &str) {
     ]
     .width(120)
     .into();
-    Simulator::new(view).into_messages().for_each(drop);
+    Simulator::new(view)
+        .snapshot(&Theme::Dark)
+        .expect("paint the widgets");
 }
 
 fn assert_offsets_address_the_text(font_system: &mut FontSystem, content: &str) {
@@ -82,11 +85,11 @@ fn assert_offsets_address_the_text(font_system: &mut FontSystem, content: &str) 
     }
 }
 
-fn assert_lays_out(contents: &[String]) {
+fn assert_draws(contents: &[String]) {
     let mut font_system = FontSystem::new();
     for content in contents {
         assert_offsets_address_the_text(&mut font_system, content);
-        lay_out_widgets(content);
+        draw_widgets(content);
     }
 }
 
@@ -121,13 +124,13 @@ fn shaping_time_does_not_square_with_the_number_of_paragraphs() {
 }
 
 #[test]
-fn bidirectional_text_lays_out_in_every_widget() {
-    assert_lays_out(&mixed_direction_texts());
+fn bidirectional_text_draws_in_every_widget() {
+    assert_draws(&mixed_direction_texts());
 }
 
 #[test]
-fn text_carrying_many_direction_marks_lays_out_in_every_widget() {
-    assert_lays_out(&deeply_nested_texts());
+fn text_carrying_many_direction_marks_draws_in_every_widget() {
+    assert_draws(&deeply_nested_texts());
 }
 
 fn lay_out_editor(editor: &mut Editor, height: f32) {
@@ -149,14 +152,32 @@ fn caret(editor: &Editor) -> Point {
 }
 
 #[test]
-fn the_editor_places_a_caret_in_bidirectional_text() {
-    for content in ["123 שלום", "12 مرحبا", "שלום\u{2029}abc"] {
+fn the_editor_places_a_caret_at_every_step_through_bidirectional_text() {
+    let contents = [
+        "123 שלום",
+        "12 مرحبا",
+        "שלום\u{2029}abc",
+        "abc שלום 123",
+        "abc\u{2029}שלום",
+        "hello مرحبا, world",
+    ];
+    for content in contents {
         let mut editor = Editor::with_text(content);
         lay_out_editor(&mut editor, 100.0);
-        for _ in 0..=content.chars().count() {
-            caret(&editor);
-            editor.perform(Action::Move(Motion::Right));
+        let steps = content.chars().count() + 1;
+        let mut columns = BTreeSet::new();
+        for motion in [Motion::Right, Motion::Left, Motion::Right] {
+            for _ in 0..steps {
+                caret(&editor);
+                columns.insert(editor.cursor().position.column);
+                editor.perform(Action::Move(motion));
+                lay_out_editor(&mut editor, 100.0);
+            }
         }
+        assert!(
+            columns.contains(&0) && columns.contains(&content.len()),
+            "{content:?} only reached {columns:?}"
+        );
     }
 }
 
@@ -192,11 +213,11 @@ fn the_app_draws_chats_holding_bidirectional_text() {
         chat.last_message_preview = content.to_owned();
     }
 
-    Simulator::with_size(
-        iced::Settings::default(),
-        (1200.0, 800.0),
-        super::root(&state),
-    )
-    .into_messages()
-    .for_each(drop);
+    let settings = iced::Settings {
+        fonts: UI_FONT_FILES.into_iter().map(Into::into).collect(),
+        ..iced::Settings::default()
+    };
+    Simulator::with_size(settings, (1200.0, 800.0), super::root(&state))
+        .snapshot(&state.theme())
+        .expect("paint the app");
 }
