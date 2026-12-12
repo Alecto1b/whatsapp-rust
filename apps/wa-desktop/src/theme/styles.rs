@@ -1,5 +1,7 @@
 use crate::model::ThemeMode;
-use crate::theme::{avatar_colors, palette, quote_bar_color, radius, silhouette_colors};
+use crate::theme::{
+    ChatsToolbarPalette, avatar_colors, palette, quote_bar_color, radius, silhouette_colors,
+};
 use iced::border::{self, Border, Radius};
 use iced::widget::{self, button, container, scrollable, text_editor, text_input};
 use iced::{Background, Color, Shadow, Theme};
@@ -764,9 +766,9 @@ pub fn filter_chip(
 
 pub fn chats_filter_chip(
     mode: ThemeMode,
+    toolbar: ChatsToolbarPalette,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let toolbar = palette(mode).chats_toolbar;
     filter_chip_colored(mode, active, toolbar.chip_bg, toolbar.chip_fg)
 }
 
@@ -891,10 +893,12 @@ pub fn send_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button
     }
 }
 
-pub fn new_chat_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn new_chat_button(
+    mode: ThemeMode,
+    toolbar: ChatsToolbarPalette,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let p = palette(mode);
-        let toolbar = p.chats_toolbar;
         let (bg, fg) = match status {
             button::Status::Active => (toolbar.button_bg, toolbar.button_fg),
             button::Status::Hovered => (toolbar.button_bg_hover, toolbar.button_fg),
@@ -1320,7 +1324,8 @@ pub fn toggler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::iced_theme;
+    use crate::model::AccountKind;
+    use crate::theme::{chats_toolbar, iced_theme};
 
     const STATUSES: [button::Status; 4] = [
         button::Status::Active,
@@ -1360,44 +1365,70 @@ mod tests {
     }
 
     #[test]
-    fn light_chats_toolbar_is_neutral_while_the_send_button_keeps_the_accent() {
+    fn a_light_business_toolbar_is_neutral_while_the_send_button_keeps_the_accent() {
         let theme = iced_theme(ThemeMode::Light);
         let p = palette(ThemeMode::Light);
+        let business = *chats_toolbar(ThemeMode::Light, AccountKind::Business);
         for status in [
             button::Status::Active,
             button::Status::Hovered,
             button::Status::Pressed,
         ] {
-            let new_chat = new_chat_button(ThemeMode::Light)(&theme, status);
+            let new_chat = new_chat_button(ThemeMode::Light, business)(&theme, status);
             let send = send_button(ThemeMode::Light)(&theme, status);
             assert_ne!(new_chat.background, send.background, "{status:?}");
         }
-        let new_chat = new_chat_button(ThemeMode::Light)(&theme, button::Status::Active);
+        let new_chat = new_chat_button(ThemeMode::Light, business)(&theme, button::Status::Active);
         assert!(chroma(solid(&new_chat)) < 0.05);
+        assert!(chroma(business.title) < 0.05);
         let send = send_button(ThemeMode::Light)(&theme, button::Status::Active);
         assert_eq!(solid(&send), p.accent);
-        assert!(chroma(solid(&send)) > 0.2);
 
-        let chip = chats_filter_chip(ThemeMode::Light, true)(&theme, button::Status::Active);
-        let default_chip = filter_chip(ThemeMode::Light, true)(&theme, button::Status::Active);
+        let chip =
+            chats_filter_chip(ThemeMode::Light, business, true)(&theme, button::Status::Active);
         assert!(chroma(solid(&chip)) < 0.05);
-        assert_ne!(chip.background, default_chip.background);
-        assert!(chroma(default_chip.text_color) > 0.1);
+        assert!(chroma(chip.text_color) < 0.05);
     }
 
     #[test]
-    fn dark_chats_toolbar_matches_the_shared_styles_it_replaced() {
+    fn a_light_consumer_toolbar_keeps_the_green_it_always_had() {
+        let theme = iced_theme(ThemeMode::Light);
+        let p = palette(ThemeMode::Light);
+        let consumer = *chats_toolbar(ThemeMode::Light, AccountKind::Consumer);
+        assert_eq!(consumer.title, p.accent);
+        assert_eq!(consumer.button_fg, p.on_accent);
+        for status in STATUSES {
+            let new_chat = new_chat_button(ThemeMode::Light, consumer)(&theme, status);
+            let send = send_button(ThemeMode::Light)(&theme, status);
+            assert_eq!(new_chat.background, send.background, "{status:?}");
+            assert_eq!(new_chat.text_color, send.text_color, "{status:?}");
+            for active in [true, false] {
+                let chip = chats_filter_chip(ThemeMode::Light, consumer, active)(&theme, status);
+                let shared = filter_chip(ThemeMode::Light, active)(&theme, status);
+                assert_eq!(chip.background, shared.background, "{status:?} {active}");
+                assert_eq!(chip.text_color, shared.text_color, "{status:?} {active}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_dark_toolbar_is_the_same_for_both_account_kinds_and_matches_the_shared_styles() {
         let theme = iced_theme(ThemeMode::Dark);
         let p = palette(ThemeMode::Dark);
-        assert_eq!(p.chats_toolbar.title, p.text_primary);
-        assert_eq!(p.chats_toolbar.button_fg, p.on_accent);
+        assert_eq!(
+            chats_toolbar(ThemeMode::Dark, AccountKind::Business),
+            chats_toolbar(ThemeMode::Dark, AccountKind::Consumer)
+        );
+        let toolbar = *chats_toolbar(ThemeMode::Dark, AccountKind::Business);
+        assert_eq!(toolbar.title, p.text_primary);
+        assert_eq!(toolbar.button_fg, p.on_accent);
         for status in STATUSES {
-            let new_chat = new_chat_button(ThemeMode::Dark)(&theme, status);
+            let new_chat = new_chat_button(ThemeMode::Dark, toolbar)(&theme, status);
             let send = send_button(ThemeMode::Dark)(&theme, status);
             assert_eq!(new_chat.background, send.background, "{status:?}");
             assert_eq!(new_chat.text_color, send.text_color, "{status:?}");
             for active in [true, false] {
-                let chip = chats_filter_chip(ThemeMode::Dark, active)(&theme, status);
+                let chip = chats_filter_chip(ThemeMode::Dark, toolbar, active)(&theme, status);
                 let shared = filter_chip(ThemeMode::Dark, active)(&theme, status);
                 assert_eq!(chip.background, shared.background, "{status:?} {active}");
                 assert_eq!(chip.text_color, shared.text_color, "{status:?} {active}");
@@ -1406,9 +1437,9 @@ mod tests {
     }
 
     #[test]
-    fn light_chats_toolbar_stays_legible_on_the_panel() {
+    fn the_light_business_toolbar_stays_legible_on_the_panel() {
         let p = palette(ThemeMode::Light);
-        let toolbar = p.chats_toolbar;
+        let toolbar = *chats_toolbar(ThemeMode::Light, AccountKind::Business);
         assert!(contrast(toolbar.title, p.surface_default) >= 4.5);
         assert!(contrast(toolbar.chip_fg, toolbar.chip_bg) >= 4.5);
         for background in [

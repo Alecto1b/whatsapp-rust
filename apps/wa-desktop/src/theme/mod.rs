@@ -6,7 +6,7 @@ pub mod wallpaper;
 pub use icons::{Icon, icon, icon_sized};
 pub use wallpaper::Wallpaper;
 
-use crate::model::{ThemeMode, avatar_color_index_for};
+use crate::model::{AccountKind, ThemeMode, avatar_color_index_for};
 use iced::theme::Palette;
 use iced::{Color, Font, Theme};
 
@@ -334,15 +334,34 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     pairing_card_border: rgb(0x0A0A0A),
     spinner: rgb(0xB8BBBC),
     chats_toolbar: ChatsToolbarPalette {
-        title: rgb(0x171616),
-        button_bg: rgb(0x171616),
-        button_bg_hover: rgb(0x262524),
-        button_bg_pressed: rgb(0x262524),
+        title: rgb(0x1DAA61),
+        button_bg: rgb(0x1DAA61),
+        button_bg_hover: rgb(0x169352),
+        button_bg_pressed: rgb(0x00A884),
         button_fg: rgb(0xFFFFFF),
-        chip_bg: rgb(0xF1EEEB),
-        chip_fg: rgb(0x262524),
+        chip_bg: rgb(0xD9FDD3),
+        chip_fg: rgb(0x15603E),
     },
 };
+
+const BUSINESS_LIGHT_CHATS_TOOLBAR: ChatsToolbarPalette = ChatsToolbarPalette {
+    title: rgb(0x171616),
+    button_bg: rgb(0x171616),
+    button_bg_hover: rgb(0x262524),
+    button_bg_pressed: rgb(0x262524),
+    button_fg: rgb(0xFFFFFF),
+    chip_bg: rgb(0xF1EEEB),
+    chip_fg: rgb(0x262524),
+};
+
+pub const fn chats_toolbar(mode: ThemeMode, kind: AccountKind) -> &'static ChatsToolbarPalette {
+    match (mode, kind) {
+        (ThemeMode::Light, AccountKind::Business) => &BUSINESS_LIGHT_CHATS_TOOLBAR,
+        (ThemeMode::Dark, _) | (ThemeMode::Light, AccountKind::Consumer) => {
+            &palette(mode).chats_toolbar
+        }
+    }
+}
 
 const DARK_AVATARS: [(Color, Color); AVATAR_COLOR_COUNT] = [
     (rgb(0x103529), rgb(0x25D366)),

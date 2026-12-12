@@ -429,8 +429,10 @@ impl BridgeContext {
             Event::Connected(_) => {
                 self.pairing = PairingUiState::default();
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
+                self.emit_cached_account_kind().await;
                 self.refresh_own_photo();
                 self.emit_current_chats_page().await;
+                self.refresh_account_kind().await;
             }
             Event::Disconnected(disc) => {
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {

@@ -1,6 +1,6 @@
 use super::BridgeContext;
 use crate::backend::api::FeatureEvent;
-use crate::model::{AppError, ChatId, UiMessage};
+use crate::model::{AccountKind, AppError, BackendEvent, ChatId, UiMessage};
 use futures::StreamExt;
 use std::sync::Arc;
 use whatsapp_rust::{Client, Jid};
@@ -140,6 +140,44 @@ impl BridgeContext {
             .await
     }
 
+    /// WhatsApp Web themes a Business account differently. It learns that from the platform the
+    /// phone reported when pairing, which this client never kept, so the account's own usync
+    /// business entry stands in and is cached so a restart or a lost connection still knows.
+    pub(super) async fn emit_cached_account_kind(&self) {
+        match self.with_store(|store| store.account_kind()).await {
+            Ok(Some(kind)) => self.emit(BackendEvent::AccountKindLoaded(kind)),
+            Ok(None) => {}
+            Err(err) => log::warn!("could not read the cached account kind: {err}"),
+        }
+    }
+
+    pub(super) async fn refresh_account_kind(&self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(own) = client.pn().or_else(|| client.lid()) else {
+            return;
+        };
+        let found = match client.contacts().get_user_info(&[own.to_non_ad()]).await {
+            Ok(found) => found,
+            Err(err) => {
+                log::warn!("could not ask whether this is a Business account: {err}");
+                return;
+            }
+        };
+        let Some(info) = found.values().next() else {
+            return;
+        };
+        let kind = AccountKind::from_is_business(info.is_business);
+        match self
+            .with_store(move |store| store.save_account_kind(kind))
+            .await
+        {
+            Ok(()) => self.emit(BackendEvent::AccountKindLoaded(kind)),
+            Err(err) => log::warn!("could not cache the account kind: {err}"),
+        }
+    }
+
     /// Asks WhatsApp for the verified business name of chats that have no name.
     pub(super) async fn learn_business_names(&self) -> Result<(), AppError> {
         let Some(client) = self.client.clone() else {
@@ -175,5 +213,48 @@ impl BridgeContext {
             store.mark_looked_up(&pending)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::session_end::tests::{linked_account, run};
+    use crate::model::{AccountKind, BackendEvent};
+    use std::sync::Arc;
+    use wacore::types::events::{Connected, Event};
+
+    fn connected() -> Arc<Event> {
+        Arc::new(Event::Connected(Connected::builder().build()))
+    }
+
+    #[test]
+    fn connecting_announces_the_account_kind_remembered_from_an_earlier_run() {
+        let mut account = linked_account("account_kind_remembered");
+        account
+            .ctx
+            .store
+            .save_account_kind(AccountKind::Business)
+            .expect("cached kind");
+
+        run(account.ctx.handle_sdk_event(connected()));
+
+        assert!(account.drain().iter().any(|event| matches!(
+            event,
+            BackendEvent::AccountKindLoaded(AccountKind::Business)
+        )));
+    }
+
+    #[test]
+    fn connecting_says_nothing_about_the_kind_while_it_is_unknown() {
+        let mut account = linked_account("account_kind_unknown");
+
+        run(account.ctx.handle_sdk_event(connected()));
+
+        assert!(
+            !account
+                .drain()
+                .iter()
+                .any(|event| matches!(event, BackendEvent::AccountKindLoaded(_)))
+        );
     }
 }
