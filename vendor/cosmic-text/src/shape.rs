@@ -322,6 +322,7 @@ fn shape_run(
     };
 
     //TODO: improve performance!
+    let mut dropped_undrawable_clusters = false;
     while !missing.is_empty() {
         let Some(font) = font_iter.next() else {
             break;
@@ -395,6 +396,20 @@ fn shape_run(
                     break;
                 }
             }
+        }
+
+        // Without this, a cluster no face draws is shaped with every font on
+        // every run. Waiting for the first fallback leaves the usual case, where
+        // it draws everything, without the per-character face lookup.
+        if !dropped_undrawable_clusters {
+            dropped_undrawable_clusters = true;
+            missing.retain(|&start| {
+                let cluster = glyphs[glyph_start..]
+                    .iter()
+                    .find(|glyph| glyph.start == start)
+                    .and_then(|glyph| line.get(glyph.start..glyph.end));
+                !cluster.is_some_and(|cluster| font_iter.no_face_draws(cluster))
+            });
         }
     }
 

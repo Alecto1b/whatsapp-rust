@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 
 use self_cell::self_cell;
 
+mod coverage;
 pub mod fallback;
 pub use fallback::{Fallback, PlatformFallback};
 

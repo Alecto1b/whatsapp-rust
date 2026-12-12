@@ -13,6 +13,7 @@ use skrifa::raw::{ReadError, TableProvider as _};
 pub use fontdb;
 pub use harfrust;
 
+use super::coverage;
 use super::fallback::{Fallback, Fallbacks, MonospaceFallbackInfo, PlatformFallback};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,6 +107,9 @@ pub struct FontSystem {
     /// Cache for font matches.
     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
 
+    /// Whether any face may map a character that only its own glyph can draw.
+    codepoint_mapped_cache: HashMap<char, bool>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -134,6 +138,7 @@ impl fmt::Debug for FontSystem {
 
 impl FontSystem {
     const FONT_MATCHES_CACHE_SIZE_LIMIT: usize = 256;
+    const CODEPOINT_MAPPED_CACHE_SIZE_LIMIT: usize = 1 << 16;
     /// Create a new [`FontSystem`], that allows access to any installed system fonts
     ///
     /// # Timing
@@ -216,6 +221,7 @@ impl FontSystem {
             font_cache: HashMap::default(),
             font_matches_cache: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
+            codepoint_mapped_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
             shape_run_cache: crate::ShapeRunCache::default(),
@@ -243,6 +249,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.codepoint_mapped_cache.clear();
         &mut self.db
     }
 
@@ -307,6 +314,39 @@ impl FontSystem {
                 .filter(|ch| cache.has_codepoint(code_points, u32::from(*ch)))
                 .count()
         })
+    }
+
+    /// Whether no face can draw the cluster `text` without a missing glyph.
+    pub(crate) fn no_face_draws(&mut self, text: &str) -> bool {
+        !text.chars().any(coverage::is_variation_selector)
+            && text
+                .chars()
+                .filter(|&c| coverage::drawn_only_by_its_own_glyph(c))
+                .any(|c| !self.some_face_may_map(c))
+    }
+
+    fn some_face_may_map(&mut self, c: char) -> bool {
+        if let Some(&mapped) = self.codepoint_mapped_cache.get(&c) {
+            return mapped;
+        }
+        if self.codepoint_mapped_cache.len() >= Self::CODEPOINT_MAPPED_CACHE_SIZE_LIMIT {
+            self.codepoint_mapped_cache.clear();
+        }
+        let faces: Vec<_> = self.db.faces().map(|face| face.id).collect();
+        let mapped = faces.into_iter().any(|id| {
+            // Otherwise every miss opens and maps each font file again.
+            #[cfg(feature = "std")]
+            unsafe {
+                self.db.make_shared_face_data(id);
+            }
+            self.db
+                .with_face_data(id, |data, index| {
+                    coverage::face_may_map(data, index, u32::from(c))
+                })
+                .unwrap_or(false)
+        });
+        self.codepoint_mapped_cache.insert(c, mapped);
+        mapped
     }
 
     pub fn get_font_matches(&mut self, attrs: &Attrs<'_>) -> Arc<Vec<FontMatchKey>> {

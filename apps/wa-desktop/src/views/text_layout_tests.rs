@@ -12,6 +12,7 @@ use iced::widget::{column, rich_text, span, text, text_editor, text_input};
 use iced::{Element, Font, Never, Pixels, Point, Size, Theme};
 use iced_test::Simulator;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 use wacore::time::Instant;
 
@@ -93,19 +94,52 @@ fn assert_draws(contents: &[String]) {
     }
 }
 
-/// Installed fonts would dominate the timing: a glyph none of them has is
-/// searched for in every one, for every word.
-fn bundled_fonts_only() -> FontSystem {
+/// Copies of the bundled faces stand in for installed fonts, so a timing does
+/// not depend on which fonts the machine has.
+fn bundled_fonts(copies: usize) -> FontSystem {
+    let files: Vec<Arc<Vec<u8>>> = UI_FONT_FILES
+        .iter()
+        .map(|file| Arc::new(file.to_vec()))
+        .collect();
     let mut db = fontdb::Database::new();
-    for file in UI_FONT_FILES {
-        db.load_font_data(file.to_vec());
+    for file in files.iter().cycle().take(files.len() * copies) {
+        db.load_font_source(fontdb::Source::Binary(file.clone()));
     }
     FontSystem::new_with_locale_and_db("en-US".to_owned(), db)
 }
 
+fn scalar(code: u32) -> char {
+    char::from_u32(code).expect("a scalar value")
+}
+
+#[test]
+fn shaping_characters_no_font_has_takes_about_as_long_as_covered_ones() {
+    let mut font_system = bundled_fonts(30);
+    let attrs = AttrsList::new(&Attrs::new());
+    let mut time = |content: &str| {
+        let started = Instant::now();
+        ShapeLine::new(&mut font_system, content, &attrs, Shaping::Advanced, 8);
+        started.elapsed()
+    };
+    time("a \u{10fffd}");
+    let words = |word: &dyn Fn(u32) -> String| (0..300).map(word).collect::<String>();
+    let covered = time(&words(&|_| "ab cd ".to_owned()));
+    let uncovered = time(&words(&|i| {
+        let private_use = scalar(0xF_0000 + i % 30);
+        let ideograph = scalar(0x4E00 + i % 30);
+        let control = scalar(1 + i % 8);
+        format!("a{private_use} {ideograph}{control} ")
+    }));
+
+    assert!(
+        uncovered < covered * 10 + Duration::from_millis(20),
+        "{uncovered:?} for characters no font has, {covered:?} for covered ones"
+    );
+}
+
 #[test]
 fn shaping_time_does_not_square_with_the_number_of_paragraphs() {
-    let mut font_system = bundled_fonts_only();
+    let mut font_system = bundled_fonts(1);
     let attrs = AttrsList::new(&Attrs::new());
     let mut time = |unit: &str| {
         let content = unit.repeat(12_000);

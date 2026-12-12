@@ -269,6 +269,10 @@ impl<'a> FontFallbackIter<'a> {
         &mut self.font_system.shape_buffer
     }
 
+    pub(crate) fn no_face_draws(&mut self, cluster: &str) -> bool {
+        self.font_system.no_face_draws(cluster)
+    }
+
     fn face_contains_family(&self, id: fontdb::ID, family_name: &str) -> bool {
         self.font_system
             .db()
