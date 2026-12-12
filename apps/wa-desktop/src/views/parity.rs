@@ -712,5 +712,11 @@ fn render_new_chat_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+
+        let mut archived = sized_demo_state("parity_archived", theme, false, size);
+        let _ = archived.update(Message::SelectNavTab(NavTab::Archived));
+        archived.unarchive_chats = Some(false);
+        let path = dir.join(format!("archived_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&archived, size, &path).expect("render");
     }
 }
