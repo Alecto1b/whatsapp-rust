@@ -155,6 +155,26 @@ impl UiCacheStore {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn refuse_archive_writes(&self, refuse: bool) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        let sql = if refuse {
+            "CREATE TRIGGER IF NOT EXISTS refuse_setting_insert BEFORE INSERT ON archive_setting
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;
+             CREATE TRIGGER IF NOT EXISTS refuse_setting_update BEFORE UPDATE ON archive_setting
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;
+             CREATE TRIGGER IF NOT EXISTS refuse_archive_state
+             BEFORE UPDATE OF is_archived, archive_range_end_ts ON chats
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        } else {
+            "DROP TRIGGER IF EXISTS refuse_setting_insert;
+             DROP TRIGGER IF EXISTS refuse_setting_update;
+             DROP TRIGGER IF EXISTS refuse_archive_state;"
+        };
+        SimpleConnection::batch_execute(&mut conn, sql)
+            .map_err(|e| AppError::Database(format!("refuse_archive_writes: {e}")))
+    }
+
     /// Whether the chat holds a message from someone else that a read up to `ts` does not cover.
     pub fn has_peer_message_after(&self, chat_id: &ChatId, ts: i64) -> Result<bool, AppError> {
         let mut conn = self.conn()?;

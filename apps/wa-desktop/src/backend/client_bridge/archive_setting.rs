@@ -14,7 +14,7 @@ fn covered_up_to(range: Option<&SyncActionMessageRange>, made_at: Timestamp) -> 
 }
 
 impl BridgeContext {
-    pub(super) async fn apply_archive_update(&self, update: &ArchiveUpdate) {
+    pub(super) async fn apply_archive_update(&mut self, update: &ArchiveUpdate) {
         let chat_id = ChatId::new(update.jid.to_non_ad_string());
         let archived = update.action.archived.unwrap_or(false);
         let range_end = covered_up_to(update.action.message_range.as_option(), update.timestamp);
@@ -27,7 +27,10 @@ impl BridgeContext {
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
             }
-            Err(err) => log::warn!("could not apply the archive update: {err}"),
+            Err(err) => {
+                log::warn!("could not apply the archive update: {err}");
+                self.archive_state_unsaved = true;
+            }
         }
     }
 
@@ -40,14 +43,17 @@ impl BridgeContext {
         }
     }
 
-    pub(super) async fn apply_unarchive_setting(&self, update: &UnarchiveChatsSettingUpdate) {
+    pub(super) async fn apply_unarchive_setting(&mut self, update: &UnarchiveChatsSettingUpdate) {
         let unarchive_chats = update.unarchive_chats;
         match self
             .with_store(move |store| store.set_unarchive_chats(unarchive_chats))
             .await
         {
             Ok(()) => self.emit_current_chats_page().await,
-            Err(err) => self.emit_error(err),
+            Err(err) => {
+                self.archive_state_unsaved = true;
+                self.emit_error(err);
+            }
         }
     }
 
@@ -84,7 +90,11 @@ impl BridgeContext {
         });
     }
 
-    pub(super) async fn finish_archive_setting_resync(&self) {
+    /// Reaching the end of the replay shows its events were dequeued, not that they were saved.
+    pub(super) async fn finish_archive_setting_resync(&mut self) {
+        if std::mem::take(&mut self.archive_state_unsaved) {
+            return log::warn!("archive state was not saved, so the resync stays owed");
+        }
         if let Err(err) = self
             .with_store(|store| store.archive_setting_resynced())
             .await
@@ -397,6 +407,60 @@ mod tests {
         run(account
             .ctx
             .handle_sdk_message(queued.try_recv().expect("end")));
+        assert!(!store.archive_setting_resync_owed().expect("done"));
+    }
+
+    #[test]
+    fn a_setting_that_failed_to_save_keeps_the_resync_owed() {
+        let mut account = linked_account("archive_setting_unsaved");
+        let store = account.ctx.store.clone();
+        store.owe_archive_setting_resync().expect("owe");
+        store.refuse_archive_writes(true).expect("refuse");
+
+        deliver(&mut account, setting(true));
+        store.refuse_archive_writes(false).expect("recover");
+        run(account
+            .ctx
+            .handle_sdk_message(SdkMessage::ArchiveSettingReplayed));
+
+        assert_eq!(store.unarchive_chats().expect("setting"), None);
+        assert!(store.archive_setting_resync_owed().expect("still owed"));
+    }
+
+    #[test]
+    fn an_archive_that_failed_to_save_keeps_the_resync_owed() {
+        let mut account = linked_account("archive_unsaved");
+        let store = account.ctx.store.clone();
+        store.owe_archive_setting_resync().expect("owe");
+        store.refuse_archive_writes(true).expect("refuse");
+
+        deliver(&mut account, archive(START, Some(START)));
+        store.refuse_archive_writes(false).expect("recover");
+        run(account
+            .ctx
+            .handle_sdk_message(SdkMessage::ArchiveSettingReplayed));
+
+        assert!(store.archive_setting_resync_owed().expect("still owed"));
+    }
+
+    #[test]
+    fn a_resync_after_a_failed_one_can_finish() {
+        let mut account = linked_account("archive_resync_retry");
+        let store = account.ctx.store.clone();
+        store.owe_archive_setting_resync().expect("owe");
+        store.refuse_archive_writes(true).expect("refuse");
+        deliver(&mut account, setting(true));
+        store.refuse_archive_writes(false).expect("recover");
+        run(account
+            .ctx
+            .handle_sdk_message(SdkMessage::ArchiveSettingReplayed));
+
+        deliver(&mut account, setting(true));
+        run(account
+            .ctx
+            .handle_sdk_message(SdkMessage::ArchiveSettingReplayed));
+
+        assert_eq!(store.unarchive_chats().expect("setting"), Some(true));
         assert!(!store.archive_setting_resync_owed().expect("done"));
     }
 }
