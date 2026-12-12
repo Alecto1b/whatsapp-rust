@@ -189,16 +189,18 @@ impl BridgeContext {
     }
 
     /// Runs beside the bridge loop, because the lookup is a network round trip.
-    pub(super) fn refresh_account_kind(&self) {
+    pub(super) fn refresh_account_kind(&mut self) {
         let Some(client) = self.client.clone().filter(|client| client.is_logged_in()) else {
             return;
         };
-        let store = self.store.clone();
-        let events = self.evt_tx.clone();
-        self.photo_tasks.spawn(async move {
-            let answer = own_business_answer(&client).await;
-            record_account_kind(store, events, answer).await;
-        });
+        self.account_kind_lookup
+            .spawn(async move { own_business_answer(&client).await });
+    }
+
+    /// Run on the bridge loop, so the write finishes before a subsequent logout can wipe
+    /// the store. A logout that wins the race instead discards all outstanding answers.
+    pub(super) async fn apply_account_kind(&self, answer: Option<bool>) {
+        record_account_kind(self.store.clone(), self.evt_tx.clone(), answer).await;
     }
 
     /// Asks WhatsApp for the verified business name of chats that have no name.
@@ -245,7 +247,6 @@ mod tests {
     use super::record_account_kind;
     use crate::model::{AccountKind, BackendEvent};
     use std::sync::Arc;
-    use std::time::Duration;
     use wacore::types::events::{Connected, Event};
 
     fn announced_kinds(events: Vec<BackendEvent>) -> Vec<AccountKind> {
@@ -286,11 +287,7 @@ mod tests {
     fn a_positive_answer_is_cached_and_announced() {
         let account = linked_account("account_kind_positive");
 
-        run(record_account_kind(
-            account.ctx.store.clone(),
-            account.ctx.evt_tx.clone(),
-            Some(true),
-        ));
+        run(account.ctx.apply_account_kind(Some(true)));
 
         assert_eq!(
             account.ctx.store.account_kind().expect("read"),
@@ -303,20 +300,44 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_still_running_when_the_account_is_removed_cannot_write_the_next_one() {
+    fn logout_discards_an_account_kind_lookup_that_is_still_running() {
         let mut account = linked_account("account_kind_late");
-        let store = account.ctx.store.clone();
 
         run(async {
-            account.ctx.photo_tasks.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                record_account_kind(store, async_channel::unbounded().0, Some(true)).await;
+            let (started, received) = tokio::sync::oneshot::channel();
+            account.ctx.account_kind_lookup.spawn(async move {
+                started.send(()).expect("started");
+                std::future::pending::<Option<bool>>().await
             });
+            received.await.expect("lookup started");
             account.ctx.end_session("removed".to_string()).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(account.ctx.account_kind_lookup.is_empty());
         });
 
         assert_eq!(account.ctx.store.account_kind().expect("read"), None);
+        assert!(announced_kinds(account.drain()).is_empty());
+    }
+
+    #[test]
+    fn logout_discards_a_ready_account_kind_answer_not_yet_applied() {
+        let mut account = linked_account("account_kind_ready");
+
+        run(async {
+            let lookup = account.ctx.account_kind_lookup.spawn(async { Some(true) });
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while !lookup.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("lookup completed before logout");
+
+            account.ctx.end_session("removed".to_string()).await;
+            assert!(account.ctx.account_kind_lookup.is_empty());
+        });
+
+        assert_eq!(account.ctx.store.account_kind().expect("read"), None);
+        assert!(announced_kinds(account.drain()).is_empty());
     }
 
     fn connected() -> Arc<Event> {
