@@ -1,9 +1,11 @@
-use super::{ContactInfoRow, TextRow, UiCacheStore, fallback_display_name, phone_display_from_jid};
-use crate::model::{AppError, ChatId, PeerIdentity, UiMessage};
+use super::{
+    ContactInfoRow, IntRow, TextRow, UiCacheStore, fallback_display_name, phone_display_from_jid,
+};
+use crate::model::{AccountKind, AppError, ChatId, PeerIdentity, UiMessage};
 use crate::phone::is_phone_number;
 use diesel::prelude::*;
 use diesel::sql_query;
-use diesel::sql_types::Text;
+use diesel::sql_types::{Integer, Text};
 use std::sync::Arc;
 
 /// WhatsApp addresses chats by hidden identifier (LID) while the address book
@@ -13,6 +15,7 @@ CREATE TABLE IF NOT EXISTS lid_numbers (lid_jid TEXT PRIMARY KEY NOT NULL, pn_ji
 CREATE INDEX IF NOT EXISTS idx_lid_numbers_pn ON lid_numbers (pn_jid);
 CREATE TABLE IF NOT EXISTS business_names (jid TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS business_lookups (jid TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE IF NOT EXISTS account_kind (is_business INTEGER NOT NULL);
 ";
 
 pub(super) fn save_business_name_tx(
@@ -304,6 +307,29 @@ impl UiCacheStore {
         .map_err(|e| AppError::Database(format!("save_business_names: {e}")))
     }
 
+    /// `None` until WhatsApp has said whether the linked number is a Business account.
+    pub fn account_kind(&self) -> Result<Option<AccountKind>, AppError> {
+        let mut conn = self.conn()?;
+        let rows: Vec<IntRow> = sql_query("SELECT is_business AS val FROM account_kind LIMIT 1")
+            .load(&mut conn)
+            .map_err(|e| AppError::Database(format!("account_kind: {e}")))?;
+        Ok(rows
+            .first()
+            .map(|row| AccountKind::from_is_business(row.val != 0)))
+    }
+
+    pub fn save_account_kind(&self, kind: AccountKind) -> Result<(), AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            sql_query("DELETE FROM account_kind").execute(conn)?;
+            sql_query("INSERT INTO account_kind (is_business) VALUES (?1)")
+                .bind::<Integer, _>(i32::from(kind == AccountKind::Business))
+                .execute(conn)
+                .map(drop)
+        })
+        .map_err(|e| AppError::Database(format!("save_account_kind: {e}")))
+    }
+
     /// One-to-one chats without a saved name that WhatsApp was never asked about.
     pub fn chats_to_look_up(&self) -> Result<Vec<String>, AppError> {
         let mut conn = self.conn()?;
@@ -420,7 +446,7 @@ struct PersonChatRow {
 mod tests {
     use crate::backend::store::{UiCacheStore, phone_display_from_jid};
     use crate::model::{
-        ChatFilter, ChatId, MessageContent, PeerIdentity, ReceiptStatus, UiMessage,
+        AccountKind, ChatFilter, ChatId, MessageContent, PeerIdentity, ReceiptStatus, UiMessage,
     };
     use std::sync::Arc;
     use wacore::proto_helpers::MessageBuilderExt;
@@ -578,6 +604,33 @@ mod tests {
             .expect("search");
 
         assert_eq!(page.chats.len(), 1);
+    }
+
+    #[test]
+    fn the_account_kind_is_unknown_until_learned_and_survives_a_restart() {
+        let path = crate::backend::test_support::temp_dir("account_kind").join("ui_cache.db");
+        let store = UiCacheStore::open(&path).expect("store");
+        assert_eq!(store.account_kind().expect("read"), None);
+
+        store
+            .save_account_kind(AccountKind::Business)
+            .expect("save");
+        drop(store);
+
+        let reopened = UiCacheStore::open(&path).expect("reopen");
+        assert_eq!(
+            reopened.account_kind().expect("read"),
+            Some(AccountKind::Business)
+        );
+        reopened
+            .save_account_kind(AccountKind::Consumer)
+            .expect("save");
+        assert_eq!(
+            reopened.account_kind().expect("read"),
+            Some(AccountKind::Consumer)
+        );
+        reopened.wipe_account_data().expect("wipe");
+        assert_eq!(reopened.account_kind().expect("read"), None);
     }
 
     fn business(store: &UiCacheStore, jid: &str, name: &str) {

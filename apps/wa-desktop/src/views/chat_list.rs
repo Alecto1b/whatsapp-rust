@@ -12,7 +12,9 @@ use crate::model::{
 };
 use crate::state::chats::ChatsAction;
 use crate::state::{AppState, CHAT_SEARCH_ID, Message};
-use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use crate::theme::{
+    ChatsToolbarPalette, Icon, chats_toolbar, icon, layout, palette, spacing, styles, typography,
+};
 use iced::widget::{
     button, column, container, hover, rich_text, row, scrollable, space, span, text, text_input,
 };
@@ -29,6 +31,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let header = header_bar(
         mode,
+        *chats_toolbar(mode, state.account_kind),
         is_archived_view,
         state.popup == Popup::ListMenu,
         state.motion.menu(),
@@ -132,6 +135,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
 fn header_bar<'a>(
     mode: ThemeMode,
+    toolbar: ChatsToolbarPalette,
     is_archived: bool,
     menu_open: bool,
     menu_reveal: f32,
@@ -155,10 +159,7 @@ fn header_bar<'a>(
         text("WhatsApp")
             .size(typography::PANEL_HEADER)
             .font(FONT_BOLD)
-            .color(match mode {
-                ThemeMode::Dark => p.text_primary,
-                ThemeMode::Light => p.accent,
-            })
+            .color(toolbar.title)
             .into()
     };
 
@@ -175,8 +176,8 @@ fn header_bar<'a>(
                 )
                 .reveal(menu_reveal)
             ),
-            header_button(Icon::NewChat, p.on_accent)
-                .style(styles::send_button(mode))
+            header_button(Icon::NewChat, toolbar.button_fg)
+                .style(styles::new_chat_button(mode, toolbar))
                 .on_press(Message::SelectNavTab(NavTab::NewChat)),
         ]
         .spacing(spacing::SM)
@@ -247,6 +248,7 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
 
 fn chip<'a>(
     mode: ThemeMode,
+    toolbar: ChatsToolbarPalette,
     content: impl Into<Element<'a, Message>>,
     active: bool,
     on_press: Message,
@@ -254,7 +256,7 @@ fn chip<'a>(
     button(container(content).center_y(Length::Fill))
         .height(Length::Fixed(layout::FILTER_CHIP_HEIGHT))
         .padding(Padding::from([0.0, spacing::MD]))
-        .style(styles::filter_chip(mode, active))
+        .style(styles::chats_filter_chip(mode, toolbar, active))
         .on_press(on_press)
         .into()
 }
@@ -298,6 +300,7 @@ fn list_filter_entries(lists: &[ChatList], selected: Option<&ChatList>) -> Vec<m
 
 fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
+    let toolbar = *chats_toolbar(mode, state.account_kind);
     let selected = state.selected_list();
     let unread_chats = state.total_unread;
     let built_in = [
@@ -324,6 +327,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
         };
         chip(
             mode,
+            toolbar,
             content,
             selected.is_none() && state.chat_filter == filter,
             Message::SelectChatFilter(filter),
@@ -350,6 +354,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
         popover(
             chip(
                 mode,
+                toolbar,
                 chip_label(list.name.clone()),
                 true,
                 Message::Chats(ChatsAction::SelectList(None)),
@@ -367,6 +372,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let more = popover(
         chip(
             mode,
+            toolbar,
             icon(Icon::Plus, 16.0, palette(mode).text_secondary),
             open,
             Message::TogglePopup(Popup::ListFilter),

@@ -51,12 +51,12 @@ use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState, MemoryStats,
-    MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage, ReceiptStatus,
-    RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
-    avatar_color_index_for,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AccountKind, AppConfig, AttachKind, AuthState, BackendCommand,
+    BackendEvent, CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary,
+    CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState,
+    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
+    ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -285,6 +285,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub backend: Option<BackendHandle>,
     pub theme_mode: ThemeMode,
+    pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
     pub auth: AuthState,
@@ -520,6 +521,7 @@ impl AppState {
             config,
             backend,
             theme_mode,
+            account_kind: AccountKind::default(),
             window_width: crate::desktop::window_prefs::DEFAULT_SIZE.width,
             window_height: crate::desktop::window_prefs::DEFAULT_SIZE.height,
             auth: AuthState::Initializing,
@@ -2535,6 +2537,7 @@ impl AppState {
                 }
                 self.notify_incoming(&message);
             }
+            BackendEvent::AccountKindLoaded(kind) => self.account_kind = kind,
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {
                 if self.active_status_id.as_ref() == Some(&status_id) {

@@ -5,9 +5,9 @@ use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
-    ThemeMode, UiMessage,
+    AccountKind, AuthState, BackendEvent, ChatFilter, ChatId, LinkPreview, MediaAttachment,
+    MediaBadge, MediaDownloadState, MediaKind, MessageContent, NavTab, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
@@ -660,6 +660,62 @@ fn render_parity_snapshots_timeline_cues() {
         ));
         render_png(&state, size, &path).expect("render");
     }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_chats_toolbar_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1360, 930);
+    let accounts = [
+        ("dark_consumer", ThemeMode::Dark, AccountKind::Consumer),
+        ("light_consumer", ThemeMode::Light, AccountKind::Consumer),
+        ("light_business", ThemeMode::Light, AccountKind::Business),
+    ];
+    for (name, theme, kind) in accounts {
+        for (filter_name, filter) in [("all", ChatFilter::All), ("unread", ChatFilter::Unread)] {
+            let mut state = sized_demo_state("parity_chats_toolbar", theme, false, size);
+            state.account_kind = kind;
+            let _ = state.update(Message::SelectChatFilter(filter));
+            let path = dir.join(format!(
+                "chats_toolbar_{name}_{filter_name}_selected_{}x{}.png",
+                size.0, size.1
+            ));
+            render_png(&state, size, &path).expect("render");
+        }
+    }
+}
+
+fn light_new_chat_button_pixel(kind: AccountKind) -> image::Rgba<u8> {
+    const OFF_GLYPH: (u32, u32) = (448, 32);
+    let size = (1360, 930);
+    let mut state = sized_demo_state("parity_toolbar_pixel", ThemeMode::Light, false, size);
+    state.account_kind = kind;
+    let path = temp_dir("parity_toolbar_pixel_out").join("frame.png");
+    render_png(&state, size, &path).expect("render");
+    *image::open(&path)
+        .expect("decode")
+        .to_rgba8()
+        .get_pixel(OFF_GLYPH.0, OFF_GLYPH.1)
+}
+
+#[test]
+fn only_a_business_account_gets_the_neutral_new_chat_button_in_light_mode() {
+    let business = light_new_chat_button_pixel(AccountKind::Business).0;
+    let consumer = light_new_chat_button_pixel(AccountKind::Consumer).0;
+
+    let spread = |[r, g, b, _]: [u8; 4]| r.max(g).max(b) - r.min(g).min(b);
+    assert!(spread(business) < 12, "business button {business:?}");
+    assert!(business[0] < 80, "business button {business:?}");
+    assert!(
+        consumer[1] > consumer[0] + 60,
+        "consumer button {consumer:?}"
+    );
 }
 
 #[test]
