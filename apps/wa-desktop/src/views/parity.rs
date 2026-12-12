@@ -5,9 +5,9 @@ use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs,
-    ThemeMode, UiMessage,
+    AuthState, BackendEvent, ChatFilter, ChatId, LinkPreview, MediaAttachment, MediaBadge,
+    MediaDownloadState, MediaKind, MessageContent, NavTab, QuotedMessage, ReceiptStatus,
+    RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
@@ -659,6 +659,29 @@ fn render_parity_snapshots_timeline_cues() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_chats_toolbar_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1360, 930);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        for (filter_name, filter) in [("all", ChatFilter::All), ("unread", ChatFilter::Unread)] {
+            let mut state = sized_demo_state("parity_chats_toolbar", theme, false, size);
+            let _ = state.update(Message::SelectChatFilter(filter));
+            let path = dir.join(format!(
+                "chats_toolbar_{theme_name}_{filter_name}_selected_{}x{}.png",
+                size.0, size.1
+            ));
+            render_png(&state, size, &path).expect("render");
+        }
     }
 }
 

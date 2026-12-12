@@ -155,10 +155,7 @@ fn header_bar<'a>(
         text("WhatsApp")
             .size(typography::PANEL_HEADER)
             .font(FONT_BOLD)
-            .color(match mode {
-                ThemeMode::Dark => p.text_primary,
-                ThemeMode::Light => p.accent,
-            })
+            .color(p.chats_toolbar.title)
             .into()
     };
 
@@ -175,8 +172,8 @@ fn header_bar<'a>(
                 )
                 .reveal(menu_reveal)
             ),
-            header_button(Icon::NewChat, p.on_accent)
-                .style(styles::send_button(mode))
+            header_button(Icon::NewChat, p.chats_toolbar.button_fg)
+                .style(styles::new_chat_button(mode))
                 .on_press(Message::SelectNavTab(NavTab::NewChat)),
         ]
         .spacing(spacing::SM)
@@ -254,7 +251,7 @@ fn chip<'a>(
     button(container(content).center_y(Length::Fill))
         .height(Length::Fixed(layout::FILTER_CHIP_HEIGHT))
         .padding(Padding::from([0.0, spacing::MD]))
-        .style(styles::filter_chip(mode, active))
+        .style(styles::chats_filter_chip(mode, active))
         .on_press(on_press)
         .into()
 }
