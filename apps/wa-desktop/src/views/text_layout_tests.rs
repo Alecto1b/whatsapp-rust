@@ -1,8 +1,9 @@
 use super::test_support::{demo_state, send_text};
 use crate::state::Message;
+use crate::theme::UI_FONT_FILES;
 use iced::advanced::graphics::text::Editor;
 use iced::advanced::graphics::text::cosmic_text::{
-    Attrs, Buffer, FontSystem, Metrics, Shaping, Wrap,
+    Attrs, AttrsList, Buffer, FontSystem, Metrics, ShapeLine, Shaping, Wrap, fontdb,
 };
 use iced::advanced::text::editor::{Action, Edit, Editor as _, Motion, Selection};
 use iced::advanced::text::highlighter::PlainText;
@@ -10,6 +11,8 @@ use iced::advanced::text::{LineHeight, Wrapping};
 use iced::widget::{column, rich_text, span, text, text_editor, text_input};
 use iced::{Element, Font, Never, Pixels, Point, Size};
 use iced_test::Simulator;
+use std::time::Duration;
+use wacore::time::Instant;
 
 const SEPARATORS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
 
@@ -85,6 +88,36 @@ fn assert_lays_out(contents: &[String]) {
         assert_offsets_address_the_text(&mut font_system, content);
         lay_out_widgets(content);
     }
+}
+
+/// Installed fonts would dominate the timing: a glyph none of them has is
+/// searched for in every one, for every word.
+fn bundled_fonts_only() -> FontSystem {
+    let mut db = fontdb::Database::new();
+    for file in UI_FONT_FILES {
+        db.load_font_data(file.to_vec());
+    }
+    FontSystem::new_with_locale_and_db("en-US".to_owned(), db)
+}
+
+#[test]
+fn shaping_time_does_not_square_with_the_number_of_paragraphs() {
+    let mut font_system = bundled_fonts_only();
+    let attrs = AttrsList::new(&Attrs::new());
+    let mut time = |unit: &str| {
+        let content = unit.repeat(12_000);
+        let started = Instant::now();
+        ShapeLine::new(&mut font_system, &content, &attrs, Shaping::Advanced, 8);
+        started.elapsed()
+    };
+    time("a \u{1f}");
+    let one_paragraph = time("a \u{1f}");
+    let many_paragraphs = time("a \u{1c}");
+
+    assert!(
+        many_paragraphs < one_paragraph * 4 + Duration::from_secs(1),
+        "{many_paragraphs:?} for many paragraphs, {one_paragraph:?} for one"
+    );
 }
 
 #[test]

@@ -955,15 +955,10 @@ impl ShapeLine {
             // Find consecutive level runs. We use this to create Spans.
             // Each span is a set of characters with equal levels.
             let mut start = line_range.start;
-            let mut run_level = levels[start];
+            let mut run_level = levels[0];
             spans.reserve(line_range.end - start + 1);
 
-            for (i, &new_level) in levels
-                .iter()
-                .enumerate()
-                .take(line_range.end)
-                .skip(start + 1)
-            {
+            for (i, &new_level) in (line_range.start..).zip(&levels).skip(1) {
                 if new_level != run_level {
                     // End of the previous run, start of a new one.
                     let mut span = cached_spans.pop().unwrap_or_else(ShapeSpan::empty);
@@ -1019,19 +1014,19 @@ impl ShapeLine {
     }
 
     // A modified version of first part of unicode_bidi::bidi_info::visual_run
+    /// Returns the levels of the paragraph's own bytes, indexed from its start.
     fn adjust_levels(para: &unicode_bidi::Paragraph) -> Vec<unicode_bidi::Level> {
         use unicode_bidi::BidiClass::{B, BN, FSI, LRE, LRI, LRO, PDF, PDI, RLE, RLI, RLO, S, WS};
-        let text = para.info.text;
-        let levels = &para.info.levels;
-        let original_classes = &para.info.original_classes;
+        let range = para.para.range.clone();
+        let text = &para.info.text[range.clone()];
 
-        let mut levels = levels.clone();
-        let line_classes = &original_classes[..];
+        let mut levels = para.info.levels[range.clone()].to_vec();
+        let line_classes = &para.info.original_classes[range.clone()];
         let line_levels = &mut levels[..];
 
         // Reset some whitespace chars to paragraph level.
         // <http://www.unicode.org/reports/tr9/#L1>
-        let mut reset_from: Option<usize> = Some(0);
+        let mut reset_from: Option<usize> = (range.start == 0).then_some(0);
         let mut reset_to: Option<usize> = None;
         for (i, c) in text.char_indices() {
             match line_classes[i] {
