@@ -29,13 +29,15 @@ pub fn ensure_status_participants(mut stanza: Node, group_info: &GroupRoutingInf
 
     if let Some(participants_node) = children.iter_mut().find(|n| n.tag == "participants") {
         // <participants> already exists (from SKDM distribution).
-        // Add bare <to> user JID entries for users whose devices are NOT
-        // already represented by SKDM device-level entries.
+        // Like WA Web, a user is covered only by their primary device's entry:
+        // one naming a companion alone still needs the bare <to> user JID.
         let existing_users: HashSet<CompactString> = participants_node
             .children()
             .unwrap_or_default()
             .iter()
-            .filter_map(|n| n.attrs.get("jid").and_then(|v| v.to_jid()).map(|j| j.user))
+            .filter_map(|n| n.attrs.get("jid").and_then(|v| v.to_jid()))
+            .filter(|jid| jid.device() == 0)
+            .map(|jid| jid.user)
             .collect();
 
         let additions = group_info

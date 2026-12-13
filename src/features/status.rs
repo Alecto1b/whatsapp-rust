@@ -336,6 +336,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_status_revoke_goes_out_marked_as_a_sender_revoke() {
+        use crate::store::commands::DeviceCommand;
+        use wacore::store::traits::{DeviceInfo, DeviceListRecord};
+
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let own_pn = Jid::pn("15550000001");
+        let own_lid = Jid::lid("100000000000001");
+        let recipient = Jid::lid("100000000000002");
+        client
+            .persistence_manager
+            .process_command(DeviceCommand::SetId(Some(own_pn.clone())))
+            .await;
+        client
+            .persistence_manager
+            .process_command(DeviceCommand::SetLid(Some(own_lid.clone())))
+            .await;
+        for user in [&own_pn, &own_lid, &recipient] {
+            client
+                .update_device_list(DeviceListRecord {
+                    user: user.user.as_str().into(),
+                    devices: [DeviceInfo::new(0, None)].into(),
+                    timestamp: wacore::time::now_secs(),
+                    phash: None,
+                    raw_id: None,
+                })
+                .await
+                .unwrap();
+        }
+        crate::test_utils::seed_peer_session(&client, &recipient).await;
+        crate::test_utils::seed_peer_session(&client, &own_lid).await;
+        let stanza = client.wait_for_sent_node(crate::client::NodeFilter::tag("message"));
+
+        client
+            .status()
+            .revoke(
+                MessageId::new("STATUS-TARGET").unwrap(),
+                std::slice::from_ref(&recipient),
+                StatusSendOptions::default(),
+            )
+            .await
+            .expect("revoke");
+
+        let stanza = tokio::time::timeout(std::time::Duration::from_secs(5), stanza)
+            .await
+            .expect("a stanza was sent")
+            .expect("stanza");
+        assert_eq!(
+            stanza
+                .attrs()
+                .optional_string("edit")
+                .map(|edit| edit.into_owned()),
+            Some("7".to_string())
+        );
+    }
+
+    #[tokio::test]
     async fn status_requires_explicit_audience_for_posts_and_revokes() {
         let client = crate::test_utils::create_test_client().await;
         let status = client.status();

@@ -7,6 +7,7 @@ use super::{
 use crate::model::{
     CommunitySummary, NavTab, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
 };
+use crate::state::hidden_statuses::StatusHideAction;
 use crate::state::updates::UpdatesAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
@@ -124,9 +125,6 @@ fn status_view(state: &AppState) -> Element<'_, Message> {
     )
     .padding(spacing::SM);
 
-    let recent: Vec<&StatusItem> = state.statuses.iter().filter(|s| !s.seen).collect();
-    let viewed: Vec<&StatusItem> = state.statuses.iter().filter(|s| s.seen).collect();
-
     let mut items: Vec<Element<'_, Message>> = vec![my_status.into(), horizontal_divider(mode)];
 
     if state.statuses.is_empty() {
@@ -137,26 +135,21 @@ fn status_view(state: &AppState) -> Element<'_, Message> {
             "Status updates from your contacts will appear here.",
         ));
     } else {
+        let [recent, viewed, hidden] = state.status_sections();
+        let rows = |statuses| status_rows(state, statuses, now_ts);
         if !recent.is_empty() {
-            items.push(section_heading(mode, "RECENT", true));
-            for status in recent {
-                items.push(status_row(
-                    mode,
-                    status,
-                    state.photo_of(&status.author_jid),
-                    now_ts,
-                ));
-            }
+            items.push(section_heading(mode, "Recent", true));
+            items.extend(rows(recent));
         }
         if !viewed.is_empty() {
-            items.push(section_heading(mode, "VIEWED", false));
-            for status in viewed {
-                items.push(status_row(
-                    mode,
-                    status,
-                    state.photo_of(&status.author_jid),
-                    now_ts,
-                ));
+            items.push(section_heading(mode, "Viewed", false));
+            items.extend(rows(viewed));
+        }
+        if !hidden.is_empty() {
+            let open = state.hidden_statuses.section_open;
+            items.push(hidden_heading(mode, open));
+            if open {
+                items.extend(rows(hidden));
             }
         }
     }
@@ -176,6 +169,24 @@ fn status_view(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill)
     .style(styles::surface_panel(mode))
     .into()
+}
+
+fn status_rows<'a>(
+    state: &'a AppState,
+    statuses: Vec<&'a StatusItem>,
+    now_ts: i64,
+) -> Vec<Element<'a, Message>> {
+    statuses
+        .into_iter()
+        .map(|status| {
+            status_row(
+                state.theme_mode,
+                status,
+                state.photo_of(&status.author_jid),
+                now_ts,
+            )
+        })
+        .collect()
 }
 
 fn status_row<'a>(
@@ -491,6 +502,32 @@ fn starred_message_row<'a>(
     .padding(spacing::MD)
     .style(styles::chat_row(mode, false))
     .on_press(Message::SelectChat(item.chat_id.clone()))
+    .into()
+}
+
+/// WA Web keeps hidden updates folded under a heading with a Show or Hide switch.
+fn hidden_heading<'a>(mode: ThemeMode, open: bool) -> Element<'a, Message> {
+    let p = palette(mode);
+    let toggle = button(
+        text(if open { "Hide" } else { "Show" })
+            .size(typography::CHAT_TIME)
+            .font(FONT_MEDIUM)
+            .color(p.accent),
+    )
+    .padding(Padding::from([spacing::XXS, spacing::XS]))
+    .style(styles::text_link_button(mode))
+    .on_press(Message::StatusHide(StatusHideAction::ToggleSection));
+    row![
+        section_heading(mode, "Hidden", false),
+        space::horizontal(),
+        container(toggle).padding(Padding {
+            top: spacing::MD,
+            right: spacing::MD,
+            bottom: spacing::XS,
+            left: 0.0,
+        }),
+    ]
+    .align_y(Alignment::Center)
     .into()
 }
 

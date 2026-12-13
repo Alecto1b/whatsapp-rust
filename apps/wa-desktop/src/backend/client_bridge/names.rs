@@ -5,10 +5,16 @@ use futures::StreamExt;
 use std::sync::Arc;
 use whatsapp_rust::{Client, Jid};
 
-async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String)> {
-    let jid: Jid = lid.parse().ok()?;
+/// The `(lid_jid, pn_jid)` pair of a person, asked for by either address.
+async fn mapping_for(client: Arc<Client>, address: String) -> Option<(String, String)> {
+    let jid: Jid = address.parse().ok()?;
     match client.get_lid_pn_entry(&jid).await {
-        Ok(entry) => entry.map(|entry| (lid, Jid::pn(entry.phone_number.as_ref()).to_string())),
+        Ok(entry) => entry.map(|entry| {
+            (
+                Jid::lid(entry.lid.as_ref()).to_string(),
+                Jid::pn(entry.phone_number.as_ref()).to_string(),
+            )
+        }),
         Err(err) => {
             log::warn!("phone number lookup failed: {err}");
             None
@@ -128,9 +134,41 @@ impl BridgeContext {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        let unmapped = self.with_store(|store| store.unmapped_lid_jids()).await?;
-        let pairs: Vec<(String, String)> = futures::stream::iter(unmapped)
-            .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
+        let unmapped = self
+            .with_store(|store| {
+                Ok([
+                    store.unmapped_lid_jids()?,
+                    store.unlinked_status_addresses()?,
+                ]
+                .concat())
+            })
+            .await?;
+        self.save_mappings(client, unmapped).await
+    }
+
+    /// Links a person's two addresses now, if the library already knows both.
+    pub(super) async fn learn_other_address(&self, address: &str) -> Result<(), AppError> {
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        let key = address.to_string();
+        // Saving a link retitles every chat, so a known one is left alone.
+        if self
+            .with_store(move |store| store.has_other_address(&key))
+            .await?
+        {
+            return Ok(());
+        }
+        self.save_mappings(client, vec![address.to_string()]).await
+    }
+
+    async fn save_mappings(
+        &self,
+        client: Arc<Client>,
+        addresses: Vec<String>,
+    ) -> Result<(), AppError> {
+        let pairs: Vec<(String, String)> = futures::stream::iter(addresses)
+            .filter_map(|address| mapping_for(Arc::clone(&client), address))
             .collect()
             .await;
         if pairs.is_empty() {
