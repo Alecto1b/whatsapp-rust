@@ -257,17 +257,24 @@ mod tests {
     #[tokio::test]
     async fn media_download_drains_before_account_erasure() {
         use super::super::session_end::tests::linked_account;
+        use crate::model::BackendCommand;
 
         let mut account = linked_account("download-unlink");
         let file = account.ctx.config.data_dir.join("media/files/late.png");
+        let partial = file.with_extension("png.part");
         let target = file.clone();
+        let source = partial.clone();
+        let (release, hold) = tokio::sync::oneshot::channel();
+        let (started, wait_started) = tokio::sync::oneshot::channel();
         let downloads = &mut account.ctx.media_downloads;
         assert!(
             downloads.enqueue(
                 key(1),
                 async move {
-                    tokio::task::yield_now().await;
-                    std::fs::write(&target, b"late download").unwrap();
+                    std::fs::write(&source, b"in-flight download").unwrap();
+                    started.send(()).unwrap();
+                    hold.await.unwrap();
+                    std::fs::rename(source, &target).unwrap();
                     BackendEvent::MediaReady {
                         chat_id: key(1).0,
                         message_id: key(1).1,
@@ -279,19 +286,51 @@ mod tests {
             )
         );
         assert!(downloads.enqueue(key(2), pending().boxed()));
-        account.ctx.end_session("unlinked".into()).await;
+        wait_started.await.unwrap();
+
+        let other_chat = ChatId::new("another-test@g.us");
+        assert!(
+            account
+                .ctx
+                .handle_command(BackendCommand::LoadMessages {
+                    chat_id: other_chat.clone(),
+                    before_ts: None,
+                    limit: 10,
+                })
+                .await
+        );
+        let chat_loaded = account.drain().iter().any(|event| {
+            matches!(event, BackendEvent::MessagesLoaded { chat_id, .. } if chat_id == &other_chat)
+        });
+        assert!(chat_loaded);
+
+        {
+            let end = account.ctx.end_session("unlinked".into());
+            tokio::pin!(end);
+            assert!(futures::poll!(end.as_mut()).is_pending());
+            assert!(partial.is_file());
+            release.send(()).unwrap();
+            end.await;
+        }
         assert!(!file.exists());
+        assert!(!partial.exists());
         assert!(!account.ctx.media_downloads.has_work());
         let events = account.drain();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, BackendEvent::AccountRemoved))
-        );
+        let removed = events
+            .iter()
+            .position(|event| matches!(event, BackendEvent::AccountRemoved))
+            .expect("account removed");
+        for id in [1, 2] {
+            let expected = key(id).1;
+            let reset = events[..removed].iter().any(|event| {
+                matches!(event, BackendEvent::MediaFailed { message_id, .. } if message_id == &expected)
+            });
+            assert!(reset);
+        }
         assert!(
             !events
                 .iter()
-                .any(|e| matches!(e, BackendEvent::MediaReady { .. }))
+                .any(|event| matches!(event, BackendEvent::MediaReady { .. }))
         );
     }
 
