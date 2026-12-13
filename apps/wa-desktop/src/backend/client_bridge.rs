@@ -182,6 +182,7 @@ struct BridgeContext {
     pending_older_history: PendingOlderHistories,
     media_sends: tokio::task::JoinSet<()>,
     photo_tasks: avatars::PhotoTasks,
+    account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
 
 impl BridgeContext {
@@ -211,6 +212,7 @@ impl BridgeContext {
             pending_older_history: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
             photo_tasks: Default::default(),
+            account_kind_lookup: tokio::task::JoinSet::new(),
         }
     }
 
@@ -368,6 +370,7 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        self.account_kind_lookup.shutdown().await;
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
         }
@@ -429,8 +432,10 @@ impl BridgeContext {
             Event::Connected(_) => {
                 self.pairing = PairingUiState::default();
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
+                self.emit_cached_account_kind().await;
                 self.refresh_own_photo();
                 self.emit_current_chats_page().await;
+                self.refresh_account_kind();
             }
             Event::Disconnected(disc) => {
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
@@ -2064,6 +2069,11 @@ pub async fn run_bridge(
                         ctx.shutdown_bot().await;
                         break;
                     }
+                }
+            }
+            answer = ctx.account_kind_lookup.join_next(), if !ctx.account_kind_lookup.is_empty() => {
+                if let Some(Ok(answer)) = answer {
+                    ctx.apply_account_kind(answer).await;
                 }
             }
             sdk_evt = sdk_evt_rx.recv() => {
