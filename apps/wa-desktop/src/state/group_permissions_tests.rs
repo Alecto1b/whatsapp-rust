@@ -207,3 +207,79 @@ fn a_switch_waits_for_the_answer_so_two_quick_refused_toggles_keep_the_server_va
     );
     assert_eq!(toggles(&commands), 1);
 }
+
+#[test]
+fn a_closed_command_queue_leaves_the_switch_unchanged_and_retryable() {
+    let mut state = rust_core_info("group-permissions-closed");
+    let commands = live(&mut state, "group-permissions-closed-backend");
+    let admin = GroupControls {
+        i_am_admin: true,
+        ..GroupControls::default()
+    };
+    controls(&mut state, admin.clone());
+    assert!(commands.close());
+    let chat = ChatId::from(CHAT_RUST_CORE);
+    let setting = GroupSetting::SendMessages;
+
+    group(&mut state, GroupAction::SetSetting(setting, false));
+    assert_eq!(current(&state), admin);
+    assert!(!state.group_setting_pending(&chat, setting));
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some("Couldn't send the group setting change. Try again.")
+    );
+
+    let commands = live(&mut state, "group-permissions-retry-backend");
+    group(&mut state, GroupAction::SetSetting(setting, false));
+    assert!(current(&state).announce);
+    assert!(state.group_setting_pending(&chat, setting));
+    assert_eq!(
+        group_commands(&commands),
+        [GroupCommand::SetSetting {
+            chat_id: chat,
+            setting,
+            on: false,
+        }]
+    );
+}
+
+#[test]
+fn a_full_command_queue_leaves_the_switch_unchanged_until_retry() {
+    use crate::model::BackendCommand;
+
+    let mut state = rust_core_info("group-permissions-full");
+    let commands = live(&mut state, "group-permissions-full-backend");
+    let admin = GroupControls {
+        i_am_admin: true,
+        ..GroupControls::default()
+    };
+    controls(&mut state, admin.clone());
+    let backend = state.backend.as_ref().expect("backend");
+    for _ in 0..commands.capacity().expect("bounded queue") {
+        assert!(backend.try_send(BackendCommand::StartSession));
+    }
+    assert!(commands.is_full());
+    let chat = ChatId::from(CHAT_RUST_CORE);
+    let setting = GroupSetting::SendMessages;
+
+    group(&mut state, GroupAction::SetSetting(setting, false));
+    assert_eq!(current(&state), admin);
+    assert!(!state.group_setting_pending(&chat, setting));
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some("Couldn't send the group setting change. Try again.")
+    );
+
+    assert!(group_commands(&commands).is_empty());
+    group(&mut state, GroupAction::SetSetting(setting, false));
+    assert!(current(&state).announce);
+    assert!(state.group_setting_pending(&chat, setting));
+    assert_eq!(
+        group_commands(&commands),
+        [GroupCommand::SetSetting {
+            chat_id: chat,
+            setting,
+            on: false,
+        }]
+    );
+}

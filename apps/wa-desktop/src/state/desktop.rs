@@ -134,9 +134,13 @@ fn window_event(
 }
 
 impl AppState {
-    pub fn boot_desktop(config: AppConfig, launch: DesktopLaunch) -> (Self, Task<Message>) {
+    pub fn boot_desktop(
+        config: AppConfig,
+        launch: DesktopLaunch,
+        theme_override: Option<crate::model::ThemeMode>,
+    ) -> (Self, Task<Message>) {
         let data_dir = config.data_dir.clone();
-        let (mut state, boot) = Self::boot(config);
+        let (mut state, boot) = Self::boot_with_theme_override(config, theme_override);
         let (tray_tx, tray_rx) = async_channel::unbounded();
         state.desktop = DesktopShell {
             prefs: WindowPrefs::load(&data_dir),
@@ -404,7 +408,7 @@ mod tests {
             request,
             later_requests: async_channel::unbounded().1,
         };
-        AppState::boot_desktop(config(data_dir), launch).0
+        AppState::boot_desktop(config(data_dir), launch, None).0
     }
 
     fn launch(data_dir: PathBuf, start_hidden: bool) -> AppState {

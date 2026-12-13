@@ -35,6 +35,7 @@ pub enum LibraryDialog {
     PickChat { purpose: PickPurpose, query: String },
     Mute(super::mute::MuteDialog),
     MessageAdmin,
+    Theme(super::preferences::ThemeChoice),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
