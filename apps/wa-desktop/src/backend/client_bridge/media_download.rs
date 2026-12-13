@@ -5,6 +5,7 @@ use crate::model::{AppError, BackendEvent, ChatId};
 use futures::future::BoxFuture;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use wacore::proto_helpers::MessageExt;
 use whatsapp_rust::Client;
 
 const MAX_QUEUED: usize = 32;
@@ -108,9 +109,8 @@ async fn run_download(
 ) -> BackendEvent {
     let cid = key.0.clone();
     let mid = key.1.clone();
-    let lookup = store.clone();
     let attachment =
-        super::dispatch::off_thread(move || lookup.get_message_media_attachment(&cid, &mid))
+        super::dispatch::off_thread(move || store.get_message_media_attachment(&cid, &mid))
             .await
             .and_then(|attachment| {
                 attachment.ok_or_else(|| AppError::Media("Attachment metadata not found".into()))
@@ -124,22 +124,53 @@ async fn run_download(
         .download_attachment(&client, &key.0, &key.1, &attachment)
         .await
     {
-        Ok(downloaded) => {
-            let cid = key.0.clone();
-            let mid = key.1.clone();
-            let lp = downloaded.local_path.clone();
-            let tp = downloaded.thumb_path.clone();
-            let _ = super::dispatch::off_thread(move || {
-                store.update_message_media_paths(&cid, &mid, &lp, tp.as_deref())
-            })
-            .await;
-            BackendEvent::MediaReady {
-                chat_id: key.0,
-                message_id: key.1,
-                local_path: downloaded.local_path,
-                thumb_path: downloaded.thumb_path,
-            }
+        Ok(downloaded) => BackendEvent::MediaReady {
+            chat_id: key.0,
+            message_id: key.1,
+            local_path: downloaded.local_path,
+            thumb_path: downloaded.thumb_path,
+        },
+        Err(error) => key.failed(error.to_string()),
+    }
+}
+
+// Run only after select! picks this transfer. While the bridge awaits the
+// write it cannot process a replay between the identity check and UI event.
+pub(super) async fn finish_download(store: UiCacheStore, event: BackendEvent) -> BackendEvent {
+    let BackendEvent::MediaReady {
+        chat_id,
+        message_id,
+        local_path,
+        thumb_path,
+    } = event
+    else {
+        return event;
+    };
+    let key = DownloadKey(chat_id.clone(), message_id.clone());
+    let result = super::dispatch::off_thread(move || {
+        if store
+            .load_payload(&chat_id, &message_id)?
+            .is_some_and(|payload| payload.is_view_once())
+        {
+            return Ok(None);
         }
+        let saved = store.update_message_media_paths(
+            &chat_id,
+            &message_id,
+            &local_path,
+            thumb_path.as_deref(),
+        )?;
+        Ok(saved.then_some(BackendEvent::MediaReady {
+            chat_id,
+            message_id,
+            local_path,
+            thumb_path,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Some(ready)) => ready,
+        Ok(None) => key.failed("Attachment changed. Try downloading again."),
         Err(error) => key.failed(error.to_string()),
     }
 }
@@ -159,6 +190,109 @@ mod tests {
             key(id),
             async move { key(id).failed("synthetic result") }.boxed(),
         )
+    }
+
+    #[tokio::test]
+    async fn media_download_replaced_in_flight_does_not_publish_ready() {
+        use super::super::{local_attachment, session_end::tests::linked_account};
+        use crate::backend::media_cache::attachment_stem;
+        use crate::model::{MediaDownloadState, MessageContent, SendAs};
+
+        let mut account = linked_account("download-replaced");
+        let chat = ChatId::from("15550100001@s.whatsapp.net");
+        let store = account.ctx.store.clone();
+        let mut message = store.get_message(&chat, "m-1").unwrap().unwrap();
+        let dir = account.ctx.config.data_dir.join("media/files");
+        let mut photo = local_attachment(&dir.join("image.png"), SendAs::Detect, None);
+        photo.download_state = MediaDownloadState::RemoteAvailable;
+        photo.local_path = None;
+        photo.file_sha256 = Some(vec![7; 32]);
+        let stem = attachment_stem(&chat, "m-1", photo.kind, &[7; 32]);
+        message.content = MessageContent::Media {
+            attachment: Box::new(photo),
+            caption: None,
+        };
+        store.upsert_message(&message, false).unwrap();
+
+        let downloads = &mut account.ctx.media_downloads;
+        let key = DownloadKey(chat.clone(), Arc::from("m-1"));
+        let (send, receive) = tokio::sync::oneshot::channel();
+        assert!(
+            downloads.enqueue(
+                key.clone(),
+                async move {
+                    receive.await.unwrap();
+                    let local_path = dir.join(format!("{stem}.png"));
+                    std::fs::write(&local_path, b"previous photo").unwrap();
+                    BackendEvent::MediaReady {
+                        chat_id: key.0,
+                        message_id: key.1,
+                        local_path,
+                        thumb_path: None,
+                    }
+                }
+                .boxed(),
+            )
+        );
+
+        let MessageContent::Media { attachment, .. } = &mut message.content else {
+            panic!("expected photo");
+        };
+        attachment.file_sha256 = Some(vec![8; 32]);
+        store.upsert_message(&message, false).unwrap();
+        send.send(()).unwrap();
+        let result = downloads.next().await.unwrap();
+        assert!(matches!(
+            finish_download(store.clone(), result).await,
+            BackendEvent::MediaFailed { .. }
+        ));
+        let current = store
+            .get_message_media_attachment(&chat, "m-1")
+            .unwrap()
+            .unwrap();
+        assert!(current.local_path.is_none());
+        assert_eq!(current.download_state, MediaDownloadState::RemoteAvailable);
+    }
+
+    #[tokio::test]
+    async fn media_download_drains_before_account_erasure() {
+        use super::super::session_end::tests::linked_account;
+
+        let mut account = linked_account("download-unlink");
+        let file = account.ctx.config.data_dir.join("media/files/late.png");
+        let target = file.clone();
+        let downloads = &mut account.ctx.media_downloads;
+        assert!(
+            downloads.enqueue(
+                key(1),
+                async move {
+                    tokio::task::yield_now().await;
+                    std::fs::write(&target, b"late download").unwrap();
+                    BackendEvent::MediaReady {
+                        chat_id: key(1).0,
+                        message_id: key(1).1,
+                        local_path: target,
+                        thumb_path: None,
+                    }
+                }
+                .boxed(),
+            )
+        );
+        assert!(downloads.enqueue(key(2), pending().boxed()));
+        account.ctx.end_session("unlinked".into()).await;
+        assert!(!file.exists());
+        assert!(!account.ctx.media_downloads.has_work());
+        let events = account.drain();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, BackendEvent::AccountRemoved))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, BackendEvent::MediaReady { .. }))
+        );
     }
 
     #[tokio::test]

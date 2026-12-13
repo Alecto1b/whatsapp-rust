@@ -2018,6 +2018,7 @@ pub async fn run_bridge(
             }
             event = ctx.media_downloads.next(), if ctx.media_downloads.has_work() => {
                 if let Some(event) = event {
+                    let event = media_download::finish_download(ctx.store.clone(), event).await;
                     ctx.emit(event);
                 }
             }
