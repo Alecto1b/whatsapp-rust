@@ -22,9 +22,12 @@ use waproto::whatsapp as wa;
 mod business;
 mod chat_settings;
 mod extras;
+mod hidden_statuses;
 mod identity;
 mod link_preview;
 mod reactions;
+mod status_audience;
+mod status_viewers;
 
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
@@ -557,6 +560,9 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(hidden_statuses::HIDDEN_STATUSES_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(status_audience::STATUS_AUDIENCE_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(status_viewers::STATUS_VIEWERS_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
@@ -2089,6 +2095,8 @@ impl UiCacheStore {
 
     pub fn load_statuses(&self, oldest: i64) -> Result<Vec<StatusItem>, crate::model::AppError> {
         let mut conn = self.conn()?;
+        status_viewers::prune_status_views_tx(&mut conn, oldest)
+            .map_err(|e| crate::model::AppError::Database(format!("prune_status_views: {e}")))?;
         let rows: Vec<StatusRow> = sql_query(
             "SELECT id, author_jid, author_name, timestamp, text_preview, bg_color_hex, seen, has_media
              FROM statuses

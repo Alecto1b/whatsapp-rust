@@ -4,7 +4,7 @@ use crate::backend::api::{
     CHANNEL_PAGE_SIZE, ChannelPage, ChannelPreview, ChatList, FeatureEvent, StatusDraft,
 };
 use crate::backend::media_prep::prepare_status_image;
-use crate::backend::outbound::{build_media_index, status_recipients};
+use crate::backend::outbound::build_media_index;
 use crate::backend::store::{ExtractedProtoAction, ProtoMessageMeta, extract_proto_message};
 use crate::model::{
     AppError, BackendEvent, ChannelSummary, ChatId, ReceiptStatus, StatusItem, UiMessage,
@@ -14,10 +14,7 @@ use std::sync::Arc;
 use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use whatsapp_rust::download::MediaType;
-use whatsapp_rust::{
-    NewsletterMetadata, NewsletterVerification, StatusPrivacySetting, StatusSendOptions,
-    UploadOptions, schemas,
-};
+use whatsapp_rust::{NewsletterMetadata, NewsletterVerification, UploadOptions, schemas};
 
 const STATUS_FALLBACK_BACKGROUND: u32 = 0xFF1F_2C34;
 
@@ -228,26 +225,7 @@ impl BridgeContext {
 
     pub(super) async fn post_status(&self, draft: StatusDraft) -> Result<(), AppError> {
         let client = self.connected()?;
-        let saved: Vec<String> = self
-            .with_store(|store| store.contacts())
-            .await?
-            .into_iter()
-            .filter(|contact| contact.is_saved)
-            .map(|contact| contact.jid.as_str().to_string())
-            .collect();
-        let audience = client.status().audience();
-        let recipients = status_recipients(&saved, audience.as_deref())?;
-        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
-        let privacy = match audience
-            .as_ref()
-            .and_then(|a| a.mode)
-            .and_then(|mode| mode.as_known())
-        {
-            Some(Mode::ALLOW_LIST) => StatusPrivacySetting::AllowList,
-            Some(Mode::DENY_LIST) => StatusPrivacySetting::DenyList,
-            _ => StatusPrivacySetting::Contacts,
-        };
-        let options = StatusSendOptions::default().with_privacy(privacy);
+        let (recipients, options) = self.status_audience_now(&client).await?;
 
         let (sent, text_preview, background) = match draft {
             StatusDraft::Text {
@@ -295,8 +273,12 @@ impl BridgeContext {
             has_media: false,
         };
         let stored = status.clone();
-        self.with_store(move |store| store.upsert_status(&stored))
-            .await?;
+        let audience: Vec<String> = recipients.iter().map(ToString::to_string).collect();
+        self.with_store(move |store| {
+            store.upsert_status(&stored)?;
+            store.keep_status_audience(&stored.id, &audience)
+        })
+        .await?;
         self.emit_feature(FeatureEvent::StatusPosted(status));
         Ok(())
     }

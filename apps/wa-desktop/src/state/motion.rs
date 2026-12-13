@@ -34,6 +34,7 @@ pub enum Dialog {
     Library,
     Camera,
     StatusCompose,
+    StatusViewers,
 }
 
 /// What is on screen right now, as far as motion cares.
@@ -381,6 +382,7 @@ impl AppState {
             (self.library.dialog.is_some(), Dialog::Library),
             (self.camera != CameraState::Idle, Dialog::Camera),
             (self.status_compose.is_some(), Dialog::StatusCompose),
+            (self.popup == Popup::StatusViewers, Dialog::StatusViewers),
         ]
         .into_iter()
         .find_map(|(open, dialog)| open.then_some(dialog))

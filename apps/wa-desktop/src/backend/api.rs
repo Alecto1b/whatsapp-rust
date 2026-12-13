@@ -75,6 +75,28 @@ pub struct Reactor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusViewer {
+    pub jid: Arc<str>,
+    pub name: String,
+    /// The profile name of someone who is not a saved contact.
+    pub push_name: Option<Arc<str>>,
+    pub viewed_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusViews {
+    /// Everyone who viewed, including those who cannot be listed.
+    pub total: usize,
+    pub listed: Vec<StatusViewer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusViewers {
+    ReadReceiptsOff,
+    Seen(StatusViews),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusDraft {
     Text {
         text: String,
@@ -171,6 +193,15 @@ pub const fn privacy_options(category: &PrivacyCategory) -> &'static [PrivacyVal
 
 #[derive(Debug, Clone)]
 pub enum FeatureCommand {
+    /// Hides or shows again one author's status updates, synced as `userStatusMute`.
+    SetStatusHidden {
+        author: Arc<str>,
+        hidden: bool,
+    },
+    /// Revokes one of the account's own status updates.
+    DeleteStatus {
+        status_id: Arc<str>,
+    },
     Forward {
         sources: Vec<UiMessage>,
         targets: Vec<ChatId>,
@@ -248,6 +279,9 @@ pub enum FeatureCommand {
         chat_id: ChatId,
         message_id: Arc<str>,
     },
+    LoadStatusViewers {
+        status_id: Arc<str>,
+    },
     SetFavorite {
         chat_id: ChatId,
         favorite: bool,
@@ -308,12 +342,21 @@ pub enum FeatureEvent {
     ContactsLoaded(Vec<ContactEntry>),
     /// Each person's other address paired with the one-to-one chat they already have.
     PersonChatsLoaded(Vec<(Arc<str>, ChatId)>),
+    HiddenStatusesLoaded(Vec<Arc<str>>),
+    StatusHiddenChanged {
+        author: Arc<str>,
+        hidden: bool,
+    },
     NumberLookedUp {
         digits: String,
         chat_id: Result<Option<ChatId>, String>,
     },
     ListsLoaded(Vec<ChatList>),
     StatusPosted(StatusItem),
+    StatusViewersLoaded {
+        status_id: Arc<str>,
+        viewers: StatusViewers,
+    },
     ChannelPreviewed(ChannelPreview),
     ChannelFollowChanged {
         channel_id: ChatId,
