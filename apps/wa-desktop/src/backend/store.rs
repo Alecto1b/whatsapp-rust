@@ -787,7 +787,7 @@ impl UiCacheStore {
                 }
                 match extract_web_message_info(chat_jid, web_msg, own_jid) {
                     ExtractedProtoAction::Message(ui_msg) => {
-                        upsert_message_row_tx(conn, &ui_msg)?;
+                        upsert_message_row_tx(conn, &ui_msg, web_msg.message.as_option())?;
                         if let Some(payload) = web_msg.message.as_option() {
                             extras::save_payload_tx(conn, chat_jid, &ui_msg.id, payload)?;
                         }
@@ -1141,10 +1141,20 @@ impl UiCacheStore {
         msg: &UiMessage,
         increment_unread: bool,
     ) -> Result<ChatSummary, crate::model::AppError> {
+        self.upsert_message_with_cached_media(msg, increment_unread, None)
+            .map(|(summary, _)| summary)
+    }
+
+    pub(super) fn upsert_message_with_cached_media(
+        &self,
+        msg: &UiMessage,
+        increment_unread: bool,
+        payload: Option<&wa::Message>,
+    ) -> Result<(ChatSummary, Option<MediaAttachment>), crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let already_stored = message_exists_tx(conn, &msg.chat_id, &msg.id)?;
-            upsert_message_row_tx(conn, msg)?;
+            let preserved_media = upsert_message_row_tx(conn, msg, payload)?;
 
             let chat_jid = msg.chat_id.as_str();
             let is_group = msg.chat_id.is_group();
@@ -1195,7 +1205,7 @@ impl UiCacheStore {
             )
             .bind::<Text, _>(chat_jid)
             .get_result(conn)?;
-            summarize_tx(conn, row)
+            Ok((summarize_tx(conn, row)?, preserved_media))
         })
         .map_err(|e| crate::model::AppError::Database(format!("upsert_message: {e}")))
     }
@@ -2171,8 +2181,18 @@ fn message_exists_tx(
         .map(|row| row.is_some())
 }
 
-fn upsert_message_row_tx(conn: &mut SqliteConnection, msg: &UiMessage) -> QueryResult<usize> {
-    let (content_kind, body_text, content_json) = encode_message_content(&msg.content);
+fn upsert_message_row_tx(
+    conn: &mut SqliteConnection,
+    msg: &UiMessage,
+    payload: Option<&wa::Message>,
+) -> QueryResult<Option<MediaAttachment>> {
+    let preserved = if payload.is_some_and(|message| !message.is_view_once()) {
+        preserve_cached_media_tx(conn, msg)?
+    } else {
+        None
+    };
+    let (content_kind, body_text, content_json) =
+        encode_message_content(preserved.as_ref().unwrap_or(&msg.content));
     let quoted_json = msg
         .quoted
         .as_ref()
@@ -2207,7 +2227,63 @@ fn upsert_message_row_tx(conn: &mut SqliteConnection, msg: &UiMessage) -> QueryR
     .bind::<Integer, _>(i32::from(msg.is_starred))
     .bind::<Integer, _>(i32::from(msg.is_forwarded))
     .bind::<Nullable<Text>, _>(quoted_json.as_deref())
-    .execute(conn)
+    .execute(conn)?;
+    Ok(preserved.and_then(|content| match content {
+        MessageContent::Media { attachment, .. } => Some(*attachment),
+        _ => None,
+    }))
+}
+
+fn preserve_cached_media_tx(
+    conn: &mut SqliteConnection,
+    msg: &UiMessage,
+) -> QueryResult<Option<MessageContent>> {
+    let MessageContent::Media {
+        attachment,
+        caption,
+    } = &msg.content
+    else {
+        return Ok(None);
+    };
+    let Some(hash) = attachment
+        .file_sha256
+        .as_deref()
+        .filter(|hash| hash.len() == 32)
+    else {
+        return Ok(None);
+    };
+    if attachment.local_path.is_some() {
+        return Ok(None);
+    }
+    let row = sql_query(
+        "SELECT COALESCE(content_json, '') AS val FROM messages
+         WHERE chat_jid = ?1 AND id = ?2 AND content_kind = 'media'",
+    )
+    .bind::<Text, _>(msg.chat_id.as_str())
+    .bind::<Text, _>(msg.id.as_ref())
+    .get_result::<TextRow>(conn)
+    .optional()?;
+    let Some(MessageContent::Media {
+        attachment: cached, ..
+    }) = row.and_then(|row| serde_json::from_str::<MessageContent>(&row.val).ok())
+    else {
+        return Ok(None);
+    };
+    if cached.kind != attachment.kind
+        || cached.file_sha256.as_deref() != Some(hash)
+        || !cached.local_path.as_deref().is_some_and(Path::is_file)
+        || cached.download_state != MediaDownloadState::Ready
+    {
+        return Ok(None);
+    }
+    let mut merged = attachment.clone();
+    merged.local_path = cached.local_path;
+    merged.thumb_path = cached.thumb_path;
+    merged.download_state = MediaDownloadState::Ready;
+    Ok(Some(MessageContent::Media {
+        attachment: merged,
+        caption: caption.clone(),
+    }))
 }
 
 fn edit_message_tx(
@@ -3238,6 +3314,99 @@ mod tests {
             quoted: None,
             reactions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn media_replay_preserves_a_downloaded_attachment() {
+        let dir = crate::backend::test_support::temp_dir("store-media-replay");
+        let db = dir.join("ui_cache.db");
+        let store = UiCacheStore::open(&db).unwrap();
+        let mut message = sample_msg("15550001002@s.whatsapp.net", "image", 1, false, "");
+        let mut image = wa::message::ImageMessage::default();
+        image.mimetype = Some("image/png".into());
+        image.file_sha256 = Some(vec![7; 32]);
+        let mut proto = wa::Message::default();
+        proto.image_message = waproto::protobuf::MessageField::some(image);
+        message.content = extract_content_and_context(&proto).0.unwrap();
+
+        store.upsert_message(&message, true).unwrap();
+        let local = dir.join("image.png");
+        let thumb = dir.join("image_thumb.png");
+        std::fs::write(&local, b"existing cached image").unwrap();
+        std::fs::write(&thumb, b"existing cached thumbnail").unwrap();
+        store
+            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+            .unwrap();
+        let (_, published) = store
+            .upsert_message_with_cached_media(&message, true, Some(&proto))
+            .unwrap();
+        assert_eq!(
+            published.unwrap().local_path.as_deref(),
+            Some(local.as_path())
+        );
+        drop(store);
+
+        let store = UiCacheStore::open(&db).unwrap();
+        let media = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(media.local_path.as_deref(), Some(local.as_path()));
+        assert_eq!(media.thumb_path.as_deref(), Some(thumb.as_path()));
+        assert_eq!(media.download_state, MediaDownloadState::Ready);
+
+        // A cache eviction can leave the saved path behind. Replay must make
+        // the attachment downloadable again instead of publishing a Ready row.
+        std::fs::remove_file(&local).unwrap();
+        let (_, published) = store
+            .upsert_message_with_cached_media(&message, false, Some(&proto))
+            .unwrap();
+        assert!(published.is_none(), "do not preserve a missing original");
+        let missing = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
+            .unwrap();
+        assert!(missing.local_path.is_none());
+        assert_eq!(missing.download_state, MediaDownloadState::RemoteAvailable);
+        std::fs::write(&local, b"downloaded again").unwrap();
+        store
+            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+            .unwrap();
+
+        // The same chat/message key is not sufficient to reuse a local file
+        // when the incoming attachment describes different plaintext.
+        let MessageContent::Media { attachment, .. } = &mut message.content else {
+            panic!("expected media");
+        };
+        attachment.file_sha256 = Some(vec![8; 32]);
+        proto.image_message.as_option_mut().unwrap().file_sha256 = Some(vec![8; 32]);
+        let (_, published) = store
+            .upsert_message_with_cached_media(&message, false, Some(&proto))
+            .unwrap();
+        assert!(published.is_none());
+        let changed = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
+            .unwrap();
+        assert!(changed.local_path.is_none());
+        assert_eq!(changed.download_state, MediaDownloadState::RemoteAvailable);
+
+        store
+            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+            .unwrap();
+        proto.image_message.as_option_mut().unwrap().view_once = Some(true);
+        let (_, published) = store
+            .upsert_message_with_cached_media(&message, false, Some(&proto))
+            .unwrap();
+        assert!(
+            published.is_none(),
+            "never reuse a cached path for View Once"
+        );
+        let view_once = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
+            .unwrap();
+        assert!(view_once.local_path.is_none());
     }
 
     #[test]
