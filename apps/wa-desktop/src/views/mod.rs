@@ -3,6 +3,7 @@ mod avatar;
 pub mod calls;
 mod channels;
 pub mod chat_list;
+mod chats_settings;
 mod composer;
 mod connection_banner;
 pub mod conversation;
@@ -687,6 +688,8 @@ mod tests {
                 SettingsPage::Account,
                 SettingsPage::Privacy,
                 SettingsPage::Blocked,
+                SettingsPage::Chats,
+                SettingsPage::MediaUploadQuality,
                 SettingsPage::Notifications,
                 SettingsPage::Shortcuts,
             ] {

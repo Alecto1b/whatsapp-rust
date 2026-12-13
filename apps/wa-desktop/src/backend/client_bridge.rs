@@ -184,6 +184,7 @@ struct BridgeContext {
     media_sends: tokio::task::JoinSet<()>,
     media_downloads: media_download::Downloads,
     photo_tasks: avatars::PhotoTasks,
+    account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
 
 impl BridgeContext {
@@ -214,6 +215,7 @@ impl BridgeContext {
             media_sends: tokio::task::JoinSet::new(),
             media_downloads: Default::default(),
             photo_tasks: Default::default(),
+            account_kind_lookup: tokio::task::JoinSet::new(),
         }
     }
 
@@ -374,6 +376,7 @@ impl BridgeContext {
         for key in self.media_downloads.drain_for_disconnect().await {
             self.emit(key.failed("Disconnected"));
         }
+        self.account_kind_lookup.shutdown().await;
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
         }
@@ -435,8 +438,10 @@ impl BridgeContext {
             Event::Connected(_) => {
                 self.pairing = PairingUiState::default();
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
+                self.emit_cached_account_kind().await;
                 self.refresh_own_photo();
                 self.emit_current_chats_page().await;
+                self.refresh_account_kind();
             }
             Event::Disconnected(disc) => {
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
@@ -610,7 +615,7 @@ impl BridgeContext {
                     );
 
                     match action {
-                        ExtractedProtoAction::Message(ui_msg) => {
+                        ExtractedProtoAction::Message(mut ui_msg) => {
                             let store = self.store.clone();
                             let msg_clone = (*ui_msg).clone();
                             let payload = inbound.message.clone();
@@ -628,20 +633,33 @@ impl BridgeContext {
                                         && !inbound.info.source.is_group
                                 })
                                 .map(|name| (msg_clone.chat_id.as_str().to_string(), name));
-                            if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
-                                if let Some(pair) = business_name {
-                                    store.save_business_names(&[pair])?;
-                                }
-                                if let Some((jid, pn)) = push_name_update {
-                                    let _ = store.upsert_contact(&jid, None, None, Some(&pn));
-                                }
-                                let summary =
-                                    store.upsert_message(&msg_clone, !msg_clone.from_me)?;
-                                store.save_payload(&msg_clone.chat_id, &msg_clone.id, &payload)?;
-                                Ok::<_, AppError>(summary)
-                            })
-                            .await
+                            if let Ok(Ok((summary, cached_media))) =
+                                tokio::task::spawn_blocking(move || {
+                                    if let Some(pair) = business_name {
+                                        store.save_business_names(&[pair])?;
+                                    }
+                                    if let Some((jid, pn)) = push_name_update {
+                                        let _ = store.upsert_contact(&jid, None, None, Some(&pn));
+                                    }
+                                    let upserted = store.upsert_message_with_cached_media(
+                                        &msg_clone,
+                                        !msg_clone.from_me,
+                                        Some(&payload),
+                                    )?;
+                                    store.save_payload(
+                                        &msg_clone.chat_id,
+                                        &msg_clone.id,
+                                        &payload,
+                                    )?;
+                                    Ok::<_, AppError>(upserted)
+                                })
+                                .await
                             {
+                                if let (Some(cached), MessageContent::Media { attachment, .. }) =
+                                    (cached_media, &mut ui_msg.content)
+                                {
+                                    **attachment = cached;
+                                }
                                 let labelled = self.labelled(ui_msg).await;
                                 let alert =
                                     inbound::alerts_user(&inbound.info).then(|| labelled.clone());
@@ -2001,6 +2019,11 @@ pub async fn run_bridge(
             event = ctx.media_downloads.next(), if ctx.media_downloads.has_work() => {
                 if let Some(event) = event {
                     ctx.emit(event);
+                }
+            }
+            answer = ctx.account_kind_lookup.join_next(), if !ctx.account_kind_lookup.is_empty() => {
+                if let Some(Ok(answer)) = answer {
+                    ctx.apply_account_kind(answer).await;
                 }
             }
             sdk_evt = sdk_evt_rx.recv() => {
