@@ -1,6 +1,8 @@
 use super::BridgeContext;
+use super::dispatch::off_thread;
 use crate::backend::api::FeatureEvent;
-use crate::model::{AppError, ChatId, UiMessage};
+use crate::backend::store::UiCacheStore;
+use crate::model::{AccountKind, AppError, BackendEvent, ChatId, UiMessage};
 use futures::StreamExt;
 use std::sync::Arc;
 use whatsapp_rust::{Client, Jid};
@@ -13,6 +15,41 @@ async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String
             log::warn!("phone number lookup failed: {err}");
             None
         }
+    }
+}
+
+/// `None` when WhatsApp did not give a usable answer about our own number.
+async fn own_business_answer(client: &Client) -> Option<bool> {
+    let own = client.pn().or_else(|| client.lid())?.to_non_ad();
+    let found = match client.contacts().get_user_info(&[own]).await {
+        Ok(found) => found,
+        Err(err) => {
+            log::warn!("could not ask whether this is a Business account: {err}");
+            return None;
+        }
+    };
+    let info = found.values().next()?;
+    info.business_error.is_none().then_some(info.is_business)
+}
+
+/// Usync reports a missing or failed business entry as "not a business" without failing the
+/// request, so only a positive answer is trusted. A consumer is what the app assumes anyway.
+async fn record_account_kind(
+    store: UiCacheStore,
+    events: async_channel::Sender<BackendEvent>,
+    is_business: Option<bool>,
+) {
+    if is_business != Some(true) {
+        return;
+    }
+    let kind = AccountKind::Business;
+    match off_thread(move || store.save_account_kind(kind)).await {
+        Ok(()) => {
+            if let Err(err) = events.try_send(BackendEvent::AccountKindLoaded(kind)) {
+                log::debug!("account kind event dropped: {err}");
+            }
+        }
+        Err(err) => log::warn!("could not cache the account kind: {err}"),
     }
 }
 
@@ -140,6 +177,32 @@ impl BridgeContext {
             .await
     }
 
+    /// WhatsApp Web themes a Business account differently. It learns that from the platform the
+    /// phone reported when pairing, which this client never kept, so the account's own usync
+    /// business entry stands in and is cached so a restart or a lost connection still knows.
+    pub(super) async fn emit_cached_account_kind(&self) {
+        match self.with_store(|store| store.account_kind()).await {
+            Ok(Some(kind)) => self.emit(BackendEvent::AccountKindLoaded(kind)),
+            Ok(None) => {}
+            Err(err) => log::warn!("could not read the cached account kind: {err}"),
+        }
+    }
+
+    /// Runs beside the bridge loop, because the lookup is a network round trip.
+    pub(super) fn refresh_account_kind(&mut self) {
+        let Some(client) = self.client.clone().filter(|client| client.is_logged_in()) else {
+            return;
+        };
+        self.account_kind_lookup
+            .spawn(async move { own_business_answer(&client).await });
+    }
+
+    /// Run on the bridge loop, so the write finishes before a subsequent logout can wipe
+    /// the store. A logout that wins the race instead discards all outstanding answers.
+    pub(super) async fn apply_account_kind(&self, answer: Option<bool>) {
+        record_account_kind(self.store.clone(), self.evt_tx.clone(), answer).await;
+    }
+
     /// Asks WhatsApp for the verified business name of chats that have no name.
     pub(super) async fn learn_business_names(&self) -> Result<(), AppError> {
         let Some(client) = self.client.clone() else {
@@ -175,5 +238,140 @@ impl BridgeContext {
             store.mark_looked_up(&pending)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::session_end::tests::{linked_account, run};
+    use super::record_account_kind;
+    use crate::model::{AccountKind, BackendEvent};
+    use std::sync::Arc;
+    use wacore::types::events::{Connected, Event};
+
+    fn announced_kinds(events: Vec<BackendEvent>) -> Vec<AccountKind> {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                BackendEvent::AccountKindLoaded(kind) => Some(kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_or_partial_lookup_keeps_a_cached_business_account() {
+        let account = linked_account("account_kind_partial");
+        account
+            .ctx
+            .store
+            .save_account_kind(AccountKind::Business)
+            .expect("cached kind");
+
+        for answer in [None, Some(false)] {
+            run(record_account_kind(
+                account.ctx.store.clone(),
+                account.ctx.evt_tx.clone(),
+                answer,
+            ));
+        }
+
+        assert_eq!(
+            account.ctx.store.account_kind().expect("read"),
+            Some(AccountKind::Business)
+        );
+        assert!(announced_kinds(account.drain()).is_empty());
+    }
+
+    #[test]
+    fn a_positive_answer_is_cached_and_announced() {
+        let account = linked_account("account_kind_positive");
+
+        run(account.ctx.apply_account_kind(Some(true)));
+
+        assert_eq!(
+            account.ctx.store.account_kind().expect("read"),
+            Some(AccountKind::Business)
+        );
+        assert_eq!(
+            announced_kinds(account.drain()),
+            vec![AccountKind::Business]
+        );
+    }
+
+    #[test]
+    fn logout_discards_an_account_kind_lookup_that_is_still_running() {
+        let mut account = linked_account("account_kind_late");
+
+        run(async {
+            let (started, received) = tokio::sync::oneshot::channel();
+            account.ctx.account_kind_lookup.spawn(async move {
+                started.send(()).expect("started");
+                std::future::pending::<Option<bool>>().await
+            });
+            received.await.expect("lookup started");
+            account.ctx.end_session("removed".to_string()).await;
+            assert!(account.ctx.account_kind_lookup.is_empty());
+        });
+
+        assert_eq!(account.ctx.store.account_kind().expect("read"), None);
+        assert!(announced_kinds(account.drain()).is_empty());
+    }
+
+    #[test]
+    fn logout_discards_a_ready_account_kind_answer_not_yet_applied() {
+        let mut account = linked_account("account_kind_ready");
+
+        run(async {
+            let lookup = account.ctx.account_kind_lookup.spawn(async { Some(true) });
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while !lookup.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("lookup completed before logout");
+
+            account.ctx.end_session("removed".to_string()).await;
+            assert!(account.ctx.account_kind_lookup.is_empty());
+        });
+
+        assert_eq!(account.ctx.store.account_kind().expect("read"), None);
+        assert!(announced_kinds(account.drain()).is_empty());
+    }
+
+    fn connected() -> Arc<Event> {
+        Arc::new(Event::Connected(Connected::builder().build()))
+    }
+
+    #[test]
+    fn connecting_announces_the_account_kind_remembered_from_an_earlier_run() {
+        let mut account = linked_account("account_kind_remembered");
+        account
+            .ctx
+            .store
+            .save_account_kind(AccountKind::Business)
+            .expect("cached kind");
+
+        run(account.ctx.handle_sdk_event(connected()));
+
+        assert!(account.drain().iter().any(|event| matches!(
+            event,
+            BackendEvent::AccountKindLoaded(AccountKind::Business)
+        )));
+    }
+
+    #[test]
+    fn connecting_says_nothing_about_the_kind_while_it_is_unknown() {
+        let mut account = linked_account("account_kind_unknown");
+
+        run(account.ctx.handle_sdk_event(connected()));
+
+        assert!(
+            !account
+                .drain()
+                .iter()
+                .any(|event| matches!(event, BackendEvent::AccountKindLoaded(_)))
+        );
     }
 }
