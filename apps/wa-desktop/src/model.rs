@@ -134,6 +134,8 @@ pub enum SettingsPage {
     Account,
     Privacy,
     Blocked,
+    Chats,
+    MediaUploadQuality,
     Notifications,
     Shortcuts,
 }

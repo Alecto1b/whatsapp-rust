@@ -664,6 +664,51 @@ fn render_parity_snapshots_timeline_cues() {
 
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_chats_settings_snapshots() {
+    use crate::model::SettingsPage;
+    use crate::state::chat_settings::ChatSettingsAction;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_chats_settings", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        let shots = [
+            ("settings_root", None),
+            (
+                "chats_settings",
+                Some(Message::OpenSettingsPage(SettingsPage::Chats)),
+            ),
+            (
+                "theme_dialog",
+                Some(Message::ChatSettings(ChatSettingsAction::OpenTheme)),
+            ),
+            (
+                "upload_quality",
+                Some(Message::OpenSettingsPage(SettingsPage::MediaUploadQuality)),
+            ),
+        ];
+        for (name, step) in shots {
+            if name == "upload_quality" {
+                let _ = state.update(Message::Chats(
+                    crate::state::chats::ChatsAction::CloseDialog,
+                ));
+            }
+            if let Some(step) = step {
+                let _ = state.update(step);
+            }
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(&state, size, &path).expect("render");
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_new_chat_snapshots() {
     let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
         eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
