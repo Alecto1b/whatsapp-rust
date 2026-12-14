@@ -1,6 +1,7 @@
 pub mod account;
 pub mod attach_preview;
 pub mod calls;
+pub mod chat_settings;
 mod chat_timer;
 pub mod chat_window;
 pub mod chats;
@@ -51,12 +52,12 @@ use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState, MemoryStats,
-    MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage, ReceiptStatus,
-    RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
-    avatar_color_index_for,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AccountKind, AppConfig, AttachKind, AuthState, BackendCommand,
+    BackendEvent, CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary,
+    CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState,
+    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
+    ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -235,6 +236,7 @@ pub enum Message {
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
+    ChatSettings(chat_settings::ChatSettingsAction),
     Reactions(reactions::ReactionsAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
@@ -285,6 +287,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub backend: Option<BackendHandle>,
     pub theme_mode: ThemeMode,
+    pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
     pub auth: AuthState,
@@ -445,7 +448,13 @@ fn video_event_stream(feed: &VideoFeed) -> impl futures::Stream<Item = Message> 
 
 impl AppState {
     pub fn boot(config: AppConfig) -> (Self, Task<Message>) {
-        let theme_mode = config.initial_theme;
+        Self::boot_with_theme_override(config, None)
+    }
+
+    fn boot_with_theme_override(
+        config: AppConfig,
+        theme_override: Option<ThemeMode>,
+    ) -> (Self, Task<Message>) {
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
             PairingTab::PhoneNumber
@@ -474,10 +483,16 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
         };
 
+        let theme_mode = chat_settings::launch_theme(
+            preferences.chats.theme,
+            config.initial_theme,
+            theme_override,
+        );
         let mut state = Self {
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
+                chats: preferences.chats,
                 ..AccountState::default()
             },
             selection: None,
@@ -520,6 +535,7 @@ impl AppState {
             config,
             backend,
             theme_mode,
+            account_kind: AccountKind::default(),
             window_width: crate::desktop::window_prefs::DEFAULT_SIZE.width,
             window_height: crate::desktop::window_prefs::DEFAULT_SIZE.height,
             auth: AuthState::Initializing,
@@ -589,7 +605,15 @@ impl AppState {
         }
 
         state.refresh_local_memory_stats();
-        (state, motion::read_desktop_setting())
+        let system_theme = if theme_override.is_some() {
+            Task::none()
+        } else {
+            state.follow_system_theme()
+        };
+        (
+            state,
+            Task::batch([motion::read_desktop_setting(), system_theme]),
+        )
     }
 
     fn init_demo_chats(&mut self) {
@@ -858,9 +882,7 @@ impl AppState {
             Message::NotificationClicked(chat_id) => {
                 return self.handle_notification_click(chat_id);
             }
-            Message::ToggleTheme => {
-                self.theme_mode = self.theme_mode.toggled();
-            }
+            Message::ToggleTheme => self.toggle_theme(),
             Message::SelectNavTab(tab) => self.handle_select_nav_tab(tab),
             Message::SelectChatFilter(filter) => {
                 self.chat_filter = filter;
@@ -1005,6 +1027,7 @@ impl AppState {
             Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),
             Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
             Message::Mute(action) => self.handle_mute(action),
+            Message::ChatSettings(action) => return self.handle_chat_settings(action),
             Message::Reactions(action) => self.handle_reactions(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
@@ -2536,6 +2559,7 @@ impl AppState {
                 self.notify_incoming(&message);
             }
             BackendEvent::LiveReactionReceived(reaction) => self.notify_reaction(&reaction),
+            BackendEvent::AccountKindLoaded(kind) => self.account_kind = kind,
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {
                 if self.active_status_id.as_ref() == Some(&status_id) {
