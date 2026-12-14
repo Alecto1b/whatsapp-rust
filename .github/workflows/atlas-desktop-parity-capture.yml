@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3a82d33b7f2a5723597a4844ea0f1ef021be2eab
+          ref: 1b3c379a9472be3a600bc10f5385d4186e86ee6c
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
@@ -29,7 +29,7 @@ jobs:
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "3a82d33b7f2a5723597a4844ea0f1ef021be2eab"
+          test "$(git rev-parse HEAD)" = "1b3c379a9472be3a600bc10f5385d4186e86ee6c"
           # Match the real browser's logical viewport. Patch only the test fixture in this runner.
           python3 - <<'PY'
           from pathlib import Path
@@ -54,7 +54,7 @@ jobs:
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-parity-3a82d33-1363x936
+          name: desktop-parity-1b3c379-1363x936
           path: |
             ${{ runner.temp }}/atlas-parity/shell_1363x936_light.png
             ${{ runner.temp }}/atlas-parity/shell_1363x936_dark.png
