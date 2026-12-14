@@ -4,6 +4,7 @@
 
 use super::{AppState, Message, TIMELINE_ID};
 use crate::backend::api::Arrival;
+use crate::model::ChatId;
 use crate::theme::motion::cubic_bezier;
 use iced::time::{Duration, Instant};
 use iced::widget::operation::{self, AbsoluteOffset};
@@ -128,6 +129,8 @@ fn flash_alpha(t: f32) -> f32 {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
+    /// The chat was just opened and its first page is on the way.
+    Opening,
     Loading {
         pages: u8,
     },
@@ -230,6 +233,36 @@ impl AppState {
             now: None,
         });
         self.continue_quote_jump();
+    }
+
+    /// Opens the chat of a message found outside it, then goes to that message.
+    pub(super) fn open_at_message(&mut self, chat_id: ChatId, message_id: Arc<str>) {
+        self.handle_select_chat(chat_id);
+        let loaded = self.messages.iter().any(|msg| msg.id == message_id);
+        self.quote_jump = Some(QuoteJump {
+            target: message_id,
+            arrival: Arrival::Slide,
+            measure_ticket: None,
+            phase: if loaded || self.demo_store.is_some() {
+                Phase::Loading { pages: 0 }
+            } else {
+                Phase::Opening
+            },
+            now: None,
+        });
+        self.continue_quote_jump();
+    }
+
+    /// The first page of a chat that a jump is waiting for has arrived.
+    pub(super) fn quote_jump_chat_opened(&mut self) {
+        if self
+            .quote_jump
+            .as_ref()
+            .is_some_and(|jump| jump.phase == Phase::Opening)
+        {
+            self.set_quote_phase(Phase::Loading { pages: 0 });
+            self.continue_quote_jump();
+        }
     }
 
     /// Pages back through the chat until the quoted message is loaded, then asks for its place.
@@ -382,7 +415,7 @@ impl AppState {
                 }
                 Task::none()
             }
-            Phase::Loading { .. } | Phase::Measuring { .. } => Task::none(),
+            Phase::Opening | Phase::Loading { .. } | Phase::Measuring { .. } => Task::none(),
         }
     }
 

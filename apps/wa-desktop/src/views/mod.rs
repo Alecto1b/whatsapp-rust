@@ -17,6 +17,7 @@ mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
 pub mod info_drawer;
+mod media_hub;
 mod media_panel;
 mod media_viewer;
 mod menus;
@@ -76,6 +77,11 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .and_then(|id| state.statuses.iter().find(|status| &status.id == id));
     let modals = [
         status.map(|status| overlays::status_viewer(state, status)),
+        state
+            .library
+            .media_hub
+            .as_ref()
+            .map(|hub| scrimmed(state, media_hub::view(state, hub))),
         state
             .media_viewer
             .as_ref()
@@ -148,9 +154,7 @@ fn main_pane(state: &AppState) -> Element<'_, Message> {
             "Groups that belong to your communities appear in the list.",
         )),
         NavTab::Settings => Some((Icon::Settings, "Settings", "")),
-        NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media => {
-            None
-        }
+        NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat => None,
     };
 
     if state.nav_tab == NavTab::Channels
@@ -253,8 +257,7 @@ fn authenticated_shell(state: &AppState) -> Element<'_, Message> {
                 | NavTab::Communities
                 | NavTab::Starred
                 | NavTab::Settings
-                | NavTab::NewChat
-                | NavTab::Media => false,
+                | NavTab::NewChat => false,
             };
             let active_pane = if show_conversation {
                 main_pane(state)
@@ -289,7 +292,6 @@ fn left_panel(state: &AppState, width: Length) -> Element<'_, Message> {
         }
         NavTab::Status | NavTab::Communities | NavTab::Starred => secondary::view(state),
         NavTab::Channels => channels::panel(state),
-        NavTab::Media => media_panel::pane(state),
         NavTab::Settings => settings::view(state),
     };
     container(content)
@@ -641,7 +643,6 @@ mod tests {
                         NavTab::Starred,
                         NavTab::Settings,
                         NavTab::NewChat,
-                        NavTab::Media,
                     ] {
                         state.nav_tab = tab;
                         let _ = root(&state);

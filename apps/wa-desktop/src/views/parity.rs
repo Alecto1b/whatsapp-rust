@@ -6,12 +6,13 @@ use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AccountKind, AuthState, BackendEvent, ChatFilter, ChatId, LinkPreview, MediaAttachment,
+    AccountKind, AuthState, BackendEvent, ChatFilter, ChatId, HubTab, LinkPreview, MediaAttachment,
     MediaBadge, MediaDownloadState, MediaKind, MessageContent, NavTab, Popup, QuotedMessage,
     ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
+use crate::state::media_hub::HubAction;
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
@@ -368,6 +369,154 @@ fn gradient_image((width, height): (u32, u32), top: [u8; 3], bottom: [u8; 3]) ->
     image::RgbImage::from_fn(width, height, |_, y| {
         image::Rgb([mix(y, 0), mix(y, 1), mix(y, 2)])
     })
+}
+
+/// Media, documents and links spread over three chats and four date groups.
+fn share_across_chats(state: &mut AppState, files: &Path) {
+    const DAY: i64 = 86_400;
+    let now = wacore::time::now_secs();
+    let picture = |index: usize| {
+        let path = files.join(format!("hub-{index}.png"));
+        let shade = 0x30 + 0x18 * index as u8;
+        gradient(&path, (400, 400), [shade, 0x7b, 0xd5], [0x00, 0xd2, shade]);
+        path
+    };
+    let media =
+        |name: &str, path: PathBuf, kind: MediaKind, caption: Option<&str>| MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind,
+                local_path: Some(path),
+                duration_secs: (kind == MediaKind::Video).then_some(29),
+                ..document_attachment(name, "image/png", 48_128)
+            }),
+            caption: caption.map(ToOwned::to_owned),
+        };
+    let document = |name: &str, bytes: u64, caption: Option<&str>| MessageContent::Media {
+        attachment: Box::new(document_attachment(name, "application/pdf", bytes)),
+        caption: caption.map(ToOwned::to_owned),
+    };
+    let link = |url: &str, title: &str| MessageContent::Link {
+        text: format!("Worth a read {url}"),
+        preview: Box::new(LinkPreview {
+            url: url.to_string(),
+            title: Some(title.to_string()),
+            description: None,
+            thumbnail: None,
+        }),
+    };
+    let photos = (0..8).map(|index| {
+        let age = [0, 0, 0, 1, 1, 4, 5, 70][index];
+        let kind = if index == 2 {
+            MediaKind::Video
+        } else {
+            MediaKind::Image
+        };
+        let chat = [CHAT_MAYA, CHAT_RUST_CORE, CHAT_CLARA][index % 3];
+        (
+            chat,
+            age,
+            media("photo.png", picture(index), kind, Some("Ridge at sunrise")),
+        )
+    });
+    let others = [
+        (
+            CHAT_MAYA,
+            0,
+            document("release-plan.pdf", 245_760, Some("Plan for the release")),
+        ),
+        (CHAT_RUST_CORE, 1, document("benchmarks.csv", 18_432, None)),
+        (
+            CHAT_CLARA,
+            40,
+            document("floor-plan.pdf", 1_572_864, Some("Second draft")),
+        ),
+        (
+            CHAT_RUST_CORE,
+            0,
+            link("https://www.example.com/protocol", "Notes on the protocol"),
+        ),
+        (
+            CHAT_MAYA,
+            3,
+            MessageContent::Text("Recipe at www.example.org/soup".to_string()),
+        ),
+        (
+            CHAT_CLARA,
+            45,
+            link("https://example.net/tickets", "Train tickets"),
+        ),
+    ];
+    for (index, (chat, age, content)) in photos.chain(others).enumerate() {
+        let from_me = index % 4 == 3;
+        state.share_in_demo_chat(UiMessage {
+            id: Arc::from(format!("hub-{index}")),
+            chat_id: ChatId::from(chat),
+            sender_jid: Arc::from("15550100001@s.whatsapp.net"),
+            sender_name: Arc::from(if from_me { "You" } else { "Maya" }),
+            sender_color_idx: 2,
+            from_me,
+            timestamp: now - age * DAY - index as i64,
+            content,
+            receipt: ReceiptStatus::Read,
+            is_edited: false,
+            is_starred: false,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        });
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_media_hub_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let files = temp_dir("parity_hub_files");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_hub", theme, true, size);
+        share_across_chats(&mut state, &files);
+        let hub = |action| Message::MediaHub(action);
+        let scenes = [
+            ("media", vec![hub(HubAction::Open)]),
+            ("docs", vec![hub(HubAction::SelectTab(HubTab::Docs))]),
+            ("links", vec![hub(HubAction::SelectTab(HubTab::Links))]),
+            (
+                "links-menu",
+                vec![Message::TogglePopup(Popup::MediaHubSort)],
+            ),
+            (
+                "search",
+                vec![
+                    Message::ClosePopup,
+                    hub(HubAction::SelectTab(HubTab::Docs)),
+                    hub(HubAction::OpenSearch),
+                    hub(HubAction::SearchInput("plan".to_string())),
+                ],
+            ),
+            (
+                "empty",
+                vec![hub(HubAction::SearchInput("nothing like it".to_string()))],
+            ),
+        ];
+        for (scene, messages) in scenes {
+            for message in messages {
+                let _ = state.update(message);
+            }
+            state.finish_hub_typing();
+            render_png(
+                &state,
+                size,
+                &dir.join(format!("hub-{scene}-{theme_name}.png")),
+            )
+            .expect("render");
+        }
+    }
 }
 
 #[test]
@@ -823,6 +972,82 @@ fn render_new_chat_snapshots() {
         ));
         render_png(&state, size, &path).expect("render");
     }
+}
+
+#[test]
+fn media_hub_crops_wide_and_portrait_thumbnails_to_square_tiles() {
+    let files = temp_dir("hub_thumbnail_bounds");
+    let size = (1440, 900);
+    let cases = [((360, 120), [255, 0, 255]), ((120, 360), [0, 255, 0])];
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        let mut state = sized_demo_state("hub_thumbnail_bounds", theme, false, size);
+        let now = wacore::time::now_secs();
+        for (index, ((width, height), color)) in cases.into_iter().enumerate() {
+            let path = files.join(format!("thumbnail-{index}.png"));
+            image::RgbImage::from_fn(width, height, |x, y| {
+                let long_axis = if width > height { x } else { y };
+                image::Rgb(if (60..300).contains(&long_axis) {
+                    color
+                } else {
+                    [0, 0, 0]
+                })
+            })
+            .save(&path)
+            .expect("write synthetic thumbnail");
+
+            state.share_in_demo_chat(UiMessage {
+                id: Arc::from(format!("bounds-{index}")),
+                chat_id: ChatId::from(CHAT_MAYA),
+                sender_jid: Arc::from(CHAT_MAYA),
+                sender_name: Arc::from("Maya"),
+                sender_color_idx: 0,
+                from_me: false,
+                timestamp: now - index as i64 * 86_400,
+                content: MessageContent::Media {
+                    attachment: Box::new(MediaAttachment {
+                        kind: MediaKind::Image,
+                        local_path: Some(path.clone()),
+                        thumb_path: Some(path),
+                        ..document_attachment("thumbnail.png", "image/png", 0)
+                    }),
+                    caption: None,
+                },
+                receipt: ReceiptStatus::Delivered,
+                is_edited: false,
+                is_starred: false,
+                is_forwarded: false,
+                quoted: None,
+                reactions: Vec::new(),
+            });
+        }
+        let _ = state.update(Message::MediaHub(HubAction::Open));
+        let frame = files.join("hub-thumbnail-bounds.png");
+        render_png(&state, size, &frame).expect("render hub");
+        let pixels = image::open(frame).expect("read snapshot").to_rgb8();
+
+        // The 1440px layout uses 219px tiles. Measure the solid center of
+        // each thumbnail with room for edge resampling in the snapshot.
+        for ((width, height), color) in cases {
+            let (mut left, mut top, mut right, mut bottom, mut count) = (size.0, size.1, 0, 0, 0);
+            for (x, y, pixel) in pixels.enumerate_pixels() {
+                if pixel.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 12) {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                    count += 1;
+                }
+            }
+            let painted = (right.saturating_sub(left), bottom.saturating_sub(top));
+            assert!(
+                (215..=219).contains(&painted.0)
+                    && (215..=219).contains(&painted.1)
+                    && count >= 215 * 215,
+                "{theme:?} {width}×{height} thumbnail painted {painted:?} with {count} colored pixels"
+            );
+        }
+    }
+    std::fs::remove_dir_all(files).expect("remove synthetic thumbnails and snapshot");
 }
 
 #[test]

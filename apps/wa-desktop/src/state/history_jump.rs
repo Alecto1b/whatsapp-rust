@@ -326,6 +326,7 @@ impl AppState {
             self.continue_quote_jump();
         } else {
             self.report_unread_on_open(chat_id.clone());
+            self.quote_jump_chat_opened();
         }
         self.ask_group_sender_photos(&chat_id);
     }
