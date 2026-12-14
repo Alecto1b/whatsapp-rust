@@ -1,0 +1,50 @@
+name: Atlas Desktop parity capture
+
+on:
+  push:
+    branches: [atlas/desktop-parity-capture]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 29ce41f63142428e7b41e666ae77f7bf8150c521
+          persist-credentials: false
+      - name: Install snapshot dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev \
+            libxkbcommon-dev libwayland-dev mesa-vulkan-drivers xvfb xauth ffmpeg
+      - name: Render synthetic Desktop states
+        env:
+          WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
+        run: |
+          test "$(git rev-parse HEAD)" = "29ce41f63142428e7b41e666ae77f7bf8150c521"
+          xvfb-run -a cargo test --locked -p wa-desktop \
+            views::parity::render_parity_snapshots -- --exact --ignored
+          for state in shell bubbles; do
+            for theme in light dark; do
+              test -s "$WA_PARITY_DIR/${state}_1440x900_${theme}.png"
+            done
+          done
+      - name: Archive synthetic comparison frames
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-parity-29ce41f
+          path: |
+            ${{ runner.temp }}/atlas-parity/shell_1440x900_light.png
+            ${{ runner.temp }}/atlas-parity/shell_1440x900_dark.png
+            ${{ runner.temp }}/atlas-parity/bubbles_1440x900_light.png
+            ${{ runner.temp }}/atlas-parity/bubbles_1440x900_dark.png
+          if-no-files-found: error
+          retention-days: 3
