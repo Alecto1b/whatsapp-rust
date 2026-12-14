@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 29ce41f63142428e7b41e666ae77f7bf8150c521
+          ref: b8a81aab5b5a2955f84218e707a883af2c57ee87
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
@@ -29,7 +29,7 @@ jobs:
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "29ce41f63142428e7b41e666ae77f7bf8150c521"
+          test "$(git rev-parse HEAD)" = "b8a81aab5b5a2955f84218e707a883af2c57ee87"
           xvfb-run -a cargo test --locked -p wa-desktop \
             views::parity::render_parity_snapshots -- --exact --ignored
           for state in shell bubbles; do
@@ -40,7 +40,7 @@ jobs:
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-parity-29ce41f
+          name: desktop-parity-b8a81aa
           path: |
             ${{ runner.temp }}/atlas-parity/shell_1440x900_light.png
             ${{ runner.temp }}/atlas-parity/shell_1440x900_dark.png
