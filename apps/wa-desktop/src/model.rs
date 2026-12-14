@@ -74,7 +74,6 @@ pub enum NavTab {
     Starred,
     Settings,
     NewChat,
-    Media,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -94,6 +93,8 @@ pub enum Popup {
     ListChipMenu(Arc<str>),
     /// The microphone and speaker menu of the call card.
     CallAudio,
+    MediaHubSort,
+    MediaHubItem(ChatId, Arc<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +305,12 @@ pub enum ReceiptStatus {
     Played,
     Failed,
 }
+
+mod media_hub;
+pub use media_hub::{
+    HubCursor, HubFilter, HubItem, HubPage, HubQuery, HubSection, HubSort, HubTab, HubTicket,
+    SentBy, message_links,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {

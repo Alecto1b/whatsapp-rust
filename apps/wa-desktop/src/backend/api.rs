@@ -1,5 +1,6 @@
 use crate::model::{
-    ChannelSummary, ChatId, MediaAttachment, MessageContent, StatusItem, UiMessage,
+    ChannelSummary, ChatId, HubPage, HubQuery, HubTicket, MediaAttachment, MessageContent,
+    StatusItem, UiMessage,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -269,6 +270,10 @@ pub enum FeatureCommand {
     LoadMediaIndex {
         chat_id: ChatId,
     },
+    LoadMediaHub {
+        ticket: HubTicket,
+        query: HubQuery,
+    },
     LoadPrivacy,
     SetPrivacy {
         category: PrivacyCategory,
@@ -321,6 +326,10 @@ pub enum FeatureEvent {
     },
     ChannelPageLoaded(ChannelPage),
     MediaIndexLoaded(ChatMediaIndex),
+    MediaHubLoaded {
+        ticket: HubTicket,
+        page: Result<HubPage, String>,
+    },
     ReactorsLoaded {
         chat_id: ChatId,
         message_id: Arc<str>,
