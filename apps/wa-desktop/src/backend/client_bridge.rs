@@ -32,6 +32,7 @@ mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_hub;
 mod media_job;
 #[cfg(test)]
 mod media_job_tests;
@@ -635,17 +636,11 @@ impl BridgeContext {
                                     if let Some((jid, pn)) = push_name_update {
                                         let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                     }
-                                    let upserted = store.upsert_message_with_cached_media(
+                                    store.upsert_message_with_cached_media(
                                         &msg_clone,
                                         !msg_clone.from_me,
                                         Some(&payload),
-                                    )?;
-                                    store.save_payload(
-                                        &msg_clone.chat_id,
-                                        &msg_clone.id,
-                                        &payload,
-                                    )?;
-                                    Ok::<_, AppError>(upserted)
+                                    )
                                 })
                                 .await
                             {
@@ -1466,9 +1461,8 @@ impl BridgeContext {
                 };
                 let store = self.store.clone();
                 let opt_clone = optimistic.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.upsert_message(&opt_clone, false))
-                        .await;
+                let _ = tokio::task::spawn_blocking(move || store.upsert_sent_message(&opt_clone))
+                    .await;
 
                 let proto = crate::backend::outbound::text_message(&text, reply_to.as_ref(), &jid);
                 let options = dispatch::send_options(&self.store, &chat_id).await;

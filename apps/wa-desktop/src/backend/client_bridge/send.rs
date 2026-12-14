@@ -120,7 +120,7 @@ impl BridgeContext {
         let body = payload.clone();
         let summary = self
             .with_store(move |store| {
-                let summary = store.upsert_message(&stored, false)?;
+                let summary = store.upsert_sent_message(&stored)?;
                 store.save_payload(&stored.chat_id, &stored.id, &body)?;
                 Ok(summary)
             })
