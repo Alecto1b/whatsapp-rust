@@ -354,7 +354,7 @@ fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
     modal(
         mode,
         title,
-        column![column(choices), buttons].spacing(spacing::MD),
+        column![choices(mode, options), buttons].spacing(spacing::MD),
     )
 }
 

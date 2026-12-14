@@ -694,9 +694,7 @@ fn render_chats_settings_snapshots() {
         ];
         for (name, step) in shots {
             if name == "upload_quality" {
-                let _ = state.update(Message::Chats(
-                    crate::state::chats::ChatsAction::CloseDialog,
-                ));
+                let _ = state.update(Message::Chats(ChatsAction::CloseDialog));
             }
             if let Some(step) = step {
                 let _ = state.update(step);
