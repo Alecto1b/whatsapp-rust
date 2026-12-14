@@ -36,7 +36,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         state.popup == Popup::ListMenu,
         state.motion.menu(),
     );
-    let search_bar = search_pill(mode, &state.search_query);
+    let search_bar = search_pill(mode, &state.search_query, !is_archived_view);
 
     let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
     top_items.extend(connection_banner(state));
@@ -198,7 +198,7 @@ fn header_bar<'a>(
     .into()
 }
 
-fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
+fn search_pill<'a>(mode: ThemeMode, query: &'a str, show_filters: bool) -> Element<'a, Message> {
     let p = palette(mode);
 
     let mut items: Vec<Element<'a, Message>> = vec![
@@ -238,9 +238,10 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
     )
     .width(Length::Fill)
     .padding(Padding {
-        top: 0.0,
+        // Chats starts the 40px search field 2px below the header, then leaves 10px to filters.
+        top: if show_filters { 2.0 } else { 0.0 },
         right: layout::SIDE_PANEL_INSET,
-        bottom: spacing::SM,
+        bottom: spacing::SM + if show_filters { 2.0 } else { 0.0 },
         left: layout::SIDE_PANEL_INSET,
     })
     .into()
@@ -794,6 +795,22 @@ mod tests {
             matches!(body.as_slice(), [Message::SelectChat(id)] if *id == chat.id),
             "{body:?}"
         );
+    }
+
+    #[test]
+    fn chats_search_has_a_two_pixel_top_inset_without_changing_archived_search() {
+        let (mut state, _) = crate::views::test_state("chat_list_search_geometry");
+        let search_y = |state: &AppState| {
+            iced_test::simulator(view(state))
+                .find(iced::widget::Id::new(CHAT_SEARCH_ID))
+                .expect("chat search")
+                .bounds()
+                .y
+        };
+        state.nav_tab = NavTab::Chats;
+        let chats_y = search_y(&state);
+        state.nav_tab = NavTab::Archived;
+        assert_eq!(chats_y, search_y(&state) + 2.0);
     }
 
     #[test]
