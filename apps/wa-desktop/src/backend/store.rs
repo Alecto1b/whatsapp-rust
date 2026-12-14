@@ -1228,6 +1228,9 @@ impl UiCacheStore {
             if sent_here {
                 message_limits::note_sent_tx(conn, chat_jid, &msg.id)?;
             }
+            if let Some(payload) = payload {
+                extras::save_payload_tx(conn, chat_jid, &msg.id, payload)?;
+            }
 
             let row: ChatRow = sql_query(
                 "SELECT jid, title, is_group, is_archived, is_pinned, is_muted, mute_until_ts,
@@ -3378,6 +3381,10 @@ mod tests {
         assert_eq!(
             published.unwrap().local_path.as_deref(),
             Some(local.as_path())
+        );
+        assert_eq!(
+            store.load_payload(&message.chat_id, &message.id).unwrap(),
+            Some(proto.clone())
         );
         drop(store);
 

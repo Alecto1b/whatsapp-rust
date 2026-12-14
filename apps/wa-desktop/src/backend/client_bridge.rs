@@ -636,17 +636,11 @@ impl BridgeContext {
                                     if let Some((jid, pn)) = push_name_update {
                                         let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                     }
-                                    let upserted = store.upsert_message_with_cached_media(
+                                    store.upsert_message_with_cached_media(
                                         &msg_clone,
                                         !msg_clone.from_me,
                                         Some(&payload),
-                                    )?;
-                                    store.save_payload(
-                                        &msg_clone.chat_id,
-                                        &msg_clone.id,
-                                        &payload,
-                                    )?;
-                                    Ok::<_, AppError>(upserted)
+                                    )
                                 })
                                 .await
                             {
