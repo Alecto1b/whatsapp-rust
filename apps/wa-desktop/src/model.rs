@@ -20,6 +20,23 @@ pub enum DemoMode {
     DemoPairing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountKind {
+    #[default]
+    Consumer,
+    Business,
+}
+
+impl AccountKind {
+    pub const fn from_is_business(is_business: bool) -> Self {
+        if is_business {
+            Self::Business
+        } else {
+            Self::Consumer
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
@@ -136,6 +153,8 @@ pub enum SettingsPage {
     Account,
     Privacy,
     Blocked,
+    Chats,
+    MediaUploadQuality,
     Notifications,
     Shortcuts,
 }
@@ -867,6 +886,7 @@ pub enum BackendEvent {
         mentions_me: bool,
     },
     StatusRemoved(Arc<str>),
+    AccountKindLoaded(AccountKind),
     AccountRemoved,
     MessageSentConfirmed {
         chat_id: ChatId,
