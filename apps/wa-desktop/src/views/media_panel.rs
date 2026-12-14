@@ -1,52 +1,23 @@
-//! Media, docs and links of one chat, shown in the left pane or the info drawer.
+//! Media, docs and links of one chat, shown in the info drawer.
 
-use super::avatar::{AvatarSubject, avatar};
 use super::ellipsis::ellipsis;
 use super::secondary::{empty_pane, panel_header};
 use super::{FONT_MEDIUM, format_chat_timestamp};
 use crate::backend::api::{ChatMediaIndex, LinkItem};
 use crate::model::{
-    ChatId, ChatSummary, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, NavTab,
-    RightDrawerMode, ThemeMode, UiMessage,
+    ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, RightDrawerMode,
+    ThemeMode, UiMessage,
 };
 use crate::state::chats::{ChatsAction, MediaTab};
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::{AppState, Message};
-use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use crate::theme::{Icon, icon, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, image, row, scrollable, space, stack, text};
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 use std::path::Path;
 
 const TILE_HEIGHT: f32 = 96.0;
 const TILES_PER_ROW: usize = 3;
-
-pub(super) fn pane(state: &AppState) -> Element<'_, Message> {
-    let mode = state.theme_mode;
-    let back = Some(Message::SelectNavTab(NavTab::Chats));
-    let Some(chat) = state.active_chat() else {
-        return column![panel_header(mode, "Media", back, None), chat_chooser(state)]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    };
-
-    let change = button(text("Change chat").size(typography::FILTER_CHIP))
-        .style(styles::secondary_pill_button(mode))
-        .on_press(Message::CloseActiveChat);
-    column![
-        panel_header(mode, "Media", back, Some(change.into())),
-        container(ellipsis(
-            &chat.title,
-            typography::SECTION_TITLE,
-            palette(mode).text_secondary,
-        ))
-        .padding(Padding::from([spacing::XS, spacing::LG])),
-        body(state, &chat.id),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
 
 pub(super) fn drawer(state: &AppState) -> Element<'_, Message> {
     let back = Some(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
@@ -60,52 +31,6 @@ pub(super) fn drawer(state: &AppState) -> Element<'_, Message> {
     ]
     .width(Length::Fill)
     .height(Length::Fill)
-    .into()
-}
-
-fn chat_chooser(state: &AppState) -> Element<'_, Message> {
-    let mode = state.theme_mode;
-    let p = palette(mode);
-    let hint = container(
-        text("Choose a chat to see its media, links and docs")
-            .size(typography::CHAT_PREVIEW)
-            .color(p.text_secondary),
-    )
-    .padding(Padding::from([spacing::MD, spacing::LG]));
-    let rows = state.chats.iter().map(|chat| chooser_row(mode, chat));
-    scrollable(
-        column(std::iter::once(hint.into()).chain(rows))
-            .padding(Padding::from([0.0, spacing::SM]))
-            .width(Length::Fill),
-    )
-    .height(Length::Fill)
-    .direction(styles::thin_scrollbar())
-    .style(styles::scrollbar(mode))
-    .into()
-}
-
-fn chooser_row(mode: ThemeMode, chat: &ChatSummary) -> Element<'_, Message> {
-    button(
-        row![
-            avatar(
-                mode,
-                AvatarSubject::of_summary(chat),
-                chat.avatar_path.as_deref(),
-                layout::AVATAR_HEADER,
-            ),
-            ellipsis(
-                &chat.title,
-                typography::CHAT_TITLE,
-                palette(mode).text_primary,
-            ),
-        ]
-        .spacing(spacing::MD)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([spacing::SM, spacing::MD]))
-    .style(styles::chat_row(mode, false))
-    .on_press(Message::Chats(ChatsAction::ShowChatMedia(chat.id.clone())))
     .into()
 }
 
@@ -191,14 +116,14 @@ fn tab_content<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileState<'a> {
+pub(super) enum FileState<'a> {
     Local(&'a Path),
     Downloading,
     Remote,
 }
 
 impl<'a> FileState<'a> {
-    fn of(attachment: &'a MediaAttachment) -> Self {
+    pub(super) fn of(attachment: &'a MediaAttachment) -> Self {
         if let Some(path) = attachment.local_path.as_deref() {
             return Self::Local(path);
         }
@@ -210,7 +135,7 @@ impl<'a> FileState<'a> {
         }
     }
 
-    fn label(self, can_download: bool) -> &'static str {
+    pub(super) fn label(self, can_download: bool) -> &'static str {
         match self {
             Self::Local(_) => "Show in folder",
             Self::Downloading => "Downloading",
@@ -221,7 +146,7 @@ impl<'a> FileState<'a> {
 }
 
 /// Received files are never launched directly, only their folder is opened.
-fn reveal(path: &Path) -> Option<Message> {
+pub(super) fn reveal(path: &Path) -> Option<Message> {
     path.parent()
         .map(|folder| Message::OpenLink(folder.to_string_lossy().into_owned()))
 }
@@ -320,7 +245,7 @@ fn media_tile<'a>(
     .into()
 }
 
-fn size_label(bytes: u64) -> String {
+pub(super) fn size_label(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else {
@@ -375,7 +300,7 @@ fn document_row<'a>(
 }
 
 /// A bare `www.` address would otherwise be opened as a file path.
-fn openable_url(url: &str) -> String {
+pub(super) fn openable_url(url: &str) -> String {
     if url.starts_with("www.") {
         format!("https://{url}")
     } else {
@@ -444,25 +369,5 @@ mod tests {
             ui.into_messages().next(),
             Some(Message::OpenLink(url)) if url == "https://www.example.com/notes"
         ));
-    }
-
-    #[test]
-    fn the_rail_media_tab_asks_for_a_chat_when_none_is_open() {
-        let (mut state, _) = test_state("media_pick");
-        let chat = state.chats[0].clone();
-        let _ = state.update(Message::CloseActiveChat);
-        let _ = state.update(Message::SelectNavTab(NavTab::Media));
-
-        let mut ui = iced_test::simulator(pane(&state));
-        ui.click(chat.title.as_ref()).expect("a chat to choose");
-        for message in ui.into_messages().collect::<Vec<_>>() {
-            let _ = state.update(message);
-        }
-
-        assert_eq!(state.nav_tab, NavTab::Media);
-        assert_eq!(
-            state.library.media_index.map(|index| index.chat_id),
-            Some(chat.id)
-        );
     }
 }

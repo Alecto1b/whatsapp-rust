@@ -95,6 +95,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             'm' => Some(Shortcut::MuteChat),
             'p' => Some(Shortcut::PinChat),
             'u' => Some(Shortcut::MarkUnread),
+            'f' => Some(Shortcut::SearchInChat),
             'r' => Some(Shortcut::StartVoice),
             ']' | '}' => Some(Shortcut::NextChat),
             '[' | '{' => Some(Shortcut::PreviousChat),
@@ -309,6 +310,50 @@ mod tests {
         assert_eq!(character("i", Modifiers::ALT), Some(Shortcut::ChatInfo));
         assert_eq!(character("p", Modifiers::empty()), None);
         assert_eq!(character("p", ctrl_alt | Modifiers::LOGO), None);
+    }
+
+    #[test]
+    fn web_search_shortcut_opens_the_chat_drawer_without_resetting_it() {
+        use crate::model::{AppConfig, DemoMode, ThemeMode};
+        use iced::keyboard::Location;
+
+        let (mut state, _) = AppState::boot(AppConfig {
+            data_dir: std::env::temp_dir().join("wa-shortcuts-demo-data"),
+            cache_dir: std::env::temp_dir().join("wa-shortcuts-demo-cache"),
+            demo_mode: DemoMode::DemoChats,
+            initial_theme: ThemeMode::Dark,
+            phone_pair: None,
+        });
+        let active = state.active_chat_id.clone();
+        let event = || {
+            let key = Key::Character("f".into());
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: Physical::Code(Code::KeyF),
+                location: Location::Standard,
+                modifiers: Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+                repeat: false,
+                text: None,
+            })
+        };
+        let message = || {
+            from_event(
+                event(),
+                iced::event::Status::Ignored,
+                iced::window::Id::unique(),
+            )
+            .expect("documented WhatsApp Web search shortcut")
+        };
+
+        let _ = state.update(message());
+        assert!(state.right_drawer == RightDrawerMode::SearchInChat);
+        assert_eq!(state.active_chat_id, active);
+        state.search_in_chat_query = "test query".to_string();
+
+        let _ = state.update(message());
+        assert!(state.right_drawer == RightDrawerMode::SearchInChat);
+        assert_eq!(state.search_in_chat_query, "test query");
     }
 
     #[test]
