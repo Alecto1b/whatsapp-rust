@@ -1400,6 +1400,8 @@ impl AppState {
             self.library.channel_feed = None;
         } else if matches!(self.composer_mode, ComposerMode::ReplyingTo(_)) {
             self.composer_mode = ComposerMode::Normal;
+        } else if self.right_drawer == RightDrawerMode::SearchInChat {
+            self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
         } else if self.right_drawer != RightDrawerMode::Closed {
             self.right_drawer = RightDrawerMode::Closed;
         } else if self.active_chat_id.is_some() {
