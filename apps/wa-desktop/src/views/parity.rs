@@ -727,7 +727,6 @@ fn render_search_date_snapshots() {
     }
 }
 
-
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_chats_settings_snapshots() {
