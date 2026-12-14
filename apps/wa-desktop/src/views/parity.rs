@@ -863,3 +863,79 @@ fn render_new_chat_snapshots() {
         render_png(&state, size, &path).expect("render");
     }
 }
+
+#[test]
+fn media_hub_crops_wide_and_portrait_thumbnails_to_square_tiles() {
+    let files = temp_dir("hub_thumbnail_bounds");
+    let size = (1440, 900);
+    let cases = [((360, 120), [255, 0, 255]), ((120, 360), [0, 255, 0])];
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        let mut state = sized_demo_state("hub_thumbnail_bounds", theme, false, size);
+        let now = wacore::time::now_secs();
+        for (index, ((width, height), color)) in cases.into_iter().enumerate() {
+            let path = files.join(format!("thumbnail-{index}.png"));
+            image::RgbImage::from_fn(width, height, |x, y| {
+                let long_axis = if width > height { x } else { y };
+                image::Rgb(if (60..300).contains(&long_axis) {
+                    color
+                } else {
+                    [0, 0, 0]
+                })
+            })
+            .save(&path)
+            .expect("write synthetic thumbnail");
+
+            state.share_in_demo_chat(UiMessage {
+                id: Arc::from(format!("bounds-{index}")),
+                chat_id: ChatId::from(CHAT_MAYA),
+                sender_jid: Arc::from(CHAT_MAYA),
+                sender_name: Arc::from("Maya"),
+                sender_color_idx: 0,
+                from_me: false,
+                timestamp: now - index as i64 * 86_400,
+                content: MessageContent::Media {
+                    attachment: Box::new(MediaAttachment {
+                        kind: MediaKind::Image,
+                        local_path: Some(path.clone()),
+                        thumb_path: Some(path),
+                        ..document_attachment("thumbnail.png", "image/png", 0)
+                    }),
+                    caption: None,
+                },
+                receipt: ReceiptStatus::Delivered,
+                is_edited: false,
+                is_starred: false,
+                is_forwarded: false,
+                quoted: None,
+                reactions: Vec::new(),
+            });
+        }
+        let _ = state.update(Message::MediaHub(HubAction::Open));
+        let frame = files.join("hub-thumbnail-bounds.png");
+        render_png(&state, size, &frame).expect("render hub");
+        let pixels = image::open(frame).expect("read snapshot").to_rgb8();
+
+        // The 1440px layout uses 219px tiles. Measure the solid center of
+        // each thumbnail with room for edge resampling in the snapshot.
+        for ((width, height), color) in cases {
+            let (mut left, mut top, mut right, mut bottom, mut count) = (size.0, size.1, 0, 0, 0);
+            for (x, y, pixel) in pixels.enumerate_pixels() {
+                if pixel.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 12) {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                    count += 1;
+                }
+            }
+            let painted = (right.saturating_sub(left), bottom.saturating_sub(top));
+            assert!(
+                (215..=219).contains(&painted.0)
+                    && (215..=219).contains(&painted.1)
+                    && count >= 215 * 215,
+                "{theme:?} {width}×{height} thumbnail painted {painted:?} with {count} colored pixels"
+            );
+        }
+    }
+    std::fs::remove_dir_all(files).expect("remove synthetic thumbnails and snapshot");
+}

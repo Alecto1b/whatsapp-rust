@@ -448,15 +448,14 @@ impl AppState {
         let MessageContent::Media { attachment, .. } = &message.content else {
             return Task::none();
         };
-        let on_disk = [&attachment.local_path, &attachment.thumb_path]
-            .into_iter()
-            .flatten()
-            .any(|path| path.is_file());
+        let cached_file = attachment.local_path.as_deref().is_some_and(Path::is_file);
         match attachment.kind {
-            MediaKind::Video if attachment.local_path.is_some() => {
+            MediaKind::Video if cached_file => {
                 self.open_video_message(&message);
             }
-            MediaKind::Image if on_disk => {
+            MediaKind::Image
+                if cached_file || attachment.thumb_path.as_deref().is_some_and(Path::is_file) =>
+            {
                 return self.handle_media_viewer(ViewerAction::Open {
                     message_id,
                     source: ViewerSource::Hub,

@@ -640,16 +640,16 @@ fn tile<'a>(context: Hub<'a>, item: &'a HubItem) -> Element<'a, Message> {
         .align_bottom(Length::Fill)
         .padding(spacing::XS)
     });
-    let content = button(
-        container(stack![face].push(badge))
-            .width(Length::Fixed(cell))
-            .height(Length::Fixed(cell))
-            .clip(true)
-            .style(styles::surface_elevated(mode)),
-    )
-    .padding(0)
-    .style(styles::menu_item_button(mode))
-    .on_press(action(HubAction::View(item.message.id.clone())));
+    let surface = container(space())
+        .width(Length::Fixed(cell))
+        .height(Length::Fixed(cell))
+        .style(styles::surface_elevated(mode));
+    // Iced clips the stack's upper layers to the base tile. Put the
+    // cover-scaled thumbnail on one of those layers for the software renderer.
+    let content = button(stack![surface, face].push(badge).clip(true))
+        .padding(0)
+        .style(styles::menu_item_button(mode))
+        .on_press(action(HubAction::View(item.message.id.clone())));
     with_menu(context, item, content, None)
 }
 
