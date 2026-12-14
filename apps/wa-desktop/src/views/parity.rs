@@ -7,7 +7,7 @@ use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
     AccountKind, AuthState, BackendEvent, ChatFilter, ChatId, LinkPreview, MediaAttachment,
-    MediaBadge, MediaDownloadState, MediaKind, MessageContent, NavTab, QuotedMessage,
+    MediaBadge, MediaDownloadState, MediaKind, MessageContent, NavTab, Popup, QuotedMessage,
     ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
