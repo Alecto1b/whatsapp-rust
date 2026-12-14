@@ -46,7 +46,8 @@ impl QueryFragment<Sqlite> for UpsertChatLabel<'_> {
              name = excluded.name, color = excluded.color, predefined_id = excluded.predefined_id, \
              order_index = COALESCE(excluded.order_index, chat_label_entries.order_index), \
              is_active = excluded.is_active, list_type = excluded.list_type, \
-             is_immutable = excluded.is_immutable, mute_end_time_ms = excluded.mute_end_time_ms, \
+             is_immutable = COALESCE(excluded.is_immutable, chat_label_entries.is_immutable), \
+             mute_end_time_ms = COALESCE(excluded.mute_end_time_ms, chat_label_entries.mute_end_time_ms), \
              action_timestamp_ms = excluded.action_timestamp_ms",
         );
         Ok(())

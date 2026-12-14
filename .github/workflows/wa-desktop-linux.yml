@@ -3,6 +3,7 @@ name: WA Desktop Linux
 on:
   pull_request:
     branches: [feat-wa-desktop]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [feat-wa-desktop]
 
@@ -40,3 +41,24 @@ jobs:
         run: cargo clippy --locked -p wa-desktop --all-targets -- -D warnings
       - name: Run desktop tests
         run: xvfb-run -a cargo test --locked -p wa-desktop
+
+  linux-release:
+    name: Build optimized desktop
+    needs: linux
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev \
+            libxkbcommon-dev libwayland-dev
+          pkg-config --modversion alsa
+      - name: Load the pinned Rust toolchain
+        run: rustup show
+      - name: Build desktop release
+        run: cargo build --locked --release -p wa-desktop

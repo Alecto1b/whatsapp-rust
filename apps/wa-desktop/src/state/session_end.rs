@@ -1,8 +1,9 @@
 use super::{Library, NavTab};
-use crate::model::ChatFilter;
+use crate::model::{AccountKind, ChatFilter};
 
 impl super::AppState {
     pub(super) fn forget_account(&mut self) {
+        self.account_kind = AccountKind::default();
         self.stop_playback();
         self.drop_all_drafts();
         self.forget_people_photos();
@@ -42,7 +43,7 @@ impl super::AppState {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::{BackendEvent, ThemeMode};
+    use crate::model::{AccountKind, BackendEvent, ThemeMode};
     use crate::state::Message;
     use crate::views::test_support::demo_state_with;
 
@@ -83,5 +84,21 @@ mod tests {
         assert_eq!(state.total_unread, 0);
         assert!(state.profile_name_draft.is_empty());
         assert!(state.search_query.is_empty());
+    }
+
+    #[test]
+    fn an_account_is_a_consumer_until_told_otherwise_and_again_once_removed() {
+        let mut state = demo_state_with("account_kind_state", ThemeMode::Light, false);
+        assert_eq!(state.account_kind, AccountKind::Consumer);
+
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::AccountKindLoaded(AccountKind::Business),
+        )));
+        assert_eq!(state.account_kind, AccountKind::Business);
+
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::AccountRemoved,
+        )));
+        assert_eq!(state.account_kind, AccountKind::Consumer);
     }
 }
