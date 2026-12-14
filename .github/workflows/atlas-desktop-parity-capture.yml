@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: b8a81aab5b5a2955f84218e707a883af2c57ee87
+          ref: fd7a1e7eb4792f20c2ee1340f3dbf19b1d6b83e5
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
@@ -29,22 +29,36 @@ jobs:
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "b8a81aab5b5a2955f84218e707a883af2c57ee87"
+          test "$(git rev-parse HEAD)" = "fd7a1e7eb4792f20c2ee1340f3dbf19b1d6b83e5"
+          # Match the real browser's logical viewport. Patch only the test fixture in this runner.
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("apps/wa-desktop/src/views/parity.rs")
+          source = file.read_text()
+          marker = "fn render_parity_snapshots() {"
+          original = "    let size = (1440, 900);"
+          assert source.count(marker) == 1
+          start = source.index(marker)
+          where = source.index(original, start)
+          assert where < source.index("    let cases = [", start)
+          file.write_text(source[:where] + "    let size = (1363, 936);" + source[where + len(original):])
+          PY
+          git diff --check
           xvfb-run -a cargo test --locked -p wa-desktop \
             views::parity::render_parity_snapshots -- --exact --ignored
           for state in shell bubbles; do
             for theme in light dark; do
-              test -s "$WA_PARITY_DIR/${state}_1440x900_${theme}.png"
+              test -s "$WA_PARITY_DIR/${state}_1363x936_${theme}.png"
             done
           done
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-parity-b8a81aa
+          name: desktop-parity-fd7a1e7-1363x936
           path: |
-            ${{ runner.temp }}/atlas-parity/shell_1440x900_light.png
-            ${{ runner.temp }}/atlas-parity/shell_1440x900_dark.png
-            ${{ runner.temp }}/atlas-parity/bubbles_1440x900_light.png
-            ${{ runner.temp }}/atlas-parity/bubbles_1440x900_dark.png
+            ${{ runner.temp }}/atlas-parity/shell_1363x936_light.png
+            ${{ runner.temp }}/atlas-parity/shell_1363x936_dark.png
+            ${{ runner.temp }}/atlas-parity/bubbles_1363x936_light.png
+            ${{ runner.temp }}/atlas-parity/bubbles_1363x936_dark.png
           if-no-files-found: error
           retention-days: 3
