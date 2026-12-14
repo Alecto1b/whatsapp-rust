@@ -204,9 +204,10 @@ impl AppState {
                 return Task::none();
             }
             PreviewAction::Added { chat_id, items } => {
+                let quality = self.upload_quality();
                 if let Some(preview) = self.attach_previews.get_mut(&chat_id) {
                     preview.adding = false;
-                    append(preview, items);
+                    append(preview, items, quality);
                 }
                 return Task::none();
             }
@@ -264,6 +265,7 @@ impl AppState {
         if items.is_empty() {
             return;
         }
+        let quality = self.upload_quality();
         let preview = self
             .attach_previews
             .entry(chat_id)
@@ -274,7 +276,16 @@ impl AppState {
                 prompt: None,
                 adding: false,
             });
-        append(preview, items);
+        append(preview, items, quality);
+    }
+
+    /// Settings > Chats > Media upload quality picks where every new photo starts.
+    fn upload_quality(&self) -> MediaQuality {
+        if self.account.chats.hd_uploads {
+            MediaQuality::Hd
+        } else {
+            MediaQuality::Standard
+        }
     }
 
     fn remove_preview_item(&mut self, chat_id: ChatId, index: usize) {
@@ -357,12 +368,23 @@ fn edit_preview(preview: &mut AttachPreview, action: PreviewAction) {
     }
 }
 
-fn append(preview: &mut AttachPreview, items: Vec<PreviewItem>) {
+/// HD only holds for a photo big enough to be HD; the rest start in standard quality.
+fn append(preview: &mut AttachPreview, items: Vec<PreviewItem>, quality: MediaQuality) {
     if items.is_empty() {
         return;
     }
     preview.selected = preview.items.len();
-    preview.items.extend(items);
+    let sent_as_media = preview.send_as == SendAs::Detect;
+    preview
+        .items
+        .extend(items.into_iter().map(|item| PreviewItem {
+            quality: if sent_as_media && item.hd_capable() {
+                quality
+            } else {
+                MediaQuality::Standard
+            },
+            ..item
+        }));
 }
 
 #[cfg(test)]

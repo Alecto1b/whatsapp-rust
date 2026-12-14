@@ -25,7 +25,10 @@ struct Cli {
     demo: bool,
     #[arg(long, help = "Launch on the QR/phone pairing screen in preview mode")]
     demo_pairing: bool,
-    #[arg(long, help = "Start in WDS Light Mode instead of Dark Mode")]
+    #[arg(
+        long,
+        help = "Start in WDS Light Mode without changing the saved theme"
+    )]
     light: bool,
     #[arg(long, value_name = "DIR", help = "Override local data directory")]
     data_dir: Option<PathBuf>,
@@ -93,22 +96,18 @@ fn main() -> iced::Result {
     } else {
         DemoMode::Live
     };
-    let initial_theme = if cli.light {
-        ThemeMode::Light
-    } else {
-        ThemeMode::Dark
-    };
+    let theme_override = cli.light.then_some(ThemeMode::Light);
 
     let config = AppConfig {
         data_dir,
         cache_dir,
         demo_mode,
-        initial_theme,
+        initial_theme: theme_override.unwrap_or(ThemeMode::Dark),
         phone_pair: cli.phone,
     };
 
     let app = iced::daemon(
-        move || AppState::boot_desktop(config.clone(), launch.clone()),
+        move || AppState::boot_desktop(config.clone(), launch.clone(), theme_override),
         state::desktop::update,
         view,
     );
