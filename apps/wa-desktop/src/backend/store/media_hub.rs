@@ -264,7 +264,7 @@ impl UiCacheStore {
             })?;
             messages
                 .into_iter()
-                .try_for_each(|message| upsert_message_row_tx(conn, message).map(drop))
+                .try_for_each(|message| upsert_message_row_tx(conn, message, None).map(drop))
         })
         .map_err(|e| AppError::Database(format!("seed_media_hub: {e}")))
     }
