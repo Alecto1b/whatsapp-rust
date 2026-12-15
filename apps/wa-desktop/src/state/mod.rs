@@ -459,6 +459,42 @@ impl AppState {
         config: AppConfig,
         theme_override: Option<ThemeMode>,
     ) -> (Self, Task<Message>) {
+        Self::boot_with_dataset(config, theme_override, None)
+    }
+
+    /// Prepare the offline benchmark’s core chat state, not the live desktop.
+    /// The caller supplies a fresh cache path under a disposable run directory.
+    /// This does not open a window, start the benchmark tour, or record metrics.
+    pub fn boot_benchmark_core(
+        reference_demo: &std::path::Path,
+        cache: &std::path::Path,
+        now: i64,
+    ) -> std::io::Result<Self> {
+        let dataset = demo_seed::build_core_benchmark_dataset(reference_demo, cache, now)?;
+        Ok(Self::boot_benchmark_dataset(cache, dataset))
+    }
+
+    fn boot_benchmark_dataset(cache: &std::path::Path, dataset: demo_seed::DemoDataset) -> Self {
+        let config = AppConfig {
+            data_dir: cache.join("profile"),
+            cache_dir: cache.to_path_buf(),
+            demo_mode: DemoMode::DemoChats,
+            initial_theme: ThemeMode::Dark,
+            phone_pair: None,
+        };
+        let (mut state, _) = Self::boot_with_dataset(config, Some(ThemeMode::Dark), Some(dataset));
+        let [width, height] = crate::benchmark::Plan::ZEUS.window_logical;
+        state.window_width = width as f32;
+        state.window_height = height as f32;
+        state
+    }
+
+    fn boot_with_dataset(
+        config: AppConfig,
+        theme_override: Option<ThemeMode>,
+        demo_dataset: Option<demo_seed::DemoDataset>,
+    ) -> (Self, Task<Message>) {
+        let offline_benchmark = demo_dataset.is_some();
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
             PairingTab::PhoneNumber
@@ -603,12 +639,18 @@ impl AppState {
         };
 
         match state.config.demo_mode {
-            DemoMode::DemoChats => state.init_demo_chats(),
+            DemoMode::DemoChats => {
+                let dataset = demo_dataset.unwrap_or_else(demo_seed::build_demo_dataset);
+                state.install_demo_dataset(dataset);
+            }
             DemoMode::DemoPairing => state.init_demo_pairing(),
             DemoMode::Live => {}
         }
 
         state.refresh_local_memory_stats();
+        if offline_benchmark {
+            return (state, Task::none());
+        }
         let system_theme = if theme_override.is_some() {
             Task::none()
         } else {
@@ -620,8 +662,7 @@ impl AppState {
         )
     }
 
-    fn init_demo_chats(&mut self) {
-        let dataset = demo_seed::build_demo_dataset();
+    fn install_demo_dataset(&mut self, dataset: demo_seed::DemoDataset) {
         if let AuthState::Connected {
             self_name,
             self_about,
@@ -2882,6 +2923,28 @@ mod tests {
             initial_theme: ThemeMode::Dark,
             phone_pair: None,
         }
+    }
+
+    #[test]
+    fn benchmark_boot_installs_the_supplied_dataset_without_a_session() {
+        let mut dataset = demo_seed::build_demo_dataset();
+        let AuthState::Connected { self_name, .. } = &mut dataset.auth else {
+            panic!("benchmark test dataset must be connected");
+        };
+        *self_name = "Synthetic benchmark profile".to_owned();
+        let initial_chat = dataset.initial_active_chat.clone();
+        let cache = std::path::Path::new("disposable-benchmark-cache");
+
+        let state = AppState::boot_benchmark_dataset(cache, dataset);
+
+        assert_eq!(state.profile_name_draft, "Synthetic benchmark profile");
+        assert_eq!(state.active_chat_id.as_ref(), Some(&initial_chat));
+        assert!(!state.messages.is_empty());
+        assert!(state.backend.is_none());
+        assert_eq!(state.config.demo_mode, DemoMode::DemoChats);
+        assert_eq!(state.config.cache_dir, cache);
+        assert_eq!(state.config.data_dir, cache.join("profile"));
+        assert_eq!((state.window_width, state.window_height), (1280.0, 800.0));
     }
 
     #[test]
