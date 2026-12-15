@@ -18,47 +18,29 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 28f8c82e8b829acc978158c2db359588e78026d0
+          ref: 01ec22b8007d17d641f81f049d216b71a8e696b4
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev \
             libxkbcommon-dev libwayland-dev mesa-vulkan-drivers xvfb xauth ffmpeg
-      - name: Render synthetic Desktop states
+      - name: Render synthetic Desktop search drawer
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "28f8c82e8b829acc978158c2db359588e78026d0"
-          # Match the real browser's logical viewport. Patch only the test fixture in this runner.
-          python3 - <<'PY'
-          from pathlib import Path
-          file = Path("apps/wa-desktop/src/views/parity.rs")
-          source = file.read_text()
-          marker = "fn render_parity_snapshots() {"
-          original = "    let size = (1440, 900);"
-          assert source.count(marker) == 1
-          start = source.index(marker)
-          where = source.index(original, start)
-          assert where < source.index("    let cases = [", start)
-          file.write_text(source[:where] + "    let size = (1363, 936);" + source[where + len(original):])
-          PY
-          git diff --check
+          test "$(git rev-parse HEAD)" = "01ec22b8007d17d641f81f049d216b71a8e696b4"
           xvfb-run -a cargo test --locked -p wa-desktop \
-            views::parity::render_parity_snapshots -- --exact --ignored
-          for state in shell bubbles; do
-            for theme in light dark; do
-              test -s "$WA_PARITY_DIR/${state}_1363x936_${theme}.png"
-            done
+            views::parity::render_search_drawer_snapshots -- --exact --ignored
+          for theme in light dark; do
+            test -s "$WA_PARITY_DIR/search_drawer_1363x936_${theme}.png"
           done
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-parity-28f8c82-1363x936
+          name: desktop-search-drawer-01ec22b-1363x936
           path: |
-            ${{ runner.temp }}/atlas-parity/shell_1363x936_light.png
-            ${{ runner.temp }}/atlas-parity/shell_1363x936_dark.png
-            ${{ runner.temp }}/atlas-parity/bubbles_1363x936_light.png
-            ${{ runner.temp }}/atlas-parity/bubbles_1363x936_dark.png
+            ${{ runner.temp }}/atlas-parity/search_drawer_1363x936_light.png
+            ${{ runner.temp }}/atlas-parity/search_drawer_1363x936_dark.png
           if-no-files-found: error
           retention-days: 3
