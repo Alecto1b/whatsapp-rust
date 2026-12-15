@@ -45,7 +45,8 @@ impl Probe {
         let gpu_3d_pct =
             prev.zip(self.last_gpu.as_ref())
                 .and_then(|((before, previous), (at, current))| {
-                    gpu_interval(&previous, current, at.duration_since(before).as_secs_f64())
+                    let secs = at.saturating_duration_since(before).as_secs_f64();
+                    gpu_interval(&previous, current, secs)
                 });
         let required = |value: Option<u64>, label: &'static str| {
             value.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, label))
