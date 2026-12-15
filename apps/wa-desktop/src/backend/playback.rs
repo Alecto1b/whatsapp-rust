@@ -1,4 +1,4 @@
-use crate::backend::calls::cpal_audio::output_stream;
+use crate::backend::calls::cpal_audio::output_stream_with_layout;
 use cpal::StreamConfig;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use portable_atomic::{AtomicU64, Ordering};
@@ -6,7 +6,7 @@ use ringbuf::traits::{Observer, Producer, Split};
 use ringbuf::{HeapProd, HeapRb};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 use wacore::time::Instant;
@@ -71,12 +71,41 @@ pub enum PlaybackEvent {
     Failed { session: u64, error: PlaybackError },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaybackChannels {
+    #[default]
+    Mono,
+    Stereo,
+}
+
+impl PlaybackChannels {
+    const fn for_device(channels: u16) -> Self {
+        if channels == 2 {
+            Self::Stereo
+        } else {
+            Self::Mono
+        }
+    }
+
+    const fn count(self) -> usize {
+        match self {
+            Self::Mono => 1,
+            Self::Stereo => 2,
+        }
+    }
+
+    fn frames(self, samples: u64) -> u64 {
+        samples / self.count() as u64
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DecodeRequest<'a> {
     pub path: &'a Path,
     pub start_ms: u64,
     pub speed: PlaybackSpeed,
     pub sample_rate: u32,
+    pub channels: PlaybackChannels,
 }
 
 pub enum Pull {
@@ -96,6 +125,9 @@ pub trait Decoder: Send {
 
 pub trait AudioSink {
     fn sample_rate(&self) -> u32;
+    fn channels(&self) -> PlaybackChannels {
+        PlaybackChannels::Mono
+    }
     fn write(&mut self, samples: &[i16]) -> usize;
     fn queued(&self) -> usize;
 }
@@ -106,12 +138,12 @@ pub trait AudioOutput: Send {
 
 pub fn position_ms(
     start_ms: u64,
-    played_samples: u64,
+    played_frames: u64,
     sample_rate: u32,
     speed: PlaybackSpeed,
 ) -> u64 {
     let played_ms =
-        played_samples as f64 * 1_000.0 * f64::from(speed.factor()) / f64::from(sample_rate.max(1));
+        played_frames as f64 * 1_000.0 * f64::from(speed.factor()) / f64::from(sample_rate.max(1));
     start_ms.saturating_add(played_ms as u64)
 }
 
@@ -284,6 +316,7 @@ impl Active {
             start_ms,
             speed,
             sample_rate: sink.sample_rate(),
+            channels: sink.channels(),
         })?;
         Ok(Self {
             stream,
@@ -300,7 +333,8 @@ impl Active {
     }
 
     fn progress(&self) -> PlaybackEvent {
-        let played = self.written.saturating_sub(self.sink.queued() as u64);
+        let samples = self.written.saturating_sub(self.sink.queued() as u64);
+        let played = self.sink.channels().frames(samples);
         PlaybackEvent::Progress {
             session: self.session,
             position_ms: position_ms(self.start_ms, played, self.sink.sample_rate(), self.speed),
@@ -325,6 +359,9 @@ impl Active {
             }
             match self.stream.pull() {
                 Pull::Samples(samples) => {
+                    if !samples.len().is_multiple_of(self.sink.channels().count()) {
+                        return Err(PlaybackError::Decode("partial PCM frame".to_owned()));
+                    }
                     self.pending = samples;
                     self.offset = 0;
                 }
@@ -353,6 +390,8 @@ impl FfmpegDecoder {
         let seconds = format!("{:.3}", request.start_ms as f64 / 1_000.0);
         let tempo = format!("atempo={}", request.speed.factor());
         let rate = request.sample_rate.to_string();
+        let channels = request.channels;
+        let channel_arg = channels.count().to_string();
         let mut child = Command::new(self.program)
             .args([
                 "-nostdin",
@@ -370,7 +409,7 @@ impl FfmpegDecoder {
                 "-f",
                 "s16le",
                 "-ac",
-                "1",
+                &channel_arg,
                 "-ar",
                 &rate,
                 "-",
@@ -390,7 +429,7 @@ impl FfmpegDecoder {
             stdout.ok_or_else(|| PlaybackError::Decode("ffmpeg has no output".to_string()))?;
         std::thread::Builder::new()
             .name("wa-playback-decode".to_string())
-            .spawn(move || read_pcm(stdout, &sender))
+            .spawn(move || read_pcm(stdout, channels, &sender))
             .map_err(|err| PlaybackError::Decode(err.to_string()))?;
         Ok(stream)
     }
@@ -407,7 +446,7 @@ impl Decoder for FfmpegDecoder {
 
 struct FfmpegStream {
     child: Child,
-    chunks: mpsc::Receiver<Vec<i16>>,
+    chunks: mpsc::Receiver<Result<Vec<i16>, PlaybackError>>,
 }
 
 impl FfmpegStream {
@@ -420,7 +459,8 @@ impl FfmpegStream {
 impl PcmStream for FfmpegStream {
     fn pull(&mut self) -> Pull {
         match self.chunks.try_recv() {
-            Ok(samples) => Pull::Samples(samples),
+            Ok(Ok(samples)) => Pull::Samples(samples),
+            Ok(Err(error)) => Pull::Failed(error),
             Err(mpsc::TryRecvError::Empty) => Pull::Pending,
             Err(mpsc::TryRecvError::Disconnected) => match self.child.wait() {
                 Ok(status) if status.success() => Pull::Finished,
@@ -438,22 +478,36 @@ impl Drop for FfmpegStream {
     }
 }
 
-fn read_pcm(mut stdout: ChildStdout, chunks: &mpsc::SyncSender<Vec<i16>>) {
+fn read_pcm(
+    mut stdout: impl Read,
+    channels: PlaybackChannels,
+    chunks: &mpsc::SyncSender<Result<Vec<i16>, PlaybackError>>,
+) {
     let mut buf = vec![0u8; DECODED_CHUNK_BYTES];
+    let frame_bytes = std::mem::size_of::<i16>() * channels.count();
     let mut filled = 0;
     loop {
         let read = match stdout.read(&mut buf[filled..]) {
-            Ok(0) => return,
+            Ok(0) => {
+                if filled != 0 {
+                    let _ = chunks.send(Err(PlaybackError::Decode("partial PCM frame".to_owned())));
+                }
+                return;
+            }
             Ok(read) => read,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return,
+            Err(err) => {
+                let _ = chunks.send(Err(PlaybackError::Decode(err.to_string())));
+                return;
+            }
         };
         let total = filled + read;
-        let (pairs, rest) = buf[..total].as_chunks::<2>();
+        let complete = total / frame_bytes * frame_bytes;
+        let (pairs, _) = buf[..complete].as_chunks::<2>();
         let samples: Vec<i16> = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
-        filled = rest.len();
-        buf.copy_within(total - filled..total, 0);
-        if !samples.is_empty() && chunks.send(samples).is_err() {
+        filled = total - complete;
+        buf.copy_within(complete..total, 0);
+        if !samples.is_empty() && chunks.send(Ok(samples)).is_err() {
             return;
         }
     }
@@ -473,15 +527,24 @@ impl AudioOutput for CpalOutput {
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let sample_rate = config.sample_rate;
-        let (producer, consumer) = HeapRb::<i16>::new((sample_rate as usize / 2).max(1)).split();
-        let stream = output_stream(&device, config, format, consumer)
-            .map_err(|e| PlaybackError::Device(e.to_string()))?;
+        let channels = PlaybackChannels::for_device(config.channels);
+        let frame_capacity = (sample_rate as usize / 2).max(1);
+        let (producer, consumer) = HeapRb::<i16>::new(frame_capacity * channels.count()).split();
+        let stream = output_stream_with_layout(
+            &device,
+            config,
+            format,
+            consumer,
+            channels == PlaybackChannels::Stereo,
+        )
+        .map_err(|e| PlaybackError::Device(e.to_string()))?;
         stream
             .play()
             .map_err(|e| PlaybackError::Device(e.to_string()))?;
         Ok(Box::new(CpalSink {
             producer,
             sample_rate,
+            channels,
             _stream: stream,
         }))
     }
@@ -490,6 +553,7 @@ impl AudioOutput for CpalOutput {
 struct CpalSink {
     producer: HeapProd<i16>,
     sample_rate: u32,
+    channels: PlaybackChannels,
     _stream: cpal::Stream,
 }
 
@@ -498,8 +562,14 @@ impl AudioSink for CpalSink {
         self.sample_rate
     }
 
+    fn channels(&self) -> PlaybackChannels {
+        self.channels
+    }
+
     fn write(&mut self, samples: &[i16]) -> usize {
-        self.producer.push_slice(samples)
+        let count = self.channels.count();
+        let writable = samples.len().min(self.producer.vacant_len()) / count * count;
+        self.producer.push_slice(&samples[..writable])
     }
 
     fn queued(&self) -> usize {
@@ -670,6 +740,103 @@ mod tests {
         assert_eq!(position_ms(0, 48_000, 48_000, PlaybackSpeed::X1), 1_000);
         assert_eq!(position_ms(2_000, 24_000, 48_000, PlaybackSpeed::X2), 3_000);
         assert_eq!(position_ms(500, 44_100, 44_100, PlaybackSpeed::X1_5), 2_000);
+    }
+
+    #[test]
+    fn stereo_position_counts_frames_not_interleaved_samples() {
+        assert_eq!(PlaybackChannels::for_device(2), PlaybackChannels::Stereo);
+        assert_eq!(PlaybackChannels::for_device(1), PlaybackChannels::Mono);
+        assert_eq!(PlaybackChannels::for_device(6), PlaybackChannels::Mono);
+        let played = PlaybackChannels::Stereo.frames(96_000 - 48_000);
+        assert_eq!(position_ms(300, played, 48_000, PlaybackSpeed::X1_5), 1_050);
+    }
+
+    #[test]
+    fn pcm_reader_keeps_stereo_frames_aligned_across_short_reads() {
+        struct Bytewise<'a>(&'a [u8]);
+        impl Read for Bytewise<'_> {
+            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                if let Some((&byte, rest)) = self.0.split_first() {
+                    output[0] = byte;
+                    self.0 = rest;
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+
+        let samples = [11i16, -22, 33, -44];
+        let bytes: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+        let (tx, rx) = mpsc::sync_channel(3);
+        read_pcm(Bytewise(&bytes), PlaybackChannels::Stereo, &tx);
+        assert_eq!(rx.try_recv().unwrap().unwrap(), [11, -22]);
+        assert_eq!(rx.try_recv().unwrap().unwrap(), [33, -44]);
+
+        read_pcm(Bytewise(&bytes[..6]), PlaybackChannels::Stereo, &tx);
+        assert_eq!(rx.try_recv().unwrap().unwrap(), [11, -22]);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Err(PlaybackError::Decode(_))
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stereo_decoder_preserves_distinct_channels_in_a_real_wav() {
+        if !Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
+        let dir = crate::backend::test_support::temp_dir("stereo-wav");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("channels.wav");
+        let n = 9_600u32 * 4;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + n).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&FAKE_RATE.to_le_bytes());
+        wav.extend_from_slice(&(FAKE_RATE * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&n.to_le_bytes());
+        for _ in 0..9_600 {
+            wav.extend_from_slice(&8_000i16.to_le_bytes());
+            wav.extend_from_slice(&(-5_000i16).to_le_bytes());
+        }
+        std::fs::write(&path, wav).unwrap();
+        let mut decoded = FfmpegDecoder::default()
+            .open(DecodeRequest {
+                path: &path,
+                start_ms: 0,
+                speed: PlaybackSpeed::X1,
+                sample_rate: FAKE_RATE,
+                channels: PlaybackChannels::Stereo,
+            })
+            .unwrap();
+        let mut distinct = false;
+        assert!(wait_until(|| match decoded.pull() {
+            Pull::Samples(samples) => {
+                assert!(samples.len().is_multiple_of(2));
+                distinct = samples
+                    .chunks_exact(2)
+                    .any(|frame| frame[0] > 1_000 && frame[1] < -1_000);
+                distinct
+            }
+            Pull::Pending => false,
+            Pull::Finished => panic!("decoder finished without distinct stereo"),
+            Pull::Failed(error) => panic!("{error}"),
+        }));
+        assert!(distinct);
+        drop(decoded);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

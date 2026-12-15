@@ -226,10 +226,27 @@ pub(crate) fn output_stream<C>(
 where
     C: Consumer<Item = i16> + Send + 'static,
 {
+    output_stream_with_layout(device, config, format, consumer, false)
+}
+
+/// Stereo is enabled only when the device exposes a conventional two-channel
+/// layout. Calls continue using the mono wrapper, including on stereo hardware.
+pub(crate) fn output_stream_with_layout<C>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    format: SampleFormat,
+    consumer: C,
+    stereo: bool,
+) -> Result<cpal::Stream, AudioError>
+where
+    C: Consumer<Item = i16> + Send + 'static,
+{
+    debug_assert!(!stereo || config.channels == 2);
     fn build<T, C>(
         device: &cpal::Device,
         config: StreamConfig,
         mut consumer: C,
+        stereo: bool,
     ) -> Result<cpal::Stream, AudioError>
     where
         T: SizedSample + FromSample<i16>,
@@ -240,10 +257,7 @@ where
             .build_output_stream(
                 config,
                 move |data: &mut [T], _| {
-                    for frame in data.chunks_mut(channels) {
-                        let sample = T::from_sample_(consumer.try_pop().unwrap_or(0));
-                        frame.fill(sample);
-                    }
+                    write_output_frames(data, channels, stereo, &mut consumer);
                 },
                 |error| log::warn!("call speaker stream error: {error}"),
                 None,
@@ -252,16 +266,71 @@ where
     }
 
     match format {
-        SampleFormat::I8 => build::<i8, C>(device, config, consumer),
-        SampleFormat::I16 => build::<i16, C>(device, config, consumer),
-        SampleFormat::I24 => build::<I24, C>(device, config, consumer),
-        SampleFormat::I32 => build::<i32, C>(device, config, consumer),
-        SampleFormat::U8 => build::<u8, C>(device, config, consumer),
-        SampleFormat::U16 => build::<u16, C>(device, config, consumer),
-        SampleFormat::U24 => build::<U24, C>(device, config, consumer),
-        SampleFormat::U32 => build::<u32, C>(device, config, consumer),
-        SampleFormat::F32 => build::<f32, C>(device, config, consumer),
-        SampleFormat::F64 => build::<f64, C>(device, config, consumer),
+        SampleFormat::I8 => build::<i8, C>(device, config, consumer, stereo),
+        SampleFormat::I16 => build::<i16, C>(device, config, consumer, stereo),
+        SampleFormat::I24 => build::<I24, C>(device, config, consumer, stereo),
+        SampleFormat::I32 => build::<i32, C>(device, config, consumer, stereo),
+        SampleFormat::U8 => build::<u8, C>(device, config, consumer, stereo),
+        SampleFormat::U16 => build::<u16, C>(device, config, consumer, stereo),
+        SampleFormat::U24 => build::<U24, C>(device, config, consumer, stereo),
+        SampleFormat::U32 => build::<u32, C>(device, config, consumer, stereo),
+        SampleFormat::F32 => build::<f32, C>(device, config, consumer, stereo),
+        SampleFormat::F64 => build::<f64, C>(device, config, consumer, stereo),
         _ => Err(AudioError::UnsupportedFormat),
+    }
+}
+
+fn write_output_frames<T, C>(data: &mut [T], channels: usize, stereo: bool, consumer: &mut C)
+where
+    T: Copy + FromSample<i16>,
+    C: Consumer<Item = i16>,
+{
+    if !stereo {
+        for frame in data.chunks_mut(channels) {
+            frame.fill(T::from_sample_(consumer.try_pop().unwrap_or(0)));
+        }
+        return;
+    }
+    let (frames, trailing) = data.as_chunks_mut::<2>();
+    for frame in frames {
+        // Consume a whole frame or none so an underrun never shifts L into R.
+        let samples = if consumer.occupied_len() >= 2 {
+            [
+                consumer.try_pop().unwrap_or(0),
+                consumer.try_pop().unwrap_or(0),
+            ]
+        } else {
+            [0, 0]
+        };
+        *frame = samples.map(T::from_sample_);
+    }
+    trailing.fill(T::from_sample_(0));
+}
+
+#[cfg(test)]
+mod stereo_tests {
+    use super::*;
+    use ringbuf::traits::Observer;
+
+    #[test]
+    fn stereo_keeps_left_and_right_and_underruns_with_whole_frames() {
+        let (mut tx, mut rx) = HeapRb::<i16>::new(4).split();
+        assert_eq!(tx.push_slice(&[123, -456, 789]), 3);
+        let mut out = [1i16; 5];
+        write_output_frames(&mut out, 2, true, &mut rx);
+        assert_eq!(out, [123, -456, 0, 0, 0]);
+        assert_eq!(rx.occupied_len(), 1);
+        assert_eq!(tx.push_slice(&[-111]), 1);
+        write_output_frames(&mut out[..2], 2, true, &mut rx);
+        assert_eq!(&out[..2], &[789, -111]);
+    }
+
+    #[test]
+    fn mono_compatibility_still_duplicates_to_all_device_channels() {
+        let (mut tx, mut rx) = HeapRb::<i16>::new(4).split();
+        assert_eq!(tx.push_slice(&[12, -25]), 2);
+        let mut out = [1i16; 6];
+        write_output_frames(&mut out, 3, false, &mut rx);
+        assert_eq!(out, [12, 12, 12, -25, -25, -25]);
     }
 }
