@@ -1063,10 +1063,54 @@ pub fn build_core_benchmark_dataset(
     now: i64,
 ) -> std::io::Result<DemoDataset> {
     crate::benchmark::fixture::materialize_core_media(reference_demo, cache)?;
-    Ok(core_benchmark_dataset(cache, now))
+    let thumbnails = prepare_benchmark_thumbnails(cache)?;
+    Ok(core_benchmark_dataset(cache, now, &thumbnails))
 }
 
-fn core_benchmark_dataset(cache: &std::path::Path, now: i64) -> DemoDataset {
+fn benchmark_poster_name(index: usize) -> String {
+    format!("bench-poster-{index:02}.jpg")
+}
+
+fn encode_benchmark_thumbnail(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    // The input is a bounded, hash-verified photo from the fixture builder.
+    // Match the reference's 72px bound, resampling and JPEG quality.
+    let source = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+        .map_err(std::io::Error::other)?;
+    let small = source.thumbnail(72, 72).to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 60)
+        .encode_image(&small)
+        .map_err(std::io::Error::other)?;
+    Ok(jpeg)
+}
+
+fn prepare_benchmark_thumbnails(cache: &std::path::Path) -> std::io::Result<Vec<InlineThumbnail>> {
+    use std::io::{Error, ErrorKind, Write};
+
+    // photo-000 through photo-004 are the verified originals in stock order.
+    (0..crate::benchmark::fixture::STOCK_PHOTOS.len())
+        .map(|index| {
+            let source = std::fs::read(cache.join(format!("photo-{index:03}.jpg")))?;
+            let jpeg = encode_benchmark_thumbnail(&source)?;
+            let thumbnail = InlineThumbnail::from_jpeg(&jpeg)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "benchmark preview decode"))?;
+            // Iced uses an unblurred disk poster for ready videos; retain
+            // that rendering path without feeding it a full-size photo.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(cache.join(benchmark_poster_name(index)))?
+                .write_all(&jpeg)?;
+            Ok(thumbnail)
+        })
+        .collect()
+}
+
+fn core_benchmark_dataset(
+    cache: &std::path::Path,
+    now: i64,
+    thumbnails: &[InlineThumbnail],
+) -> DemoDataset {
     use crate::benchmark::fixture;
 
     let source = fixture::core_chats();
@@ -1087,7 +1131,7 @@ fn core_benchmark_dataset(cache: &std::path::Path, now: i64) -> DemoDataset {
         let messages: Vec<_> = chat
             .rows
             .into_iter()
-            .map(|row| benchmark_message(cache, &id, &title, last_activity, row))
+            .map(|row| benchmark_message(cache, &id, &title, last_activity, row, thumbnails))
             .collect();
         // The reference uses the inserted video for a friend's sidebar preview,
         // even though the final photo is newer in chronological pagination.
@@ -1130,7 +1174,10 @@ fn core_benchmark_dataset(cache: &std::path::Path, now: i64) -> DemoDataset {
                 {
                     Some(MediaThumbItem {
                         message_id: Arc::clone(&message.id),
-                        thumb_path: attachment.thumb_path.clone(),
+                        thumb_path: attachment
+                            .thumb_path
+                            .clone()
+                            .or_else(|| attachment.local_path.clone()),
                         kind: attachment.kind,
                         label: attachment.kind.label().to_owned(),
                     })
@@ -1209,6 +1256,7 @@ fn benchmark_message(
     title: &str,
     last_activity: i64,
     row: crate::benchmark::fixture::Row,
+    thumbnails: &[InlineThumbnail],
 ) -> UiMessage {
     use crate::benchmark::fixture::{self, Content};
 
@@ -1218,7 +1266,7 @@ fn benchmark_message(
         (id.as_str(), title)
     };
     let timestamp = last_activity.saturating_add(row.offset);
-    let (kind, mime, file, thumbnail, pixels, caption) = match row.content {
+    let (kind, mime, file, preview_index, pixels, caption) = match row.content {
         Content::Text(text) => {
             return text_msg(
                 id,
@@ -1238,8 +1286,8 @@ fn benchmark_message(
         } => (
             MediaKind::Image,
             "image/jpeg",
-            file.clone(),
-            Some(file),
+            file,
+            Some(stock_index),
             fixture::STOCK_PHOTOS[stock_index].pixels,
             caption,
         ),
@@ -1249,7 +1297,7 @@ fn benchmark_message(
             MediaKind::Video,
             "video/mp4",
             fixture::VIDEO_CACHE_FILE.to_owned(),
-            Some(format!("photo-{thumbnail_stock_index:03}.jpg")),
+            Some(thumbnail_stock_index),
             fixture::VIDEO_MESSAGE_PIXELS,
             None,
         ),
@@ -1273,14 +1321,19 @@ fn benchmark_message(
             kind,
             mime_type: mime.to_owned(),
             local_path: Some(cache.join(&file)),
-            thumb_path: thumbnail.map(|file| cache.join(file)),
+            // Cached photos still render from their individual full source.
+            thumb_path: preview_index
+                .filter(|_| kind == MediaKind::Video)
+                .map(|index| cache.join(benchmark_poster_name(index))),
             file_name: Some(file),
             file_size_bytes: None,
             duration_secs: (kind == MediaKind::Video).then_some(4),
             width: Some(pixels[0]),
             height: Some(pixels[1]),
             waveform: Vec::new(),
-            thumbnail: None,
+            thumbnail: preview_index
+                .and_then(|index| thumbnails.get(index))
+                .cloned(),
             download_state: MediaDownloadState::Ready,
             direct_path: None,
             media_key: None,
@@ -2429,10 +2482,38 @@ mod benchmark_dataset_tests {
     use std::path::Path;
 
     #[test]
+    fn benchmark_previews_are_bounded_without_replacing_the_photo_source() {
+        let image = image::RgbImage::from_pixel(180, 360, image::Rgb([12u8, 144, 84]));
+        let mut full_jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut full_jpeg)
+            .encode_image(&image)
+            .unwrap();
+        let jpeg = encode_benchmark_thumbnail(&full_jpeg).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (36, 72));
+        assert!(encode_benchmark_thumbnail(b"invalid JPEG").is_err());
+
+        let thumbnail = InlineThumbnail::from_jpeg(&jpeg).unwrap();
+        let cache = Path::new("test-benchmark-cache");
+        let previews: [_; 5] = std::array::from_fn(|_| thumbnail.clone());
+        let dataset = core_benchmark_dataset(cache, 0, &previews);
+        let rows = &dataset.store.messages_by_chat[&dataset.initial_active_chat];
+        let photo = rows
+            .iter()
+            .find(|m| m.id.as_ref() == "bench-photo-000")
+            .unwrap();
+        let MessageContent::Media { attachment, .. } = &photo.content else {
+            panic!("expected photo fixture");
+        };
+        assert!(attachment.thumbnail.is_some() && attachment.thumb_path.is_none());
+        assert_eq!(attachment.local_path, Some(cache.join("photo-000.jpg")));
+    }
+
+    #[test]
     fn generated_benchmark_core_keeps_reference_ids_and_local_media() {
         let cache = Path::new("test-benchmark-cache");
         let now = 1_800_000_000;
-        let dataset = core_benchmark_dataset(cache, now);
+        let dataset = core_benchmark_dataset(cache, now, &[]);
         let plan = crate::benchmark::Plan::ZEUS.dataset;
         assert_eq!(dataset.chats.len(), 1 + plan.friend_chats as usize);
         assert_eq!(
@@ -2490,7 +2571,10 @@ mod benchmark_dataset_tests {
         assert_eq!(attachment.kind, MediaKind::Video);
         assert_eq!(attachment.duration_secs, Some(4));
         assert_eq!(attachment.local_path, Some(cache.join("bench-clip.mp4")));
-        assert_eq!(attachment.thumb_path, Some(cache.join("photo-002.jpg")));
+        assert_eq!(
+            attachment.thumb_path,
+            Some(cache.join("bench-poster-02.jpg"))
+        );
         assert_eq!(
             (attachment.width, attachment.height),
             (Some(1280), Some(720))
