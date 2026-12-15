@@ -74,10 +74,10 @@ fn drawer_header<'a>(
         (ThemeMode::Light, DrawerHeaderKind::Search) => {
             (10.0, 0.0, 15.0, theme::UI_FONT, p.text_primary)
         }
-        // The light contact title starts 50 px into the panel: the 10 px
-        // inset followed by the 40 px close target, without a separate gap.
+        // Match the inner text inset of the light web contact header: 10 px
+        // outer padding, the 40 px close target, then 8 px to the title.
         (ThemeMode::Light, DrawerHeaderKind::Contact) => {
-            (10.0, 0.0, 16.0, theme::UI_FONT, p.text_secondary)
+            (10.0, 8.0, 16.0, theme::UI_FONT, p.text_secondary)
         }
         _ => (
             spacing::MD,
@@ -1192,7 +1192,7 @@ mod tests {
 
         for (mode, kind, title_x, close_x) in [
             (ThemeMode::Light, Search, 50.0, 11.0),
-            (ThemeMode::Light, Contact, 50.0, 11.0),
+            (ThemeMode::Light, Contact, 58.0, 11.0),
             (ThemeMode::Light, Group, 64.0, 13.0),
             (ThemeMode::Dark, Search, 64.0, 13.0),
             (ThemeMode::Dark, Contact, 64.0, 13.0),
