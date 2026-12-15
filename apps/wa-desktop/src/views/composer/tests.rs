@@ -286,3 +286,58 @@ fn closing_the_emoji_panel_with_escape_restores_focus_to_the_composer() {
     assert_eq!(state.popup, Popup::None);
     assert_eq!(no_chat_task.units(), 0);
 }
+
+fn paste_key(
+    key: &str,
+    modifiers: Modifiers,
+    text: Option<&str>,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::KeyPress {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::{Code, Physical};
+    iced::widget::text_editor::KeyPress {
+        key: Key::Character(key.into()),
+        modified_key: Key::Character(text.unwrap_or(key).into()),
+        physical_key: Physical::Code(Code::KeyV),
+        modifiers,
+        text: text.map(Into::into),
+        status,
+    }
+}
+
+#[test]
+fn focused_paste_keeps_the_text_binding_alongside_the_image_shortcut() {
+    use iced::widget::text_editor::{Binding, Status};
+    for key in ["v", "V", "м"] {
+        let press = paste_key(
+            key,
+            Modifiers::COMMAND,
+            None,
+            Status::Focused { is_hovered: false },
+        );
+        assert!(
+            matches!(
+                super::editor_binding(press, Message::SendComposerMessage, true),
+                Some(Binding::Paste)
+            ),
+            "{key} should select Iced's text paste binding"
+        );
+    }
+}
+
+#[test]
+fn paste_binding_never_steals_altgr_text_or_targets_an_unfocused_editor() {
+    use iced::widget::text_editor::{Binding, Status};
+    let altgr = paste_key(
+        "v",
+        Modifiers::CTRL | Modifiers::ALT,
+        Some("ˇ"),
+        Status::Focused { is_hovered: false },
+    );
+    assert!(matches!(
+        super::editor_binding(altgr, Message::SendComposerMessage, true),
+        Some(Binding::Insert('ˇ'))
+    ));
+    let inactive = paste_key("v", Modifiers::COMMAND, None, Status::Active);
+    assert!(super::editor_binding(inactive, Message::SendComposerMessage, true).is_none());
+}

@@ -1394,6 +1394,9 @@ impl AppState {
         } else if self.forward.is_some() {
             self.forward = None;
         } else if self.edit_draft.is_some() {
+            if self.active_chat_id.is_some() {
+                return self.handle_edit(EditAction::Cancel);
+            }
             self.edit_draft = None;
         } else if self.drafts.poll.is_some()
             || self.drafts.event.is_some()
