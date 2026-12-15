@@ -83,7 +83,13 @@ fn read_verified_asset(root: &Path, asset: StockAsset, digest: &str) -> io::Resu
     File::open(path)?
         .take(MAX_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SOURCE_BYTES || format!("{:x}", Sha256::digest(&bytes)) != digest {
+    let hash = Sha256::digest(&bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let matches = hash
+        .iter()
+        .flat_map(|byte| [HEX[(byte >> 4) as usize], HEX[(byte & 0xf) as usize]])
+        .eq(digest.bytes());
+    if bytes.len() as u64 > MAX_SOURCE_BYTES || !matches {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("fixture bytes do not match pinned source: {}", asset.path),
