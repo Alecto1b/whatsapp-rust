@@ -97,7 +97,8 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::EmojiPanel).then(|| emoji_panel::view(state, window)),
         Anchor::Above,
         emoji_panel::panel_size(window).width,
-    );
+    )
+    .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));

@@ -153,8 +153,7 @@ impl AppState {
             return self.handle_window_shortcut(window);
         }
         if shortcut == Shortcut::Escape {
-            self.dismiss_topmost();
-            return Task::none();
+            return self.dismiss_topmost();
         }
         if let Some(step) = match shortcut {
             Shortcut::MediaPrevious => Some(-1),
