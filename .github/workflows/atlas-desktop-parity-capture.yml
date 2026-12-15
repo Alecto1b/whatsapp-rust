@@ -18,29 +18,43 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3bdf5fe90dfe953daa7247f5695caea9a93898ab
+          ref: 35dab7da06ed6ff0a9e43a3e2563e337d33844ae
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev \
             libxkbcommon-dev libwayland-dev mesa-vulkan-drivers xvfb xauth ffmpeg
-      - name: Render synthetic Desktop search drawer
+      - name: Render synthetic Desktop contact drawer
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "3bdf5fe90dfe953daa7247f5695caea9a93898ab"
+          test "$(git rev-parse HEAD)" = "35dab7da06ed6ff0a9e43a3e2563e337d33844ae"
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("apps/wa-desktop/src/views/parity.rs")
+          text = path.read_text()
+          start = text.index('#[test]\n#[ignore = "writes search drawer PNGs')
+          end = text.index('\n#[test]', start + 8)
+          fixture = text[start:end].replace("search_drawer", "contact_drawer").replace("search drawer", "contact drawer")
+          fixture = fixture.replace("RightDrawerMode::SearchInChat", "RightDrawerMode::ChatInfo")
+          anchor = 'let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));'
+          assert fixture.count(anchor) == 1
+          select = 'let _ = state.update(Message::SelectChat(ChatId::from(crate::state::demo_seed::CHAT_OWEN)));'
+          fixture = fixture.replace(anchor, select + '\n        assert!(state.active_chat().is_some_and(|chat| !chat.is_group));\n        ' + anchor)
+          path.write_text(text[:end] + '\n' + fixture + text[end:])
+          PY
           xvfb-run -a cargo test --locked -p wa-desktop \
-            views::parity::render_search_drawer_snapshots -- --exact --ignored
+            views::parity::render_contact_drawer_snapshots -- --exact --ignored
           for theme in light dark; do
-            test -s "$WA_PARITY_DIR/search_drawer_1363x936_${theme}.png"
+            test -s "$WA_PARITY_DIR/contact_drawer_1363x936_${theme}.png"
           done
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-search-drawer-3bdf5fe-1363x936
+          name: desktop-contact-drawer-35dab7d-1363x936
           path: |
-            ${{ runner.temp }}/atlas-parity/search_drawer_1363x936_light.png
-            ${{ runner.temp }}/atlas-parity/search_drawer_1363x936_dark.png
+            ${{ runner.temp }}/atlas-parity/contact_drawer_1363x936_light.png
+            ${{ runner.temp }}/atlas-parity/contact_drawer_1363x936_dark.png
           if-no-files-found: error
           retention-days: 3
