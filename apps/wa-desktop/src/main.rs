@@ -116,7 +116,10 @@ fn main() -> iced::Result {
             let mut state = match fixture {
                 Ok(state) => state,
                 Err(error) => {
-                    eprintln!("Could not prepare the offline benchmark fixture: {error}");
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "Could not prepare the offline benchmark fixture: {error}"
+                    );
                     std::process::exit(1);
                 }
             };
