@@ -72,7 +72,7 @@ ringbuf = "0.6"
 rubato = "5.1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["param", "process"] }
 
 [dev-dependencies]
 iced_test = "0.14"

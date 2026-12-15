@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod benchmark;
 pub mod desktop;
 pub mod model;
 pub mod phone;
@@ -23,6 +24,11 @@ use std::path::PathBuf;
 struct Cli {
     #[arg(long, help = "Launch with populated sample chats for UI/RAM preview")]
     demo: bool,
+    #[arg(
+        long,
+        help = "Print the pinned comparison workload (does not run a benchmark)"
+    )]
+    benchmark_plan: bool,
     #[arg(long, help = "Launch on the QR/phone pairing screen in preview mode")]
     demo_pairing: bool,
     #[arg(
@@ -68,6 +74,16 @@ const DEFAULT_LOG_FILTER: &str = "info,zbus=warn,tracing::span=warn,iced_winit=w
 
 fn main() -> iced::Result {
     let cli = Cli::parse();
+    if cli.benchmark_plan {
+        match serde_json::to_string_pretty(&benchmark::Plan::ZEUS) {
+            Ok(plan) => println!("{plan}"),
+            Err(error) => {
+                eprintln!("Could not serialize the benchmark plan: {error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER))
         .init();

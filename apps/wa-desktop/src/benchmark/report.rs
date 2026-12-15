@@ -1,0 +1,360 @@
+//! Zeus schema 2-compatible Linux process report. An app-specific driver
+//! supplies *observed* phase transitions, frame marks, and functional checks.
+
+use super::{Plan, probe::Sample};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::time::Duration;
+
+const CHECKS: [(&str, usize); 7] = [
+    ("settle: newest message shown", 1),
+    ("scroll 1: reached the oldest message", 1),
+    ("scroll 1: back at the newest message", 1),
+    ("scroll 2: reached the oldest message", 1),
+    ("scroll 2: back at the newest message", 1),
+    ("search: results listed", 3),
+    ("minimized: window reports minimized", 1),
+];
+
+fn passed_checks(checks: &[Value]) -> bool {
+    checks.iter().all(|c| c["ok"] == true)
+        && CHECKS
+            .into_iter()
+            .all(|(name, count)| checks.iter().filter(|c| c["name"] == name).count() == count)
+}
+
+fn expected_window(app: &Value) -> bool {
+    app["window"].as_array().is_some_and(|dims| {
+        dims.len() == 2
+            && dims
+                .iter()
+                .zip(Plan::ZEUS.window_logical)
+                .all(|(a, b)| a.as_f64() == Some(f64::from(b)))
+    })
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Point {
+    /// Seconds since the measured process launched.
+    t: f64,
+    mb: f64,
+    other_mb: f64,
+    cpu_pct: Option<f64>,
+    gpu_pct: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Phase {
+    name: &'static str,
+    end: Option<Point>,
+    max_mb: Option<f64>,
+    cpu_pct: Option<f64>,
+    gpu_pct: Option<f64>,
+    samples: Vec<Point>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Metadata {
+    pub label: String,
+    pub run: u32,
+    pub commit: String,
+    pub changes: String,
+    pub started: String,
+    pub os: String,
+    pub hardware: Value,
+    pub power: Value,
+    pub renderer: String,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    schema: u32,
+    #[serde(flatten)]
+    meta: Metadata,
+    status: &'static str,
+    reason: &'static str,
+    app: Value,
+    metric: &'static str,
+    metric_other: &'static str,
+    gpu_metric: &'static str,
+    os_peak_metric: &'static str,
+    phases: Vec<Phase>,
+    peak_mb: Option<f64>,
+    os_peak_mb: Option<f64>,
+    settled_mb: Option<f64>,
+    avg_mb: Option<f64>,
+    startup_ms: Option<f64>,
+    frames: Map<String, Value>,
+    checks: Vec<Value>,
+}
+
+#[derive(Default)]
+pub struct Recorder {
+    /// Interval from launch of the subprocess to its first observed frame mark.
+    pub startup: Option<Duration>,
+    pub app: Value,
+    pub frames: Map<String, Value>,
+    pub checks: Vec<Value>,
+    readings: [Vec<(Duration, Sample)>; 7],
+    end_seen: [bool; 7],
+    previous: Option<Duration>,
+    current: usize,
+}
+
+impl Recorder {
+    /// Record measurements in order. The last reading in each phase is also
+    /// sampled at its observed end, even when it doesn't fall on the cadence.
+    pub fn record(
+        &mut self,
+        phase: &str,
+        elapsed: Duration,
+        sample: Sample,
+        end: bool,
+    ) -> Result<(), &'static str> {
+        if self.current >= Plan::ZEUS.phases.len()
+            || Plan::ZEUS.phases[self.current].name != phase
+            || self.previous.is_some_and(|at| elapsed <= at)
+        {
+            return Err("out-of-sequence benchmark reading");
+        }
+        self.readings[self.current].push((elapsed, sample));
+        self.previous = Some(elapsed);
+        if end {
+            self.end_seen[self.current] = true;
+            self.current += 1;
+        }
+        Ok(())
+    }
+
+    /// An incomplete run is still useful for diagnosis, but cannot appear in
+    /// a completed comparison report. Missing sensors remain JSON null.
+    pub fn finish(self, meta: Metadata) -> Report {
+        let peak = self
+            .readings
+            .iter()
+            .flatten()
+            .filter_map(|(_, s)| s.peak_rss_bytes)
+            .max();
+        let mut previous = None;
+        let phases: Vec<_> = self
+            .readings
+            .into_iter()
+            .enumerate()
+            .map(|(i, samples)| {
+                let baseline = previous.or_else(|| samples.first().copied());
+                let final_reading = samples.last().copied();
+                let phase_cpu = baseline.zip(final_reading).and_then(|(a, b)| percent(a, b));
+                let readings: Vec<_> = samples
+                    .into_iter()
+                    .map(|(at, sample)| {
+                        let pct = previous.and_then(|old| percent(old, (at, sample)));
+                        previous = Some((at, sample));
+                        Point {
+                            t: at.as_secs_f64(),
+                            mb: mb(sample.pss_bytes),
+                            other_mb: mb(sample.rss_bytes),
+                            cpu_pct: pct,
+                            gpu_pct: sample.gpu_3d_pct,
+                        }
+                    })
+                    .collect();
+                let end = self.end_seen[i].then(|| readings.last().copied()).flatten();
+                Phase {
+                    name: Plan::ZEUS.phases[i].name,
+                    end,
+                    max_mb: readings.iter().map(|p| p.mb).reduce(f64::max),
+                    cpu_pct: phase_cpu,
+                    gpu_pct: mean(readings.iter().filter_map(|p| p.gpu_pct)),
+                    samples: readings,
+                }
+            })
+            .collect();
+        let reason = if !self.end_seen.iter().all(|&end| end) {
+            "not all phases ended"
+        } else if !expected_window(&self.app) {
+            "benchmark window is not 1280x800 logical pixels"
+        } else if !passed_checks(&self.checks) {
+            "scenario checks are missing or failed"
+        } else if Plan::ZEUS
+            .phases
+            .iter()
+            .filter(|p| p.record_frames)
+            .any(|p| {
+                self.frames.get(p.name).is_none_or(|v| {
+                    v["frames"].as_u64().unwrap_or(0) == 0
+                        || v["fps"].as_f64().is_none_or(|n| n <= 0.0)
+                        || !v["interval_ms"].is_object()
+                })
+            })
+        {
+            "timed frame marks are incomplete"
+        } else {
+            ""
+        };
+        Report {
+            schema: 2,
+            meta,
+            status: if reason.is_empty() {
+                "complete"
+            } else {
+                "invalid"
+            },
+            reason,
+            app: self.app,
+            metric: "pss",
+            metric_other: "rss",
+            gpu_metric: "process_3d_engine",
+            os_peak_metric: "peak_rss",
+            peak_mb: phases.iter().filter_map(|p| p.max_mb).reduce(f64::max),
+            os_peak_mb: peak.map(mb),
+            settled_mb: phases.last().and_then(|p| p.end).map(|p| p.mb),
+            avg_mb: mean(phases.iter().flat_map(|p| &p.samples).map(|p| p.mb)),
+            startup_ms: self.startup.map(|d| d.as_secs_f64() * 1000.0),
+            phases,
+            frames: self.frames,
+            checks: self.checks,
+        }
+    }
+}
+
+impl Report {
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let cell = |num: Option<f64>| num.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.1}"));
+        let mut out = format!(
+            "## Desktop benchmark\n\nStatus: **{}**\n\n{}\n\nStartup to first observed frame: {} ms. Mean sampled PSS: {} MB. Peak sampled PSS: {} MB. Final idle PSS: {} MB.\n\n| Phase | End PSS (MB) | Peak PSS (MB) | CPU (%) | 3D GPU (%) |\n|---|---:|---:|---:|---:|\n",
+            self.status,
+            self.reason,
+            cell(self.startup_ms),
+            cell(self.avg_mb),
+            cell(self.peak_mb),
+            cell(self.settled_mb),
+        );
+        use std::fmt::Write as _;
+        for p in &self.phases {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} |",
+                p.name,
+                cell(p.end.map(|v| v.mb)),
+                cell(p.max_mb),
+                cell(p.cpu_pct),
+                cell(p.gpu_pct)
+            );
+        }
+        out
+    }
+}
+
+fn mb(bytes: u64) -> f64 {
+    bytes as f64 / 1_000_000.0
+}
+
+fn mean(input: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let (sum, count) = input
+        .into_iter()
+        .fold((0.0, 0u32), |(sum, count), x| (sum + x, count + 1));
+    (count > 0).then(|| sum / f64::from(count))
+}
+
+fn percent(before: (Duration, Sample), after: (Duration, Sample)) -> Option<f64> {
+    let secs = after.0.checked_sub(before.0)?.as_secs_f64();
+    let delta = after.1.cpu_time_ms - before.1.cpu_time_ms;
+    (secs > 0.0 && delta >= 0.0).then(|| delta / (secs * 10.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn meta() -> Metadata {
+        Metadata {
+            label: "fixture".into(),
+            run: 1,
+            commit: "fixture".into(),
+            changes: String::new(),
+            started: "fixture".into(),
+            os: "Linux".into(),
+            hardware: Value::Null,
+            power: Value::Null,
+            renderer: "synthetic unit test".into(),
+            source: "unit test".into(),
+        }
+    }
+
+    fn reading(cpu_time_ms: f64) -> Sample {
+        Sample {
+            pss_bytes: 5_000_000,
+            rss_bytes: 7_000_000,
+            peak_rss_bytes: None,
+            cpu_time_ms,
+            gpu_3d_pct: None,
+        }
+    }
+
+    #[test]
+    fn missing_checks_or_phases_cannot_be_compared() {
+        let mut recorder = Recorder::default();
+        assert!(
+            recorder
+                .record("churn", Duration::ZERO, reading(0.0), false)
+                .is_err()
+        );
+        recorder
+            .record("settle", Duration::from_secs(1), reading(10.0), true)
+            .unwrap();
+        let r = serde_json::to_value(recorder.finish(meta())).unwrap();
+        assert_eq!(r["status"], "invalid");
+        assert_eq!(r["reason"], "not all phases ended");
+        assert!(r["phases"][0]["end"]["gpu_pct"].is_null());
+        assert!(r["startup_ms"].is_null());
+    }
+
+    #[test]
+    fn comparison_schema_uses_decimal_units_and_does_not_cap_cpu_at_one_core() {
+        let mut recorder = Recorder {
+            app: json!({"window":[1280.0,800.0]}),
+            ..Recorder::default()
+        };
+        for (name, count) in CHECKS {
+            for _ in 0..count {
+                recorder.checks.push(json!({"name": name, "ok": true}));
+            }
+        }
+        for phase in Plan::ZEUS.phases {
+            if phase.record_frames {
+                recorder.frames.insert(
+                    phase.name.into(),
+                    json!({"frames": 60, "fps":60.0, "interval_ms":{"p50":16.7}}),
+                );
+            }
+            for (ms, end) in [(phase.from_ms + 2_000, false), (phase.until_ms, true)] {
+                recorder
+                    .record(
+                        phase.name,
+                        Duration::from_millis(ms),
+                        reading(ms as f64 * 1.5),
+                        end,
+                    )
+                    .unwrap();
+            }
+        }
+        let report = recorder.finish(meta());
+        assert!(
+            report
+                .to_markdown()
+                .contains("| scroll | 5.0 | 5.0 | 150.0 | n/a |")
+        );
+        let r: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+        assert_eq!(r["schema"], 2);
+        assert_eq!(r["status"], "complete");
+        assert_eq!(r["peak_mb"], 5.0);
+        assert!(r["os_peak_mb"].is_null());
+        assert_eq!(r["phases"][1]["cpu_pct"], 150.0);
+    }
+}
