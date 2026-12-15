@@ -293,7 +293,8 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     bubble_e2e_bg: rgb(0xFFF0D4),
     bubble_e2e_fg: rgba(0x000000, 0.65),
     wallpaper_bg: rgb(0xF5F1EB),
-    wallpaper_doodle: rgb(0xEAE0D3),
+    // #EAE0D3 at 60% over #F5F1EB; preblend to keep overlapping strokes at the same contrast.
+    wallpaper_doodle: rgb(0xEEE7DD),
     composer_tray: rgb(0xF5F1EB),
     composer_input: rgb(0xFFFFFF),
     accent: rgb(0x1DAA61),
@@ -492,7 +493,7 @@ mod tests {
         assert_rgb_eq(p.bubble_incoming, 0xFFFFFF);
         assert_rgb_eq(p.bubble_e2e_bg, 0xFFF0D4);
         assert_rgb_eq(p.wallpaper_bg, 0xF5F1EB);
-        assert_rgb_eq(p.wallpaper_doodle, 0xEAE0D3);
+        assert_rgb_eq(p.wallpaper_doodle, 0xEEE7DD);
         assert_rgb_eq(p.accent, 0x1DAA61);
         assert_rgb_eq(p.on_accent, 0xFFFFFF);
         assert_rgb_eq(p.filter_active_bg, 0xD9FDD3);

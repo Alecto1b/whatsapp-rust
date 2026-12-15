@@ -36,6 +36,19 @@ fn input_height(state: &mut AppState, lines: usize) -> f32 {
 }
 
 #[test]
+fn composer_input_starts_after_two_contiguous_forty_pixel_controls() {
+    let mut state = demo_state("composer_control_geometry");
+    for draft in ["", "draft"] {
+        state.type_draft(draft);
+        interact(&mut state, view, |ui| {
+            let input = ui.find(composer_id()).expect("composer").bounds();
+            // 12px outside the pill, 6px inside, two adjacent 40px controls.
+            assert_eq!(input.x, 98.0);
+        });
+    }
+}
+
+#[test]
 fn enter_sends_and_shift_enter_breaks_the_line() {
     let mut state = demo_state("composer_enter");
     let before = state.messages.len();
