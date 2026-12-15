@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 35dab7da06ed6ff0a9e43a3e2563e337d33844ae
+          ref: 12f7a15278812298765bb3a672b6dea67d08d35c
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
@@ -29,7 +29,7 @@ jobs:
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "35dab7da06ed6ff0a9e43a3e2563e337d33844ae"
+          test "$(git rev-parse HEAD)" = "12f7a15278812298765bb3a672b6dea67d08d35c"
           python3 - <<'PY'
           from pathlib import Path
           path = Path("apps/wa-desktop/src/views/parity.rs")
@@ -52,7 +52,7 @@ jobs:
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-contact-drawer-35dab7d-1363x936
+          name: desktop-contact-drawer-12f7a15-1363x936
           path: |
             ${{ runner.temp }}/atlas-parity/contact_drawer_1363x936_light.png
             ${{ runner.temp }}/atlas-parity/contact_drawer_1363x936_dark.png
