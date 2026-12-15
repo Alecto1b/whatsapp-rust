@@ -484,7 +484,7 @@ fn read_pcm(
     chunks: &mpsc::SyncSender<Result<Vec<i16>, PlaybackError>>,
 ) {
     let mut buf = vec![0u8; DECODED_CHUNK_BYTES];
-    let frame_bytes = std::mem::size_of::<i16>() * channels.count();
+    let frame_bytes = size_of::<i16>() * channels.count();
     let mut filled = 0;
     loop {
         let read = match stdout.read(&mut buf[filled..]) {
@@ -826,7 +826,9 @@ mod tests {
             Pull::Samples(samples) => {
                 assert!(samples.len().is_multiple_of(2));
                 distinct = samples
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .any(|frame| frame[0] > 1_000 && frame[1] < -1_000);
                 distinct
             }
