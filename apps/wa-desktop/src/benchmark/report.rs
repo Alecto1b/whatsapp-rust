@@ -170,12 +170,15 @@ impl Recorder {
                 }
             })
             .collect();
+        let startup = self.startup.filter(|duration| !duration.is_zero());
         let reason = if !self.end_seen.iter().all(|&end| end) {
             "not all phases ended"
         } else if !expected_window(&self.app) {
             "benchmark window is not 1280x800 logical pixels"
         } else if !passed_checks(&self.checks) {
             "scenario checks are missing or failed"
+        } else if startup.is_none() {
+            "startup timing is missing or zero"
         } else if Plan::ZEUS
             .phases
             .iter()
@@ -210,7 +213,7 @@ impl Recorder {
             os_peak_mb: peak.map(mb),
             settled_mb: phases.last().and_then(|p| p.end).map(|p| p.mb),
             avg_mb: mean(phases.iter().flat_map(|p| &p.samples).map(|p| p.mb)),
-            startup_ms: self.startup.map(|d| d.as_secs_f64() * 1000.0),
+            startup_ms: startup.map(|d| d.as_secs_f64() * 1000.0),
             phases,
             frames: self.frames,
             checks: self.checks,
@@ -315,9 +318,9 @@ mod tests {
         assert!(r["startup_ms"].is_null());
     }
 
-    #[test]
-    fn comparison_schema_uses_decimal_units_and_does_not_cap_cpu_at_one_core() {
+    fn complete_recorder() -> Recorder {
         let mut recorder = Recorder {
+            startup: Some(Duration::from_millis(250)),
             app: json!({"window":[1280.0,800.0]}),
             ..Recorder::default()
         };
@@ -344,7 +347,24 @@ mod tests {
                     .unwrap();
             }
         }
-        let report = recorder.finish(meta());
+        recorder
+    }
+
+    #[test]
+    fn incomplete_startup_cannot_be_compared() {
+        for startup in [None, Some(Duration::ZERO)] {
+            let mut recorder = complete_recorder();
+            recorder.startup = startup;
+            let value = serde_json::to_value(recorder.finish(meta())).unwrap();
+            assert_eq!(value["status"], "invalid");
+            assert_eq!(value["reason"], "startup timing is missing or zero");
+            assert!(value["startup_ms"].is_null());
+        }
+    }
+
+    #[test]
+    fn comparison_schema_uses_decimal_units_and_does_not_cap_cpu_at_one_core() {
+        let report = complete_recorder().finish(meta());
         assert!(
             report
                 .to_markdown()
@@ -354,6 +374,7 @@ mod tests {
         assert_eq!(r["schema"], 2);
         assert_eq!(r["status"], "complete");
         assert_eq!(r["peak_mb"], 5.0);
+        assert_eq!(r["startup_ms"], 250.0);
         assert!(r["os_peak_mb"].is_null());
         assert_eq!(r["phases"][1]["cpu_pct"], 150.0);
     }
