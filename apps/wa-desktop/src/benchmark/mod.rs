@@ -10,3 +10,6 @@ pub mod fixture;
 
 #[cfg(target_os = "linux")]
 pub mod report;
+
+#[cfg(target_os = "linux")]
+pub mod runner;
