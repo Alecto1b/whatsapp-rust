@@ -182,7 +182,12 @@ mod cli_tests {
 
     #[test]
     fn benchmark_child_requires_both_paths_and_rejects_live_or_demo_options() {
-        let args = ["wa-desktop", "--benchmark-child", "reference", "fresh-cache"];
+        let args = [
+            "wa-desktop",
+            "--benchmark-child",
+            "reference",
+            "fresh-cache",
+        ];
         let cli = Cli::try_parse_from(args).unwrap();
         assert_eq!(
             cli.benchmark_child.unwrap(),
