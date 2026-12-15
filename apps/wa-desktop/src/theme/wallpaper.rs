@@ -5,7 +5,17 @@ use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Strok
 use iced::{Color, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector};
 use std::cell::Cell;
 
-pub const CELL_SIZE: f32 = 42.0;
+const DARK_CELL_SIZE: f32 = 42.0;
+const LIGHT_CELL_SIZE: f32 = 26.0;
+
+fn doodle_metrics(mode: ThemeMode) -> (f32, f32, f32) {
+    // Adjust light density against the browser reference; dark is still unmeasured.
+    if mode == ThemeMode::Light {
+        (LIGHT_CELL_SIZE, 5.0, 1.5)
+    } else {
+        (DARK_CELL_SIZE, 9.0, 1.2)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wallpaper {
@@ -79,21 +89,21 @@ fn unit(hash: u32, shift: u32) -> f32 {
     f32::from(((hash >> shift) & 0xFF) as u8) / 255.0 - 0.5
 }
 
-fn placement(col: usize, row: usize) -> Placement {
+fn placement(col: usize, row: usize, cell_size: f32, jitter: f32) -> Placement {
     let hash = cell_hash(col, row);
-    let stagger = if row % 2 == 1 { CELL_SIZE * 0.5 } else { 0.0 };
+    let stagger = if row % 2 == 1 { cell_size * 0.5 } else { 0.0 };
     Placement {
         motif: MOTIFS[hash as usize % MOTIFS.len()],
         center: Point::new(
-            col as f32 * CELL_SIZE - stagger + unit(hash, 8) * 9.0,
-            row as f32 * CELL_SIZE + unit(hash, 16) * 9.0,
+            col as f32 * cell_size - stagger + unit(hash, 8) * jitter,
+            row as f32 * cell_size + unit(hash, 16) * jitter,
         ),
         rotation: Radians(unit(hash, 24) * 1.4),
         scale: 1.0 + unit(hash, 4) * 0.35,
     }
 }
 
-fn grid_counts(size: Size) -> (usize, usize) {
+fn grid_counts(size: Size, cell_size: f32) -> (usize, usize) {
     if !size.width.is_finite()
         || !size.height.is_finite()
         || size.width <= 0.0
@@ -101,8 +111,8 @@ fn grid_counts(size: Size) -> (usize, usize) {
     {
         return (0, 0);
     }
-    let cols = (size.width / CELL_SIZE).ceil() as usize + 2;
-    let rows = (size.height / CELL_SIZE).ceil() as usize + 1;
+    let cols = (size.width / cell_size).ceil() as usize + 2;
+    let rows = (size.height / cell_size).ceil() as usize + 1;
     (cols, rows)
 }
 
@@ -291,16 +301,17 @@ impl<Message> canvas::Program<Message> for Wallpaper {
             let p = palette(self.mode);
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), p.wallpaper_bg);
 
-            let (cols, rows) = grid_counts(bounds.size());
+            let (cell_size, jitter, stroke_width) = doodle_metrics(self.mode);
+            let (cols, rows) = grid_counts(bounds.size(), cell_size);
             let stroke = Stroke::default()
                 .with_color(p.wallpaper_doodle)
-                .with_width(1.2)
+                .with_width(stroke_width)
                 .with_line_cap(LineCap::Round)
                 .with_line_join(LineJoin::Round);
 
             for row in 0..rows {
                 for col in 0..cols {
-                    let at = placement(col, row);
+                    let at = placement(col, row, cell_size, jitter);
                     frame.with_save(|frame| {
                         frame.translate(Vector::new(at.center.x, at.center.y));
                         frame.rotate(at.rotation);
@@ -321,17 +332,34 @@ mod tests {
 
     #[test]
     fn grid_handles_empty_and_non_finite_sizes() {
-        assert_eq!(grid_counts(Size::new(0.0, 0.0)), (0, 0));
-        assert_eq!(grid_counts(Size::new(-10.0, 200.0)), (0, 0));
-        assert_eq!(grid_counts(Size::new(f32::NAN, 100.0)), (0, 0));
-        assert_eq!(grid_counts(Size::new(f32::INFINITY, 100.0)), (0, 0));
+        for size in [
+            Size::new(0.0, 0.0),
+            Size::new(-10.0, 200.0),
+            Size::new(f32::NAN, 100.0),
+            Size::new(f32::INFINITY, 100.0),
+        ] {
+            assert_eq!(grid_counts(size, LIGHT_CELL_SIZE), (0, 0));
+        }
     }
 
     #[test]
     fn grid_covers_viewport_bounds() {
-        let (cols, rows) = grid_counts(Size::new(800.0, 600.0));
-        assert!(cols as f32 * CELL_SIZE >= 800.0);
-        assert!(rows as f32 * CELL_SIZE >= 600.0);
+        for cell_size in [LIGHT_CELL_SIZE, DARK_CELL_SIZE] {
+            let (cols, rows) = grid_counts(Size::new(800.0, 600.0), cell_size);
+            assert!(cols as f32 * cell_size >= 800.0);
+            assert!(rows as f32 * cell_size >= 600.0);
+        }
+    }
+
+    #[test]
+    fn light_density_increases_without_changing_the_dark_grid() {
+        let (dark_cell, dark_jitter, dark_stroke) = doodle_metrics(ThemeMode::Dark);
+        assert_eq!((dark_cell, dark_jitter, dark_stroke), (42.0, 9.0, 1.2));
+        let (light_cell, _, _) = doodle_metrics(ThemeMode::Light);
+        let size = Size::new(800.0, 600.0);
+        let (light_cols, light_rows) = grid_counts(size, light_cell);
+        let (dark_cols, dark_rows) = grid_counts(size, dark_cell);
+        assert!(light_cols * light_rows > 2 * dark_cols * dark_rows);
     }
 
     #[test]

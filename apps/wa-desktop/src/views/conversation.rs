@@ -287,6 +287,15 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     let now_secs = wacore::time::now_secs();
     let is_narrow = geometry::breakpoint_for_width(state.window_width) == ShellBreakpoint::Narrow;
 
+    // The light desktop reference places the avatar 16px and title 71px
+    // from the panel edge; leave the compact back-button layout unchanged.
+    let use_web_insets = mode == ThemeMode::Light && !is_narrow;
+    let (identity_inset, avatar_gap, action_gap, trailing_inset) = if use_web_insets {
+        (spacing::XS, 15.0, 16.0, 16.0)
+    } else {
+        (spacing::SM, spacing::MD, spacing::XS, spacing::MD)
+    };
+
     let mut left_row = row![].spacing(spacing::SM).align_y(Alignment::Center);
 
     if is_narrow {
@@ -346,11 +355,11 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
 
     let identity_btn = button(
         row![avatar, identity_text]
-            .spacing(spacing::MD)
+            .spacing(avatar_gap)
             .align_y(Alignment::Center)
             .width(Length::Fill),
     )
-    .padding(Padding::from([spacing::XS, spacing::SM]))
+    .padding(Padding::from([spacing::XS, identity_inset]))
     .width(Length::Fill)
     .style(styles::menu_item_button(mode))
     .on_press(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
@@ -389,7 +398,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
             .reveal(state.motion.menu())
         ),
     ]
-    .spacing(spacing::XS)
+    .spacing(action_gap)
     .align_y(Alignment::Center);
 
     let content = row![left_row.width(Length::Fill), actions]
@@ -401,7 +410,7 @@ fn chat_header<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'a, Me
     container(content)
         .width(Length::Fill)
         .height(Length::Fixed(layout::HEADER_HEIGHT))
-        .padding(Padding::from([0.0, spacing::MD]))
+        .padding(Padding::from([0.0, spacing::MD]).right(trailing_inset))
         .style(styles::surface_header(mode))
         .into()
 }
@@ -1697,6 +1706,37 @@ mod tests {
         });
         state.active_chat_id = Some(chat_id);
         state
+    }
+
+    #[test]
+    fn desktop_light_header_uses_web_title_and_menu_insets() {
+        let mut state = sample_state();
+        state.window_width = 1363.0;
+        for (mode, title_x, menu_outer_x, menu_inner_x) in [
+            (ThemeMode::Light, 71.0, 838.0, 872.0),
+            (ThemeMode::Dark, 72.0, 842.0, 876.0),
+        ] {
+            state.theme_mode = mode;
+            let chat = state.chats.last().expect("fixture chat");
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (890.0, 64.0),
+                chat_header(&state, chat),
+            );
+            let title = ui.find("Elena Lin").expect("header title").bounds();
+            assert_eq!(title.x, title_x);
+            for x in [menu_outer_x, menu_inner_x] {
+                ui.point_at(iced::Point::new(x, 32.0));
+                let _ = ui.simulate(iced_test::simulator::click());
+            }
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert_eq!(messages.len(), 2);
+            assert!(
+                messages
+                    .iter()
+                    .all(|message| matches!(message, Message::TogglePopup(Popup::ChatMenu)))
+            );
+        }
     }
 
     #[test]

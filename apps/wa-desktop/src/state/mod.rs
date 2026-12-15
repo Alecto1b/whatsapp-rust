@@ -1090,7 +1090,7 @@ impl AppState {
                     self.show_status(next);
                 }
             }
-            Message::EscapePressed => self.dismiss_topmost(),
+            Message::EscapePressed => return self.dismiss_topmost(),
             Message::UpdateProfileNameInput(name) => {
                 self.profile_name_draft = name;
             }
@@ -1373,13 +1373,17 @@ impl AppState {
             || self.library.media_hub.is_some()
     }
 
-    fn dismiss_topmost(&mut self) {
+    fn dismiss_topmost(&mut self) -> Task<Message> {
         if self.popup != Popup::None {
+            let restore_composer = self.popup == Popup::EmojiPanel && self.active_chat_id.is_some();
             self.popup = Popup::None;
-        } else if self.media_viewer.is_none()
-            && self.video.is_none()
-            && self.library.media_hub.is_some()
-        {
+            return if restore_composer {
+                iced::widget::operation::focus(COMPOSER_ID)
+            } else {
+                Task::none()
+            };
+        }
+        if self.media_viewer.is_none() && self.video.is_none() && self.library.media_hub.is_some() {
             self.dismiss_media_hub();
         } else if self.confirm.is_some() {
             self.confirm = None;
@@ -1424,6 +1428,7 @@ impl AppState {
         } else if self.active_chat_id.is_some() {
             self.handle_close_active_chat();
         }
+        Task::none()
     }
 
     /// Drops state that belongs to the conversation being left.

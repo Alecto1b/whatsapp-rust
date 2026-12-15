@@ -22,6 +22,8 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Padding, Pixels, Size};
 
 const BUTTON_SIZE: f32 = 40.0;
+const BUTTON_ICON_SIZE: f32 = 24.0;
+const PILL_PADDING_X: f32 = 6.0;
 const PILL_PADDING_Y: f32 = (layout::COMPOSER_MIN_HEIGHT - BUTTON_SIZE) / 2.0;
 const INPUT_TEXT_SIZE: f32 = 15.0;
 const INPUT_LINE_HEIGHT: f32 = 22.0;
@@ -56,7 +58,7 @@ fn pill<'a>(mode: ThemeMode, content: impl Into<Element<'a, Message>>) -> Elemen
     container(
         container(content)
             .width(Length::Fill)
-            .padding(Padding::from([PILL_PADDING_Y, 8.0]))
+            .padding(Padding::from([PILL_PADDING_Y, PILL_PADDING_X]))
             .style(styles::composer_pill(mode)),
     )
     .width(Length::Fill)
@@ -95,7 +97,8 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::EmojiPanel).then(|| emoji_panel::view(state, window)),
         Anchor::Above,
         emoji_panel::panel_size(window).width,
-    );
+    )
+    .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
@@ -121,7 +124,6 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
     };
 
     row![Element::from(attach), Element::from(emoji), input, trailing]
-        .spacing(spacing::XS)
         .align_y(Alignment::End)
         .into()
 }
@@ -206,7 +208,7 @@ fn composer_button<'a>(
     let p = palette(mode);
     let tint = if active { p.accent } else { p.text_secondary };
     button(
-        container(icon(kind, 21.0, tint))
+        container(icon(kind, BUTTON_ICON_SIZE, tint))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )

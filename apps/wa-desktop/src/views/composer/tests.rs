@@ -36,6 +36,19 @@ fn input_height(state: &mut AppState, lines: usize) -> f32 {
 }
 
 #[test]
+fn composer_input_starts_after_two_contiguous_forty_pixel_controls() {
+    let mut state = demo_state("composer_control_geometry");
+    for draft in ["", "draft"] {
+        state.type_draft(draft);
+        interact(&mut state, view, |ui| {
+            let input = ui.find(composer_id()).expect("composer").bounds();
+            // 12px outside the pill, 6px inside, two adjacent 40px controls.
+            assert_eq!(input.x, 98.0);
+        });
+    }
+}
+
+#[test]
 fn enter_sends_and_shift_enter_breaks_the_line() {
     let mut state = demo_state("composer_enter");
     let before = state.messages.len();
@@ -202,4 +215,74 @@ fn a_sticker_is_picked_from_its_own_segment_and_sent() {
         &state.messages.last().expect("message").content,
         MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Sticker
     ));
+}
+
+#[test]
+fn closing_the_emoji_panel_with_escape_restores_focus_to_the_composer() {
+    use crate::state::shortcuts::Shortcut;
+    use iced::{Event, Point, mouse};
+
+    let mut state = demo_state("composer_emoji_escape");
+    let _ = state.update(Message::Shortcut(Shortcut::EmojiPanel));
+    assert_eq!(state.popup, Popup::EmojiPanel);
+
+    let escape_messages: Vec<Message> = {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (1200.0, 800.0),
+            view(&state),
+        );
+        let _ = ui.click("Search emoji").expect("emoji search input");
+        let _ = ui.simulate(press(Named::Escape, Modifiers::empty()));
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(escape_messages.as_slice(), [Message::EscapePressed]),
+        "{escape_messages:?}"
+    );
+
+    let focus_task = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(focus_task.units(), 1);
+    interact(&mut state, view, |ui| {
+        assert!(ui.find(composer_id()).is_ok());
+    });
+
+    let _ = state.update(Message::Shortcut(Shortcut::EmojiPanel));
+    assert_eq!(state.popup, Popup::EmojiPanel);
+    let shortcut_task = state.update(Message::Shortcut(Shortcut::Escape));
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(shortcut_task.units(), 1);
+
+    let _ = state.update(Message::Shortcut(Shortcut::EmojiPanel));
+    let outside_messages: Vec<Message> = {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (1200.0, 800.0),
+            view(&state),
+        );
+        ui.point_at(Point::new(1100.0, 700.0));
+        let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(outside_messages.as_slice(), [Message::ClosePopup]),
+        "{outside_messages:?}"
+    );
+    let outside_task = state.update(Message::ClosePopup);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(outside_task.units(), 0);
+
+    let _ = state.update(Message::TogglePopup(Popup::AttachMenu));
+    let attach_task = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(attach_task.units(), 0);
+
+    state.active_chat_id = None;
+    state.popup = Popup::EmojiPanel;
+    let no_chat_task = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(no_chat_task.units(), 0);
 }

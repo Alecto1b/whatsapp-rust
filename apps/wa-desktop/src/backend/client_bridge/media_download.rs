@@ -179,7 +179,14 @@ pub(super) async fn finish_download(store: UiCacheStore, event: BackendEvent) ->
 mod tests {
     use super::*;
     use futures::FutureExt;
-    use std::future::pending;
+    use std::future::{Future, pending};
+    use std::time::Duration;
+
+    async fn bounded<T>(phase: &str, future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), future)
+            .await
+            .unwrap_or_else(|_| panic!("media download test stalled: {phase}"))
+    }
 
     fn key(id: usize) -> DownloadKey {
         DownloadKey(ChatId::new("test@g.us"), Arc::from(id.to_string()))
@@ -221,7 +228,7 @@ mod tests {
             downloads.enqueue(
                 key.clone(),
                 async move {
-                    receive.await.unwrap();
+                    bounded("wait for transfer release", receive).await.unwrap();
                     let local_path = dir.join(format!("{stem}.png"));
                     std::fs::write(&local_path, b"previous photo").unwrap();
                     BackendEvent::MediaReady {
@@ -241,9 +248,15 @@ mod tests {
         attachment.file_sha256 = Some(vec![8; 32]);
         store.upsert_message(&message, false).unwrap();
         send.send(()).unwrap();
-        let result = downloads.next().await.unwrap();
+        let result = bounded("collect transfer result", downloads.next())
+            .await
+            .unwrap();
         assert!(matches!(
-            finish_download(store.clone(), result).await,
+            bounded(
+                "persist transfer result",
+                finish_download(store.clone(), result)
+            )
+            .await,
             BackendEvent::MediaFailed { .. }
         ));
         let current = store
@@ -273,7 +286,9 @@ mod tests {
                 async move {
                     std::fs::write(&source, b"in-flight download").unwrap();
                     started.send(()).unwrap();
-                    hold.await.unwrap();
+                    bounded("wait for logout to release transfer", hold)
+                        .await
+                        .unwrap();
                     std::fs::rename(source, &target).unwrap();
                     BackendEvent::MediaReady {
                         chat_id: key(1).0,
@@ -286,18 +301,21 @@ mod tests {
             )
         );
         assert!(downloads.enqueue(key(2), pending().boxed()));
-        wait_started.await.unwrap();
+        bounded("wait for partial file", wait_started)
+            .await
+            .unwrap();
 
         let other_chat = ChatId::new("another-test@g.us");
         assert!(
-            account
-                .ctx
-                .handle_command(BackendCommand::LoadMessages {
+            bounded(
+                "switch chat during download",
+                account.ctx.handle_command(BackendCommand::LoadMessages {
                     chat_id: other_chat.clone(),
                     before_ts: None,
                     limit: 10,
-                })
-                .await
+                }),
+            )
+            .await
         );
         let chat_loaded = account.drain().iter().any(|event| {
             matches!(event, BackendEvent::MessagesLoaded { chat_id, .. } if chat_id == &other_chat)
@@ -310,7 +328,7 @@ mod tests {
             assert!(futures::poll!(end.as_mut()).is_pending());
             assert!(partial.is_file());
             release.send(()).unwrap();
-            end.await;
+            bounded("finish account erasure", end).await;
         }
         assert!(!file.exists());
         assert!(!partial.exists());
@@ -343,7 +361,7 @@ mod tests {
         }
         for id in [1, 2, 3] {
             assert!(matches!(
-                downloads.next().await,
+                bounded("collect transfer result", downloads.next()).await,
                 Some(BackendEvent::MediaFailed { message_id, .. }) if message_id == key(id).1
             ));
         }
@@ -358,7 +376,7 @@ mod tests {
             downloads.enqueue(
                 key(1),
                 async move {
-                    receive.await.unwrap();
+                    bounded("wait for transfer release", receive).await.unwrap();
                     key(1).failed("synthetic result")
                 }
                 .boxed(),
@@ -366,7 +384,11 @@ mod tests {
         );
         assert!(downloads.next().now_or_never().is_none());
         send.send(()).unwrap();
-        assert!(downloads.next().await.is_some());
+        assert!(
+            bounded("collect transfer result", downloads.next())
+                .await
+                .is_some()
+        );
         assert!(!downloads.has_work());
     }
 
@@ -378,7 +400,7 @@ mod tests {
             downloads.enqueue(
                 key(0),
                 async move {
-                    receive.await.unwrap();
+                    bounded("wait for transfer release", receive).await.unwrap();
                     key(0).failed("synthetic result")
                 }
                 .boxed(),
@@ -394,12 +416,20 @@ mod tests {
             tokio::pin!(drain);
             assert!(futures::poll!(drain.as_mut()).is_pending());
             send.send(()).unwrap();
-            drain.await
+            bounded("drain transfer queue", drain).await
         };
         assert_eq!(keys, (0..=MAX_QUEUED).map(key).collect::<Vec<_>>());
-        assert!(downloads.next().await.is_none());
+        assert!(
+            bounded("collect transfer result", downloads.next())
+                .await
+                .is_none()
+        );
         let (key, future) = completed(0);
         assert!(downloads.enqueue(key, future));
-        assert!(downloads.next().await.is_some());
+        assert!(
+            bounded("collect transfer result", downloads.next())
+                .await
+                .is_some()
+        );
     }
 }
