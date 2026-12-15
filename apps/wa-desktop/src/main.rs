@@ -14,6 +14,7 @@ use desktop::link::LaunchRequest;
 use model::{AppConfig, DemoMode, ThemeMode};
 use state::AppState;
 use state::desktop::DesktopLaunch;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -72,15 +73,21 @@ fn view(state: &AppState, _window: iced::window::Id) -> iced::Element<'_, state:
 /// floods the log and leaves megabytes of formatting buffers behind.
 const DEFAULT_LOG_FILTER: &str = "info,zbus=warn,tracing::span=warn,iced_winit=warn";
 
+fn write_benchmark_plan() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &benchmark::Plan::ZEUS).map_err(io::Error::other)?;
+    writeln!(out)
+}
+
 fn main() -> iced::Result {
     let cli = Cli::parse();
     if cli.benchmark_plan {
-        match serde_json::to_string_pretty(&benchmark::Plan::ZEUS) {
-            Ok(plan) => println!("{plan}"),
-            Err(error) => {
-                eprintln!("Could not serialize the benchmark plan: {error}");
-                std::process::exit(1);
-            }
+        if let Err(error) = write_benchmark_plan() {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Could not write the benchmark plan: {error}"
+            );
+            std::process::exit(1);
         }
         return Ok(());
     }

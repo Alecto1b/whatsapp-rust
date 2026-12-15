@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::time::Instant;
+use wacore::time::Instant;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Sample {
