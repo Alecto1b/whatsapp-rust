@@ -1051,7 +1051,7 @@ pub fn build_demo_dataset() -> DemoDataset {
 }
 
 // The generated friend JID at index zero is also the regular demo self JID.
-const BENCHMARK_SELF_JID: &str = "15550999999@s.whatsapp.net";
+const BENCHMARK_SELF_JID: &str = "15550001111@s.whatsapp.net";
 const BENCHMARK_SELF_NAME: &str = "Benchmark self";
 
 /// Build the generated portion of the offline benchmark, not the regular demo.
@@ -1089,8 +1089,20 @@ fn core_benchmark_dataset(cache: &std::path::Path, now: i64) -> DemoDataset {
             .into_iter()
             .map(|row| benchmark_message(cache, &id, &title, last_activity, row))
             .collect();
+        // The reference uses the inserted video for a friend's sidebar preview,
+        // even though the final photo is newer in chronological pagination.
+        let summary_message = if id == initial_active_chat {
+            messages.last()
+        } else {
+            messages.iter().rev().find(|message| {
+                matches!(
+                    &message.content,
+                    MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Video
+                )
+            })
+        };
         let (last_message_preview, last_message_from_me, last_message_media_tag) =
-            match messages.last() {
+            match summary_message {
                 Some(message) => {
                     let (preview, badge) = match &message.content {
                         MessageContent::Media { attachment, .. } => {
@@ -1264,7 +1276,7 @@ fn benchmark_message(
             thumb_path: thumbnail.map(|file| cache.join(file)),
             file_name: Some(file),
             file_size_bytes: None,
-            duration_secs: None,
+            duration_secs: (kind == MediaKind::Video).then_some(4),
             width: Some(pixels[0]),
             height: Some(pixels[1]),
             waveform: Vec::new(),
@@ -1278,75 +1290,6 @@ fn benchmark_message(
         caption,
         ReceiptStatus::Read,
     )
-}
-
-#[cfg(test)]
-mod benchmark_dataset_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn generated_benchmark_core_keeps_reference_ids_and_local_media() {
-        let cache = Path::new("test-benchmark-cache");
-        let now = 1_800_000_000;
-        let dataset = core_benchmark_dataset(cache, now);
-        let plan = crate::benchmark::Plan::ZEUS.dataset;
-        assert_eq!(dataset.chats.len(), 1 + plan.friend_chats as usize);
-        assert_eq!(
-            dataset
-                .store
-                .messages_by_chat
-                .values()
-                .map(Vec::len)
-                .sum::<usize>(),
-            (plan.photo_chat_rows + plan.friend_chats * plan.rows_per_friend_chat) as usize
-        );
-        let photo = &dataset.chats[0];
-        assert_eq!(photo.id, dataset.initial_active_chat);
-        assert_eq!(photo.last_message_ts, now - 30);
-        assert!(photo.is_pinned && dataset.initial_has_more);
-        assert_eq!(
-            dataset.initial_messages.last().unwrap().id.as_ref(),
-            "bench-last"
-        );
-        let friend = &dataset.chats[1];
-        assert_eq!(friend.id.as_str(), DEMO_SELF_JID);
-        let AuthState::Connected { self_jid, .. } = &dataset.auth else {
-            panic!("expected a synthetic connected profile");
-        };
-        assert_ne!(friend.id.as_str(), self_jid.as_ref());
-        let messages = &dataset.store.messages_by_chat[&friend.id];
-        assert!(
-            messages
-                .windows(2)
-                .all(|pair| pair[0].timestamp < pair[1].timestamp)
-        );
-        for message in messages {
-            assert_eq!(
-                message.sender_jid.as_ref(),
-                if message.from_me {
-                    self_jid.as_ref()
-                } else {
-                    friend.id.as_str()
-                }
-            );
-        }
-        let video = messages
-            .iter()
-            .find(|m| m.id.as_ref() == "bench-0-video")
-            .unwrap();
-        let MessageContent::Media { attachment, .. } = &video.content else {
-            panic!("expected video fixture");
-        };
-        assert_eq!(attachment.kind, MediaKind::Video);
-        assert_eq!(attachment.local_path, Some(cache.join("bench-clip.mp4")));
-        assert_eq!(attachment.thumb_path, Some(cache.join("photo-002.jpg")));
-        assert_eq!(
-            (attachment.width, attachment.height),
-            (Some(1280), Some(720))
-        );
-        assert!(attachment.direct_path.is_none() && attachment.media_key.is_none());
-    }
 }
 
 fn build_rust_core_messages(
@@ -2477,5 +2420,81 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
             text.to_lowercase().contains(needle_lower)
         }
         MessageContent::Revoked | MessageContent::Withheld(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod benchmark_dataset_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn generated_benchmark_core_keeps_reference_ids_and_local_media() {
+        let cache = Path::new("test-benchmark-cache");
+        let now = 1_800_000_000;
+        let dataset = core_benchmark_dataset(cache, now);
+        let plan = crate::benchmark::Plan::ZEUS.dataset;
+        assert_eq!(dataset.chats.len(), 1 + plan.friend_chats as usize);
+        assert_eq!(
+            dataset
+                .store
+                .messages_by_chat
+                .values()
+                .map(Vec::len)
+                .sum::<usize>(),
+            (plan.photo_chat_rows + plan.friend_chats * plan.rows_per_friend_chat) as usize
+        );
+        let photo = &dataset.chats[0];
+        assert_eq!(photo.id, dataset.initial_active_chat);
+        assert_eq!(photo.last_message_ts, now - 30);
+        assert!(photo.is_pinned && dataset.initial_has_more);
+        assert_eq!(
+            dataset.initial_messages.last().unwrap().id.as_ref(),
+            "bench-last"
+        );
+        let friend = &dataset.chats[1];
+        assert_eq!(friend.id.as_str(), DEMO_SELF_JID);
+        let AuthState::Connected { self_jid, .. } = &dataset.auth else {
+            panic!("expected a synthetic connected profile");
+        };
+        assert_ne!(friend.id.as_str(), self_jid.as_ref());
+        let messages = &dataset.store.messages_by_chat[&friend.id];
+        assert_eq!(messages.last().unwrap().id.as_ref(), "bench-0-photo-1");
+        assert_eq!(friend.last_message_media_tag, Some(MediaBadge::Video));
+        assert!(friend.last_message_from_me);
+        let next_friend = &dataset.chats[2];
+        assert_eq!(next_friend.last_message_media_tag, Some(MediaBadge::Video));
+        assert!(!next_friend.last_message_from_me);
+        assert!(
+            messages
+                .windows(2)
+                .all(|pair| pair[0].timestamp < pair[1].timestamp)
+        );
+        for message in messages {
+            assert_eq!(
+                message.sender_jid.as_ref(),
+                if message.from_me {
+                    self_jid.as_ref()
+                } else {
+                    friend.id.as_str()
+                }
+            );
+        }
+        let video = messages
+            .iter()
+            .find(|m| m.id.as_ref() == "bench-0-video")
+            .unwrap();
+        let MessageContent::Media { attachment, .. } = &video.content else {
+            panic!("expected video fixture");
+        };
+        assert_eq!(attachment.kind, MediaKind::Video);
+        assert_eq!(attachment.duration_secs, Some(4));
+        assert_eq!(attachment.local_path, Some(cache.join("bench-clip.mp4")));
+        assert_eq!(attachment.thumb_path, Some(cache.join("photo-002.jpg")));
+        assert_eq!(
+            (attachment.width, attachment.height),
+            (Some(1280), Some(720))
+        );
+        assert!(attachment.direct_path.is_none() && attachment.media_key.is_none());
     }
 }
