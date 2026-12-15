@@ -30,6 +30,17 @@ struct Cli {
         help = "Print the pinned comparison workload (does not run a benchmark)"
     )]
     benchmark_plan: bool,
+    #[arg(
+        long,
+        hide = true,
+        value_names = ["REFERENCE_DEMO", "FRESH_CACHE"],
+        num_args = 2,
+        conflicts_with_all = [
+            "benchmark_plan", "demo", "demo_pairing", "light", "data_dir", "phone",
+            "start_hidden", "link",
+        ]
+    )]
+    benchmark_child: Option<Vec<PathBuf>>,
     #[arg(long, help = "Launch on the QR/phone pairing screen in preview mode")]
     demo_pairing: bool,
     #[arg(
@@ -95,6 +106,25 @@ fn main() -> iced::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER))
         .init();
 
+    if let Some(paths) = cli.benchmark_child {
+        let Ok([reference_demo, cache]) = <[PathBuf; 2]>::try_from(paths) else {
+            unreachable!("clap requires exactly two benchmark paths");
+        };
+        return run_ui(move || {
+            const FIXTURE_TIME_MS: i64 = 1_704_067_200_000;
+            let fixture = AppState::boot_benchmark_core(&reference_demo, &cache, FIXTURE_TIME_MS);
+            let mut state = match fixture {
+                Ok(state) => state,
+                Err(error) => {
+                    eprintln!("Could not prepare the offline benchmark fixture: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let window = state.open_benchmark_window();
+            (state, window)
+        });
+    }
+
     let data_dir = cli
         .data_dir
         .unwrap_or_else(|| default_xdg_dir("XDG_DATA_HOME", ".local/share"));
@@ -129,11 +159,11 @@ fn main() -> iced::Result {
         phone_pair: cli.phone,
     };
 
-    let app = iced::daemon(
-        move || AppState::boot_desktop(config.clone(), launch.clone(), theme_override),
-        state::desktop::update,
-        view,
-    );
+    run_ui(move || AppState::boot_desktop(config.clone(), launch.clone(), theme_override))
+}
+
+fn run_ui(boot: impl Fn() -> (AppState, iced::Task<state::Message>) + 'static) -> iced::Result {
+    let app = iced::daemon(boot, state::desktop::update, view);
     theme::UI_FONT_FILES
         .into_iter()
         .fold(app, |app, file| app.font(file))
@@ -144,4 +174,32 @@ fn main() -> iced::Result {
         .default_font(theme::UI_FONT)
         .antialiasing(true)
         .run()
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_child_requires_both_paths_and_rejects_live_or_demo_options() {
+        let args = ["wa-desktop", "--benchmark-child", "reference", "fresh-cache"];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            cli.benchmark_child.unwrap(),
+            [PathBuf::from("reference"), PathBuf::from("fresh-cache")]
+        );
+        assert!(Cli::try_parse_from(&args[..3]).is_err());
+        for conflicting in [
+            "--benchmark-plan",
+            "--demo",
+            "--demo-pairing",
+            "--data-dir=live-profile",
+            "--phone=15550001111",
+            "--start-hidden",
+            "--light",
+            "https://wa.me/15550001111",
+        ] {
+            assert!(Cli::try_parse_from(args.into_iter().chain([conflicting])).is_err());
+        }
+    }
 }
