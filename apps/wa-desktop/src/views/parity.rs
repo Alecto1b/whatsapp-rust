@@ -158,6 +158,25 @@ fn render_png_writes_expected_dimensions() {
 }
 
 #[test]
+#[ignore = "writes search drawer PNGs to $WA_PARITY_DIR"]
+fn render_search_drawer_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping search drawer snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1363, 936);
+    for (name, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut state = sized_demo_state("parity_search_drawer", theme, true, size);
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
+        assert_eq!(state.right_drawer, RightDrawerMode::SearchInChat);
+        let path = dir.join(format!("search_drawer_{}x{}_{name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render search drawer");
+    }
+}
+
+#[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_parity_snapshots() {
     let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
