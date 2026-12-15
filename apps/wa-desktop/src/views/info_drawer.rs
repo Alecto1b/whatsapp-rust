@@ -58,19 +58,38 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
+    drawer_header_with(mode, title, false)
+}
+
+fn drawer_header_with<'a>(
+    mode: ThemeMode,
+    title: &'a str,
+    is_search: bool,
+) -> Element<'a, Message> {
     let p = palette(mode);
-    let close_btn = header_button(Icon::Close, p.text_secondary)
+    // The light search drawer has a 10 px inset and its title starts immediately
+    // after the 40 px close button. Other drawer headers keep their own style.
+    let web_search = is_search && mode == ThemeMode::Light;
+    let (inset, gap, font_size, font, close_tint) = if web_search {
+        (10.0, 0.0, 15.0, theme::UI_FONT, p.text_primary)
+    } else {
+        (
+            spacing::MD,
+            spacing::MD,
+            typography::CONV_HEADER_TITLE,
+            medium_font(),
+            p.text_secondary,
+        )
+    };
+    let close_btn = header_button(Icon::Close, close_tint)
         .style(styles::icon_button(mode))
         .on_press(Message::ToggleRightDrawer(RightDrawerMode::Closed));
 
     let header_row = row![
         close_btn,
-        text(title)
-            .size(typography::CONV_HEADER_TITLE)
-            .font(medium_font())
-            .color(p.text_primary),
+        text(title).size(font_size).font(font).color(p.text_primary),
     ]
-    .spacing(spacing::MD)
+    .spacing(gap)
     .align_y(Alignment::Center)
     .width(Length::Fill)
     .height(Length::Fill);
@@ -79,7 +98,7 @@ fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
         container(header_row)
             .width(Length::Fill)
             .height(Length::Fixed(layout::HEADER_HEIGHT))
-            .padding(Padding::from([0.0, spacing::MD]))
+            .padding(Padding::from([0.0, inset]))
             .style(styles::surface_header(mode)),
         horizontal_divider(mode),
     ]
@@ -210,7 +229,7 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
     };
 
     column![
-        drawer_header(mode, "Search messages"),
+        drawer_header_with(mode, "Search messages", true),
         container(search_pill)
             .width(Length::Fill)
             .padding(Padding::from([spacing::MD, spacing::LG])),
@@ -1159,6 +1178,30 @@ mod tests {
             reactions: Vec::new(),
         });
         state
+    }
+
+    #[test]
+    fn light_search_drawer_matches_web_title_and_close_insets() {
+        for (mode, search, title_x, close_x) in [
+            (ThemeMode::Light, true, 50.0, 11.0),
+            (ThemeMode::Dark, true, 64.0, 13.0),
+            (ThemeMode::Light, false, 64.0, 13.0),
+        ] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (409.0, 65.0),
+                drawer_header_with(mode, "Drawer title", search),
+            );
+            let title = ui.find("Drawer title").expect("drawer title").bounds();
+            assert_eq!(title.x, title_x);
+            ui.point_at(iced::Point::new(close_x, 32.0));
+            let _ = ui.simulate(iced_test::simulator::click());
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert!(matches!(
+                messages.as_slice(),
+                [Message::ToggleRightDrawer(RightDrawerMode::Closed)]
+            ));
+        }
     }
 
     #[test]
