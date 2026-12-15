@@ -675,24 +675,54 @@ fn quick_settings_section<'a>(
     let starred_count = details.map_or(0, |d| d.starred_count);
     let disappearing_status = format_ephemeral_timer(details.and_then(|d| d.ephemeral_secs));
 
-    let starred_row = button(
-        row![
-            icon(Icon::Star, 18.0, p.text_secondary),
-            text("Starred messages")
-                .size(typography::MESSAGE_BODY)
-                .color(p.text_primary)
-                .width(Length::Fill),
-            text(starred_count.to_string())
-                .size(typography::CONV_SUBTITLE)
-                .color(p.text_secondary),
-            icon(Icon::ChevronRight, 14.0, p.text_secondary),
+    let light_contact = mode == ThemeMode::Light && !details.map_or(chat.is_group, |d| d.is_group);
+    let title = text("Starred messages")
+        .size(if light_contact {
+            16.0
+        } else {
+            typography::MESSAGE_BODY
+        })
+        .color(p.text_primary)
+        .width(Length::Fill);
+    let count = text(starred_count.to_string())
+        .size(typography::CONV_SUBTITLE)
+        .color(p.text_secondary);
+    let chevron = icon(Icon::ChevronRight, 14.0, p.text_secondary);
+    let starred_row = if light_contact {
+        let mut content = row![
+            icon(Icon::Star, 24.0, Color::from_rgba(0.0, 0.0, 0.0, 0.6)),
+            title,
         ]
-        .spacing(spacing::MD)
+        .spacing(22.0)
         .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([10.0, spacing::SM]))
+        .width(Length::Fill);
+        if starred_count > 0 {
+            content = content.push(count).push(chevron);
+        }
+        button(content)
+            .width(Length::Fill)
+            .height(58.0)
+            .padding(Padding {
+                top: 13.0,
+                right: spacing::MD,
+                bottom: 21.0,
+                left: 38.0,
+            })
+    } else {
+        button(
+            row![
+                icon(Icon::Star, 18.0, p.text_secondary),
+                title,
+                count,
+                chevron,
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([10.0, spacing::SM]))
+    }
     .style(styles::drawer_row_button(mode))
     .on_press(Message::SelectNavTab(NavTab::Starred));
 
@@ -787,19 +817,35 @@ fn quick_settings_section<'a>(
     .style(styles::drawer_row_button(mode))
     .on_press(Message::ToggleFavoriteChat(chat.id.clone()));
 
-    let rows = column![
-        starred_row,
-        mute_row,
-        disappearing_row,
-        encryption_row,
-        favourite_row,
-    ]
-    .spacing(spacing::XXS)
-    .width(Length::Fill);
+    let (rows, outer_inset) = if light_contact {
+        // Only the light contact Starred row spans the full section.
+        let siblings = column![mute_row, disappearing_row, encryption_row, favourite_row]
+            .spacing(spacing::XXS)
+            .width(Length::Fill);
+        (
+            column![
+                starred_row,
+                container(siblings).padding(Padding::from([0.0, spacing::MD])),
+            ],
+            0.0,
+        )
+    } else {
+        (
+            column![
+                starred_row,
+                mute_row,
+                disappearing_row,
+                encryption_row,
+                favourite_row,
+            ],
+            spacing::MD,
+        )
+    };
+    let rows = rows.spacing(spacing::XXS).width(Length::Fill);
 
     container(rows)
         .width(Length::Fill)
-        .padding(Padding::from([spacing::SM, spacing::MD]))
+        .padding(Padding::from([spacing::SM, outer_inset]))
         .style(styles::info_drawer_section(mode))
         .into()
 }
@@ -1212,6 +1258,54 @@ mod tests {
                 messages.as_slice(),
                 [Message::ToggleRightDrawer(RightDrawerMode::Closed)]
             ));
+        }
+    }
+
+    #[test]
+    fn light_contact_starred_row_matches_web_and_opens_starred() {
+        let state = sample_group_state();
+        let chat = ChatSummary {
+            is_group: false,
+            ..state.chats[0].clone()
+        };
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (399.0, 340.0),
+            quick_settings_section(ThemeMode::Light, &chat, None),
+        );
+        let title = ui.find("Starred messages").expect("starred title").bounds();
+        assert_eq!(title.x, 84.0);
+        assert!(ui.find("0").is_err(), "hide the empty count");
+        // Left edge near the bottom of the full-height row is clickable too.
+        ui.point_at(iced::Point::new(2.0, spacing::SM + 57.0));
+        let _ = ui.simulate(iced_test::simulator::click());
+        assert!(matches!(
+            ui.into_messages().collect::<Vec<_>>().as_slice(),
+            [Message::SelectNavTab(NavTab::Starred)]
+        ));
+    }
+
+    #[test]
+    fn starred_count_is_retained_for_light_contacts_and_light_groups() {
+        let state = sample_group_state();
+        let contact = ChatSummary {
+            is_group: false,
+            ..state.chats[0].clone()
+        };
+        let details = ChatDetails {
+            is_group: false,
+            ..state.active_details.as_ref().unwrap().clone()
+        };
+        for (chat, details, count_label) in [
+            (&contact, Some(&details), "6"),
+            (&state.chats[0], None, "0"),
+        ] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (399.0, 340.0),
+                quick_settings_section(ThemeMode::Light, chat, details),
+            );
+            assert!(ui.find(count_label).is_ok(), "missing count {count_label}");
         }
     }
 
