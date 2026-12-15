@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 01ec22b8007d17d641f81f049d216b71a8e696b4
+          ref: 3bdf5fe90dfe953daa7247f5695caea9a93898ab
           persist-credentials: false
       - name: Install snapshot dependencies
         run: |
@@ -29,7 +29,7 @@ jobs:
         env:
           WA_PARITY_DIR: ${{ runner.temp }}/atlas-parity
         run: |
-          test "$(git rev-parse HEAD)" = "01ec22b8007d17d641f81f049d216b71a8e696b4"
+          test "$(git rev-parse HEAD)" = "3bdf5fe90dfe953daa7247f5695caea9a93898ab"
           xvfb-run -a cargo test --locked -p wa-desktop \
             views::parity::render_search_drawer_snapshots -- --exact --ignored
           for theme in light dark; do
@@ -38,7 +38,7 @@ jobs:
       - name: Archive synthetic comparison frames
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-search-drawer-01ec22b-1363x936
+          name: desktop-search-drawer-3bdf5fe-1363x936
           path: |
             ${{ runner.temp }}/atlas-parity/search_drawer_1363x936_light.png
             ${{ runner.temp }}/atlas-parity/search_drawer_1363x936_dark.png
