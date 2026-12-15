@@ -91,7 +91,7 @@ pub struct Report {
 
 #[derive(Default)]
 pub struct Recorder {
-    /// Interval from launch of the subprocess to its first observed frame mark.
+    /// Launch to observation of the tour start mark, not a frame presentation timestamp.
     pub startup: Option<Duration>,
     pub app: Value,
     pub frames: Map<String, Value>,
@@ -173,6 +173,8 @@ impl Recorder {
         let startup = self.startup.filter(|duration| !duration.is_zero());
         let reason = if !self.end_seen.iter().all(|&end| end) {
             "not all phases ended"
+        } else if phases.iter().any(|phase| phase.samples.len() < 2) {
+            "at least one phase has no in-phase telemetry"
         } else if !expected_window(&self.app) {
             "benchmark window is not 1280x800 logical pixels"
         } else if !passed_checks(&self.checks) {
@@ -229,7 +231,7 @@ impl Report {
     pub fn to_markdown(&self) -> String {
         let cell = |num: Option<f64>| num.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.1}"));
         let mut out = format!(
-            "## Desktop benchmark\n\nStatus: **{}**\n\n{}\n\nStartup to first observed frame: {} ms. Mean sampled PSS: {} MB. Peak sampled PSS: {} MB. Final idle PSS: {} MB.\n\n| Phase | End PSS (MB) | Peak PSS (MB) | CPU (%) | 3D GPU (%) |\n|---|---:|---:|---:|---:|\n",
+            "## Desktop benchmark\n\nStatus: **{}**\n\n{}\n\nLaunch to observed tour start: {} ms. Mean sampled PSS: {} MB. Peak sampled PSS: {} MB. Final idle PSS: {} MB.\n\n| Phase | End PSS (MB) | Peak PSS (MB) | CPU (%) | 3D GPU (%) |\n|---|---:|---:|---:|---:|\n",
             self.status,
             self.reason,
             cell(self.startup_ms),
@@ -363,12 +365,33 @@ mod tests {
     }
 
     #[test]
+    fn a_boundary_only_phase_cannot_be_compared() {
+        let mut recorder = complete_recorder();
+        // A stalled or starved sampler may only catch the transition at
+        // the end of a phase. That point is not a sample from activity.
+        recorder.readings[1].remove(0);
+        let value = serde_json::to_value(recorder.finish(meta())).unwrap();
+        assert_eq!(value["status"], "invalid");
+        assert_eq!(
+            value["reason"],
+            "at least one phase has no in-phase telemetry"
+        );
+        assert_eq!(value["phases"][1]["samples"].as_array().unwrap().len(), 1);
+        assert!(!value["phases"][1]["end"].is_null());
+    }
+
+    #[test]
     fn comparison_schema_uses_decimal_units_and_does_not_cap_cpu_at_one_core() {
         let report = complete_recorder().finish(meta());
         assert!(
             report
                 .to_markdown()
                 .contains("| scroll | 5.0 | 5.0 | 150.0 | n/a |")
+        );
+        assert!(
+            report
+                .to_markdown()
+                .contains("Launch to observed tour start: 250.0 ms")
         );
         let r: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
         assert_eq!(r["schema"], 2);
