@@ -61,7 +61,11 @@ fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
     drawer_header_with(mode, title, false)
 }
 
-fn drawer_header_with<'a>(mode: ThemeMode, title: &'a str, is_search: bool) -> Element<'a, Message> {
+fn drawer_header_with<'a>(
+    mode: ThemeMode,
+    title: &'a str,
+    is_search: bool,
+) -> Element<'a, Message> {
     let p = palette(mode);
     // The light search drawer has a 10 px inset and its title starts immediately
     // after the 40 px close button. Other drawer headers keep their own style.
@@ -83,10 +87,7 @@ fn drawer_header_with<'a>(mode: ThemeMode, title: &'a str, is_search: bool) -> E
 
     let header_row = row![
         close_btn,
-        text(title)
-            .size(font_size)
-            .font(font)
-            .color(p.text_primary),
+        text(title).size(font_size).font(font).color(p.text_primary),
     ]
     .spacing(gap)
     .align_y(Alignment::Center)
