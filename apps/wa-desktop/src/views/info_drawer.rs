@@ -57,29 +57,35 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
-fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
-    drawer_header_with(mode, title, false)
+#[derive(Clone, Copy)]
+enum DrawerHeaderKind {
+    Search,
+    Contact,
+    Group,
 }
 
-fn drawer_header_with<'a>(
+fn drawer_header<'a>(
     mode: ThemeMode,
     title: &'a str,
-    is_search: bool,
+    kind: DrawerHeaderKind,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    // The light search drawer has a 10 px inset and its title starts immediately
-    // after the 40 px close button. Other drawer headers keep their own style.
-    let web_search = is_search && mode == ThemeMode::Light;
-    let (inset, gap, font_size, font, close_tint) = if web_search {
-        (10.0, 0.0, 15.0, theme::UI_FONT, p.text_primary)
-    } else {
-        (
+    let (inset, gap, font_size, font, close_tint) = match (mode, kind) {
+        (ThemeMode::Light, DrawerHeaderKind::Search) => {
+            (10.0, 0.0, 15.0, theme::UI_FONT, p.text_primary)
+        }
+        // The light contact title starts 50 px into the panel: the 10 px
+        // inset followed by the 40 px close target, without a separate gap.
+        (ThemeMode::Light, DrawerHeaderKind::Contact) => {
+            (10.0, 0.0, 16.0, theme::UI_FONT, p.text_secondary)
+        }
+        _ => (
             spacing::MD,
             spacing::MD,
             typography::CONV_HEADER_TITLE,
             medium_font(),
             p.text_secondary,
-        )
+        ),
     };
     let close_btn = header_button(Icon::Close, close_tint)
         .style(styles::icon_button(mode))
@@ -229,7 +235,7 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
     };
 
     column![
-        drawer_header_with(mode, "Search messages", true),
+        drawer_header(mode, "Search messages", DrawerHeaderKind::Search),
         container(search_pill)
             .width(Length::Fill)
             .padding(Padding::from([spacing::MD, spacing::LG])),
@@ -353,7 +359,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
 
     let Some(chat) = state.active_chat() else {
         return column![
-            drawer_header(mode, "Contact info"),
+            drawer_header(mode, "Contact info", DrawerHeaderKind::Contact),
             container(
                 text("Select a chat to view details")
                     .size(typography::CHAT_PREVIEW)
@@ -375,10 +381,10 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
         .filter(|d| d.chat_id == chat.id);
 
     let is_group = details.map_or(chat.is_group, |d| d.is_group);
-    let header_title = if is_group {
-        "Group info"
+    let (header_title, header_kind) = if is_group {
+        ("Group info", DrawerHeaderKind::Group)
     } else {
-        "Contact info"
+        ("Contact info", DrawerHeaderKind::Contact)
     };
 
     let mut sections = column![
@@ -406,7 +412,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
         .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode));
 
-    column![drawer_header(mode, header_title), scroll]
+    column![drawer_header(mode, header_title, header_kind), scroll]
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -1181,16 +1187,21 @@ mod tests {
     }
 
     #[test]
-    fn light_search_drawer_matches_web_title_and_close_insets() {
-        for (mode, search, title_x, close_x) in [
-            (ThemeMode::Light, true, 50.0, 11.0),
-            (ThemeMode::Dark, true, 64.0, 13.0),
-            (ThemeMode::Light, false, 64.0, 13.0),
+    fn light_drawer_headers_match_web_title_and_close_insets() {
+        use DrawerHeaderKind::{Contact, Group, Search};
+
+        for (mode, kind, title_x, close_x) in [
+            (ThemeMode::Light, Search, 50.0, 11.0),
+            (ThemeMode::Light, Contact, 50.0, 11.0),
+            (ThemeMode::Light, Group, 64.0, 13.0),
+            (ThemeMode::Dark, Search, 64.0, 13.0),
+            (ThemeMode::Dark, Contact, 64.0, 13.0),
+            (ThemeMode::Dark, Group, 64.0, 13.0),
         ] {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 (409.0, 65.0),
-                drawer_header_with(mode, "Drawer title", search),
+                drawer_header(mode, "Drawer title", kind),
             );
             let title = ui.find("Drawer title").expect("drawer title").bounds();
             assert_eq!(title.x, title_x);
