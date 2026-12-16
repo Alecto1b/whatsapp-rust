@@ -57,8 +57,12 @@ pub struct DemoDataset {
 
 impl DemoStore {
     pub fn initial_page(&self, chat_id: &ChatId) -> (Vec<UiMessage>, bool) {
+        self.newest_page(chat_id, DEMO_INITIAL_PAGE_SIZE)
+    }
+
+    pub(super) fn newest_page(&self, chat_id: &ChatId, limit: usize) -> (Vec<UiMessage>, bool) {
         let end = self.messages_by_chat.get(chat_id).map_or(0, Vec::len);
-        let start = end.saturating_sub(DEMO_INITIAL_PAGE_SIZE);
+        let start = end.saturating_sub(limit);
         self.bounded_page(chat_id, start..end).unwrap_or_default()
     }
 
@@ -2517,6 +2521,33 @@ mod benchmark_dataset_tests {
         };
         assert!(attachment.thumbnail.is_some() && attachment.thumb_path.is_none());
         assert_eq!(attachment.local_path, Some(cache.join("photo-000.jpg")));
+    }
+
+    #[test]
+    fn first_benchmark_redraw_loads_a_full_bounded_window_only_for_the_fixture() {
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::AppState;
+
+        let cache = Path::new("test-benchmark-cache");
+        let dataset = core_benchmark_dataset(cache, 0, &[]);
+        let chat_id = dataset.initial_active_chat.clone();
+        let all = &dataset.store.messages_by_chat[&chat_id];
+        assert!(all.len() > ACTIVE_MESSAGE_WINDOW_LIMIT);
+        let expected_first = all[all.len() - ACTIVE_MESSAGE_WINDOW_LIMIT].id.clone();
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        assert!(state.messages.is_empty());
+        state
+            .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
+            .unwrap();
+        assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");
+        assert!(!state.benchmark_anchor_visible(&chat_id, &Arc::from("bench-last")));
+
+        // An ordinary selection still uses the normal demo page size.
+        state.handle_select_chat(chat_id);
+        assert_eq!(state.messages.len(), DEMO_INITIAL_PAGE_SIZE);
     }
 
     #[test]

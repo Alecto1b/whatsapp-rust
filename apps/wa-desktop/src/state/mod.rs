@@ -820,8 +820,9 @@ impl AppState {
             ));
         }
         crate::benchmark::write_start_mark(marks, [self.window_width, self.window_height])?;
-        // Use the normal chat-selection path after the first observed redraw.
-        self.handle_select_chat(initial_chat);
+        // Keep normal selection effects, but start the benchmark traversal
+        // with the newest full window without first loading the short demo page.
+        self.select_chat_with_demo_limit(initial_chat, Some(ACTIVE_MESSAGE_WINDOW_LIMIT));
         Ok(())
     }
 
@@ -1844,6 +1845,10 @@ impl AppState {
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        self.select_chat_with_demo_limit(chat_id, None);
+    }
+
+    fn select_chat_with_demo_limit(&mut self, chat_id: ChatId, demo_limit: Option<usize>) {
         // The hub shows every chat, so what was opened from it must not outlive it:
         // the viewer would offer to reply into the chat being selected.
         if self.library.media_hub.take().is_some() {
@@ -1889,7 +1894,10 @@ impl AppState {
         self.note_chat_opened(&chat_id, unread);
 
         if let Some(store) = &self.demo_store {
-            let (page, has_more) = store.initial_page(&chat_id);
+            let (page, has_more) = match demo_limit {
+                Some(limit) => store.newest_page(&chat_id, limit),
+                None => store.initial_page(&chat_id),
+            };
             let details = store.details_by_chat.get(&chat_id).cloned();
             self.with_chat_window(|win| {
                 win.load_page(&chat_id, page, has_more, false);
