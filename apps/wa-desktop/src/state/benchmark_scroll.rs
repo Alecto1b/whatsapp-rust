@@ -6,13 +6,90 @@ use super::{AppState, Message, TIMELINE_ID};
 use crate::model::ChatId;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{Id, selector};
-use iced::{Rectangle, Task};
+use iced::{Rectangle, Subscription, Task};
 use std::sync::Arc;
 use std::time::Duration;
 use wacore::time::Instant;
 
 pub const BENCHMARK_SCROLL_ANCHOR_ID: &str = "benchmark-scroll-anchor";
 const POSITION_TOLERANCE: f32 = 1.0;
+const DRIVE_TICK: Duration = Duration::from_millis(16);
+const MAX_STEP: Duration = Duration::from_millis(24);
+const SETTLE_CHECK_LEAD_MS: u64 = 1_000;
+
+#[derive(Default)]
+pub(super) struct ScrollDriver {
+    last_tick: Option<Instant>,
+    settled: bool,
+    checked_sweeps: u64,
+}
+
+#[derive(Debug, PartialEq)]
+enum DriveCue {
+    Idle,
+    Missed,
+    Settle,
+    Move { sweep: u64, delta: f32 },
+    Check { sweep: u64 },
+}
+
+fn drive_cue(driver: &mut ScrollDriver, elapsed: Duration, now: Instant) -> DriveCue {
+    let plan = crate::benchmark::Plan::ZEUS;
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    let start = plan.phases[1].from_ms;
+    let span = plan.sweep_ms + plan.sweep_pause_ms;
+    let last_tick = driver.last_tick.replace(now);
+    if !driver.settled {
+        return if elapsed_ms < start - SETTLE_CHECK_LEAD_MS {
+            DriveCue::Idle
+        } else if elapsed_ms < start {
+            DriveCue::Settle
+        } else {
+            DriveCue::Missed
+        };
+    }
+    if elapsed_ms < start || driver.checked_sweeps == plan.scroll_sweeps {
+        return DriveCue::Idle;
+    }
+    let sweep = driver.checked_sweeps;
+    let since_start = elapsed_ms - start;
+    let phase_start = sweep * span;
+    if since_start < phase_start {
+        return DriveCue::Idle;
+    }
+    let phase_ms = since_start - phase_start;
+    if phase_ms >= span {
+        return DriveCue::Missed;
+    }
+    if phase_ms >= plan.sweep_ms + plan.sweep_pause_ms / 2 {
+        return DriveCue::Check { sweep };
+    }
+    if phase_ms >= plan.sweep_ms {
+        return DriveCue::Idle;
+    }
+
+    let seconds = last_tick
+        .map_or(DRIVE_TICK, |last| now.saturating_duration_since(last))
+        .min(MAX_STEP)
+        .as_secs_f32();
+    let distance = plan.scroll_points_per_second as f32 * seconds;
+    DriveCue::Move {
+        sweep,
+        delta: if sweep.is_multiple_of(2) {
+            distance
+        } else {
+            -distance
+        },
+    }
+}
+
+fn fixture_anchor(sweep: u64) -> Arc<str> {
+    Arc::from(if sweep.is_multiple_of(2) {
+        "bench-photo-000"
+    } else {
+        "bench-last"
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct MeasureTicket(Arc<()>);
@@ -93,6 +170,87 @@ fn measure(ticket: MeasureTicket) -> Task<Message> {
 }
 
 impl AppState {
+    pub(super) fn benchmark_scroll_ticks(&self) -> Option<Subscription<Message>> {
+        let driver = self.benchmark_scroll_driver.as_ref()?;
+        (!self.benchmark_scroll_unverified
+            && driver.checked_sweeps < crate::benchmark::Plan::ZEUS.scroll_sweeps)
+            .then(|| iced::time::every(DRIVE_TICK).map(|_| Message::BenchmarkScrollTick))
+    }
+
+    pub(super) fn benchmark_scroll_driver_complete(&self) -> bool {
+        self.benchmark_scroll_driver.as_ref().is_none_or(|driver| {
+            driver.settled && driver.checked_sweeps == crate::benchmark::Plan::ZEUS.scroll_sweeps
+        })
+    }
+
+    pub(super) fn tick_benchmark_scroll(&mut self, now: Instant) -> Task<Message> {
+        if self.benchmark_scroll_unverified {
+            return Task::none();
+        }
+        let (Some(churn), Some(driver)) =
+            (&self.benchmark_churn, &mut self.benchmark_scroll_driver)
+        else {
+            return Task::none();
+        };
+        if churn.completed != 0 {
+            return Task::none();
+        }
+        let chat_id = churn.initial_chat.clone();
+        let cue = drive_cue(driver, now.saturating_duration_since(churn.epoch), now);
+        match cue {
+            DriveCue::Idle => Task::none(),
+            DriveCue::Move { sweep, delta } => {
+                if self.benchmark_page_turn.is_some()
+                    || self.benchmark_anchor_visible(&chat_id, &fixture_anchor(sweep))
+                    || self.active_chat_id.as_ref() != Some(&chat_id)
+                {
+                    return Task::none();
+                }
+
+                let edge = if sweep.is_multiple_of(2) {
+                    self.messages.first()
+                } else {
+                    self.messages.last()
+                };
+                if let Some(edge) = edge.map(|message| Arc::clone(&message.id)) {
+                    // This only rechecks cached sensor visibility, not membership.
+                    // The before selector must still confirm the position is on-screen.
+                    self.queue_benchmark_page_turn(edge, now);
+                }
+                if self.benchmark_page_turn.is_some() {
+                    return Task::none();
+                }
+                // Iced's bottom-anchored offset increases toward the oldest row.
+                operation::scroll_by(TIMELINE_ID, AbsoluteOffset { x: 0.0, y: delta })
+            }
+            DriveCue::Settle | DriveCue::Check { .. } => {
+                let anchor = match cue {
+                    DriveCue::Settle => Arc::from("bench-last"),
+                    DriveCue::Check { sweep } => fixture_anchor(sweep),
+                    _ => unreachable!(),
+                };
+                if self.benchmark_page_turn.is_some()
+                    || !self.benchmark_anchor_visible(&chat_id, &anchor)
+                {
+                    self.benchmark_scroll_unverified = true;
+                    log::warn!("Adapted offline scroll did not observe {anchor} on screen");
+                } else if let Some(driver) = &mut self.benchmark_scroll_driver {
+                    match cue {
+                        DriveCue::Settle => driver.settled = true,
+                        DriveCue::Check { .. } => driver.checked_sweeps += 1,
+                        _ => unreachable!(),
+                    }
+                }
+                Task::none()
+            }
+            DriveCue::Missed => {
+                self.benchmark_scroll_unverified = true;
+                log::warn!("Adapted offline scroll missed a scheduled viewport check");
+                Task::none()
+            }
+        }
+    }
+
     fn benchmark_sweep(&self, now: Instant) -> Option<(&ChatId, u128)> {
         let churn = self.benchmark_churn.as_ref()?;
         if churn.completed != 0 || self.active_chat_id.as_ref() != Some(&churn.initial_chat) {
@@ -123,7 +281,22 @@ impl AppState {
         } else {
             self.messages.last()
         };
-        if row.is_none_or(|message| message.id != anchor) {
+        let Some(row) = row.filter(|message| message.id == anchor) else {
+            return;
+        };
+        let Some(all) = self
+            .demo_store
+            .as_ref()
+            .and_then(|store| store.messages_by_chat.get(chat_id))
+        else {
+            return;
+        };
+        let terminal = if sweep.is_multiple_of(2) {
+            all.first()
+        } else {
+            all.last()
+        };
+        if terminal.is_none_or(|message| message.id == row.id) {
             return;
         }
         self.benchmark_page_turn = Some(PageTurn {
@@ -300,6 +473,83 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapted_driver_checks_four_alternating_sweeps_without_replaying_a_stall() {
+        let epoch = Instant::now();
+        let mut driver = ScrollDriver::default();
+        let decide = |driver: &mut ScrollDriver, ms| {
+            let elapsed = Duration::from_millis(ms);
+            drive_cue(driver, elapsed, epoch + elapsed)
+        };
+        assert_eq!(decide(&mut driver, 8_999), DriveCue::Idle);
+        assert_eq!(decide(&mut driver, 9_000), DriveCue::Settle);
+        driver.settled = true;
+
+        for sweep in 0..4 {
+            let start = 10_000 + sweep * 8_500;
+            let DriveCue::Move {
+                sweep: observed,
+                delta,
+            } = decide(&mut driver, start)
+            else {
+                panic!("expected scroll step");
+            };
+            assert_eq!(observed, sweep);
+            assert_eq!(delta.is_sign_positive(), sweep.is_multiple_of(2));
+            assert!(delta.abs() <= 21_600.0 * MAX_STEP.as_secs_f32());
+            assert_eq!(decide(&mut driver, start + 8_249), DriveCue::Idle);
+            assert_eq!(
+                decide(&mut driver, start + 8_250),
+                DriveCue::Check { sweep }
+            );
+            driver.checked_sweeps += 1;
+        }
+        assert_eq!(decide(&mut driver, 44_000), DriveCue::Idle);
+
+        let mut stalled = ScrollDriver {
+            settled: true,
+            ..ScrollDriver::default()
+        };
+        assert_eq!(decide(&mut stalled, 18_500), DriveCue::Missed);
+    }
+
+    #[test]
+    fn settling_requires_a_visible_widget_not_just_the_latest_loaded_message() {
+        use super::super::BenchmarkChurn;
+        use crate::state::demo_seed;
+        use crate::state::floating_date::{TimelineAction, TimelineRow};
+
+        let dataset = demo_seed::build_demo_dataset();
+        let initial_chat = dataset.initial_active_chat.clone();
+        let cache = std::path::Path::new("disposable-benchmark-cache");
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), initial_chat.clone())
+            .unwrap();
+        let anchor = Arc::from("bench-last");
+        state.messages.last_mut().unwrap().id = Arc::clone(&anchor);
+        let epoch = Instant::now();
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat,
+            initial_anchor: Arc::clone(&anchor),
+            targets: Vec::new().into_iter(),
+            completed: 0,
+        });
+        state.benchmark_scroll_driver = Some(ScrollDriver::default());
+        let due = epoch + Duration::from_millis(9_000);
+        let _ = state.tick_benchmark_scroll(due);
+        assert!(state.benchmark_scroll_unverified);
+        assert!(!state.benchmark_scroll_driver_complete());
+
+        state.benchmark_scroll_unverified = false;
+        state.benchmark_scroll_driver = Some(ScrollDriver::default());
+        state.handle_timeline_action(TimelineAction::Shown(TimelineRow::Message(anchor)), due);
+        let _ = state.tick_benchmark_scroll(due);
+        assert!(state.benchmark_scroll_driver.as_ref().unwrap().settled);
+        assert!(!state.benchmark_scroll_driver_complete());
+    }
 
     #[test]
     fn restoring_keeps_the_rows_viewport_offset_and_rejects_clamping() {

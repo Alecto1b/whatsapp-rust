@@ -52,9 +52,12 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   reports it is shown, retaining at least 40 messages and never exceeding
   the cap. The position adapter measures the same retained row before and
   after replacement, restores its viewport offset when there is room, and
-  checks it again before releasing the pending turn. It does not yet drive
-  scrolling or emit a successful sweep. Treat this as adapted transport,
-  not as reference-equivalent measurements.
+  checks it again before releasing the pending turn. An offline Iced timer drives
+  four alternating sweeps at the reference's nominal rate. It pauses movement
+  during page turns, caps delayed timer steps instead of catching up, and
+  requires the actual oldest/newest fixture row on screen at each reversal.
+  These are adapted checks, not reference-equivalent measurements; they do not
+  produce the reference runner's success marks.
 - The upstream search stage checks nonempty cross-chat **message** results
   after typing each query in the sidebar. WA's current sidebar search filters
   chat names and last-message previews, not historical message bodies. The

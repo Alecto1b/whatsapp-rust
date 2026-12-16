@@ -273,6 +273,7 @@ pub enum Message {
     BenchmarkFirstRedraw,
     BenchmarkChurnTick,
     BenchmarkScroll(benchmark_scroll::ScrollAction),
+    BenchmarkScrollTick,
     BenchmarkPickerTick,
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
@@ -392,6 +393,7 @@ pub struct AppState {
     benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
     benchmark_churn: Option<BenchmarkChurn>,
     benchmark_page_turn: Option<benchmark_scroll::PageTurn>,
+    benchmark_scroll_driver: Option<benchmark_scroll::ScrollDriver>,
     benchmark_scroll_unverified: bool,
     benchmark_picker: Option<BenchmarkPicker>,
     pub auth: AuthState,
@@ -644,6 +646,7 @@ impl AppState {
             benchmark_first_redraw: None,
             benchmark_churn: None,
             benchmark_page_turn: None,
+            benchmark_scroll_driver: None,
             benchmark_scroll_unverified: false,
             benchmark_picker: None,
             account: AccountState {
@@ -880,6 +883,7 @@ impl AppState {
         };
         let task = wait_for_benchmark_churn(&churn);
         self.benchmark_churn = Some(churn);
+        self.benchmark_scroll_driver = Some(benchmark_scroll::ScrollDriver::default());
         task
     }
 
@@ -906,6 +910,7 @@ impl AppState {
         if churn.completed == 0
             && (self.benchmark_scroll_unverified
                 || self.benchmark_page_turn.is_some()
+                || !self.benchmark_scroll_driver_complete()
                 || !self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor))
         {
             log::error!("Offline benchmark scroll position was not verified before churn");
@@ -1475,6 +1480,7 @@ impl AppState {
             Message::BenchmarkScroll(action) => {
                 return self.benchmark_scroll_action(action, Instant::now());
             }
+            Message::BenchmarkScrollTick => return self.tick_benchmark_scroll(Instant::now()),
             Message::BenchmarkPickerTick => return self.advance_benchmark_picker(Instant::now()),
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),
@@ -1538,6 +1544,7 @@ impl AppState {
             );
         }
         subs.extend(self.quote_jump_frames());
+        subs.extend(self.benchmark_scroll_ticks());
         if self.media_hub_refresh_due() {
             subs.push(
                 iced::time::every(media_hub::REFRESH_DELAY)
