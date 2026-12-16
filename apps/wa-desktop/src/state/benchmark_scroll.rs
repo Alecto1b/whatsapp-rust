@@ -17,7 +17,7 @@ const DRIVE_TICK: Duration = Duration::from_millis(16);
 const MAX_STEP: Duration = Duration::from_millis(24);
 const SETTLE_CHECK_LEAD_MS: u64 = 1_000;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct ScrollDriver {
     last_tick: Option<Instant>,
     settled: bool,
@@ -196,7 +196,8 @@ impl AppState {
             return Task::none();
         }
         let chat_id = churn.initial_chat.clone();
-        let cue = drive_cue(driver, now.saturating_duration_since(churn.epoch), now);
+        let elapsed = now.saturating_duration_since(churn.epoch);
+        let cue = drive_cue(driver, elapsed, now);
         match cue {
             DriveCue::Idle => Task::none(),
             DriveCue::Move { sweep, delta } => {
@@ -229,12 +230,17 @@ impl AppState {
                     DriveCue::Check { sweep } => fixture_anchor(sweep),
                     _ => unreachable!(),
                 };
-                if self.benchmark_page_turn.is_some()
-                    || !self.benchmark_anchor_visible(&chat_id, &anchor)
-                {
+                let pending_turn = self.benchmark_page_turn.is_some();
+                let visible = self.benchmark_anchor_visible(&chat_id, &anchor);
+                let first = self.messages.first().map(|row| row.id.as_ref());
+                let last = self.messages.last().map(|row| row.id.as_ref());
+                if pending_turn || !visible {
                     self.benchmark_scroll_unverified = true;
-                    log::warn!("Adapted offline scroll did not observe {anchor} on screen");
+                    log::warn!(
+                        "Adapted offline scroll {cue:?} failed: anchor={anchor}, visible={visible}, page_pending={pending_turn}, rows={first:?}..{last:?}, elapsed={elapsed:?}",
+                    );
                 } else if let Some(driver) = &mut self.benchmark_scroll_driver {
+                    log::info!("Adapted offline scroll observed {anchor} at {cue:?}");
                     match cue {
                         DriveCue::Settle => driver.settled = true,
                         DriveCue::Check { .. } => driver.checked_sweeps += 1,

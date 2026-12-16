@@ -22,7 +22,7 @@ for k in ("DATA", "CACHE", "CONFIG", "STATE"):
     isolated = run / k.lower()
     isolated.mkdir()
     env[f"XDG_{k}_HOME"] = str(isolated)
-env["RUST_LOG"] = "info"
+env["RUST_LOG"] = "warn,wa_desktop=info"
 logfile = run / "desktop.log"
 marks = run / "fixture-cache/desktop-benchmark-marks.jsonl"
 print(f"Diagnostic files: {run}", flush=True)
@@ -38,7 +38,10 @@ with logfile.open("wb") as log:
             raw_log = logfile.read_text(errors="replace")
             failure = re.search(r"\bERROR\b[^\n]*(?:Offline benchmark|offline benchmark)[^\n]*", raw_log)
             if failure:
-                raise SystemExit(failure.group(0))
+                start_mark = marks.read_text().strip() if marks.is_file() else "missing"
+                raise SystemExit(
+                    f"{failure.group(0)}\nFirst-redraw mark: {start_mark}\n{raw_log[-6000:]}"
+                )
             status = child.poll()
             if status is not None:
                 raise SystemExit(f"Native app exited before verified milestones: {status}\n{raw_log[-6000:]}")

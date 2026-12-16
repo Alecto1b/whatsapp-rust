@@ -913,7 +913,13 @@ impl AppState {
                 || !self.benchmark_scroll_driver_complete()
                 || !self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor))
         {
-            log::error!("Offline benchmark scroll position was not verified before churn");
+            log::error!(
+                "Offline benchmark scroll position was not verified before churn: driver={:?}, page_pending={}, failed={}, newest_visible={}",
+                self.benchmark_scroll_driver,
+                self.benchmark_page_turn.is_some(),
+                self.benchmark_scroll_unverified,
+                self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor),
+            );
             return iced::exit();
         }
         let Some(target) = churn.targets.next() else {
