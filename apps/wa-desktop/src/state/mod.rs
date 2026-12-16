@@ -207,6 +207,8 @@ fn wait_for_benchmark_picker(picker: &BenchmarkPicker) -> Task<Message> {
 
 struct BenchmarkChurn {
     epoch: Instant,
+    initial_chat: ChatId,
+    initial_anchor: Arc<str>,
     targets: std::vec::IntoIter<ChatId>,
     completed: u64,
 }
@@ -839,6 +841,8 @@ impl AppState {
         }
         let churn = BenchmarkChurn {
             epoch,
+            initial_chat: initial_chat.clone(),
+            initial_anchor: Arc::from("bench-last"),
             targets: targets.into_iter(),
             completed: 0,
         };
@@ -863,6 +867,14 @@ impl AppState {
                 "Offline benchmark chat switch {} was late: expected {due:?}, observed {elapsed:?}",
                 churn.completed + 1
             );
+            return iced::exit();
+        }
+        // Only a timeline sensor event can confirm the newest fixture row.
+        // A populated cache or the first app redraw cannot show it was visible.
+        if churn.completed == 0
+            && !self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor)
+        {
+            log::error!("Offline benchmark newest fixture row is not on screen before churn");
             return iced::exit();
         }
         let Some(target) = churn.targets.next() else {
@@ -3233,8 +3245,17 @@ mod tests {
         let rust_core = ChatId::from(CHAT_RUST_CORE);
         let epoch = Instant::now();
         state.handle_select_chat(rust_core.clone());
+        let anchor = Arc::clone(&state.messages.last().unwrap().id);
+        use floating_date::{TimelineAction, TimelineRow};
+
+        state.handle_timeline_action(
+            TimelineAction::Shown(TimelineRow::Message(Arc::clone(&anchor))),
+            epoch,
+        );
         state.benchmark_churn = Some(BenchmarkChurn {
             epoch,
+            initial_chat: rust_core.clone(),
+            initial_anchor: anchor,
             targets: vec![maya.clone(), rust_core.clone()].into_iter(),
             completed: 0,
         });
@@ -3251,6 +3272,35 @@ mod tests {
 
         let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(45_301));
         assert_eq!(state.active_chat_id.as_ref(), Some(&maya));
+        assert!(state.benchmark_churn.is_none());
+    }
+
+    #[test]
+    fn benchmark_churn_rejects_a_cached_but_no_longer_visible_anchor() {
+        use floating_date::{TimelineAction, TimelineRow};
+
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let initial_chat = ChatId::from(CHAT_RUST_CORE);
+        let other_chat = ChatId::from(CHAT_MAYA);
+        state.handle_select_chat(initial_chat.clone());
+        let anchor = Arc::clone(&state.messages.last().unwrap().id);
+        let row = TimelineRow::Message(Arc::clone(&anchor));
+        let epoch = Instant::now();
+        assert!(!state.benchmark_anchor_visible(&initial_chat, &anchor));
+        state.handle_timeline_action(TimelineAction::Shown(row.clone()), epoch);
+        assert!(state.benchmark_anchor_visible(&initial_chat, &anchor));
+        assert!(!state.benchmark_anchor_visible(&other_chat, &anchor));
+        state.handle_timeline_action(TimelineAction::Hidden(row), epoch);
+
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: initial_chat.clone(),
+            initial_anchor: anchor,
+            targets: vec![other_chat].into_iter(),
+            completed: 0,
+        });
+        let _ = state.advance_benchmark_churn(epoch + benchmark_churn_due(0));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&initial_chat));
         assert!(state.benchmark_churn.is_none());
     }
 
