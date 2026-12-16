@@ -82,7 +82,7 @@ with logfile.open("wb") as log:
             switch = raw_log.find("Offline benchmark dispatched 50 chat switches")
             picker = raw_log.find("Offline benchmark dispatched 24 picker cues")
             search_done = raw_log.find(
-                "Offline benchmark verified three visible search result lists and cleared the queries"
+                "Offline benchmark verified three visible search result lists, both scroll directions and cleared the queries"
             )
             if 0 <= switch < picker < search_done and marks.is_file():
                 search = list(re.finditer(
@@ -95,8 +95,23 @@ with logfile.open("wb") as log:
                     or search[-1].end() > search_done
                 ):
                     raise SystemExit(f"Unexpected visible search sequence.\n{raw_log[-6000:]}")
-                for hit in search:
-                    print(hit[0])
+                wheel = list(re.finditer(
+                    r"Offline benchmark verified search scroll: ([a-z]+), (down|up)",
+                    raw_log,
+                ))
+                expected_wheel = [
+                    (query, direction)
+                    for query in ("the", "you", "are")
+                    for direction in ("down", "up")
+                ]
+                if [event.groups() for event in wheel] != expected_wheel:
+                    raise SystemExit(f"Unexpected search scroll sequence.\n{raw_log[-6000:]}")
+                for index, hit in enumerate(search):
+                    down, up = wheel[2 * index:2 * index + 2]
+                    limit = search[index + 1].start() if index + 1 < len(search) else search_done
+                    if not hit.end() < down.start() < up.start() < limit:
+                        raise SystemExit(f"Search scroll evidence out of order.\n{raw_log[-6000:]}")
+                    print(hit[0], down[0], up[0], sep="\n")
                 records = [json.loads(line) for line in marks.read_text().splitlines()]
                 expected = {"event": "start", "window": [1280, 800], "source": "iced_redraw"}
                 if records != [expected]:
@@ -112,7 +127,7 @@ with logfile.open("wb") as log:
                         raise SystemExit(f"Native smoke did not verify the CPU Vulkan adapter.\n{raw_log[-6000:]}")
                     print(adapter)
                 print("Native first redraw, adapted scroll and visible search gates passed; 50 chats and 24 picker cues dispatched.")
-                print("Search scroll, complete tour, frame throughput, and comparison metrics are not verified.")
+                print("Complete tour, frame throughput, and comparison metrics are not verified.")
                 break
             if time.monotonic() >= deadline:
                 raise SystemExit(f"Native smoke timed out waiting for actual milestone evidence.\n{raw_log[-6000:]}")

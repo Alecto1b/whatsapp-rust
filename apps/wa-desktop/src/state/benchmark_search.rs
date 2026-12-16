@@ -1,19 +1,25 @@
 //! Adapted benchmark search phase. Widget operations verify layout, not presentation.
 use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message};
 use crate::benchmark::Plan;
-use crate::views::chat_list::BENCHMARK_SEARCH_FIRST_ID;
+use crate::views::chat_list::{BENCHMARK_SEARCH_FIRST_ID, BENCHMARK_SEARCH_RESULTS_ID};
 use iced::Task;
 use iced::widget::{Id, operation, selector};
 use std::time::Duration;
 use wacore::time::Instant;
 
-const OFFSETS_MS: [u64; 8] = [100, 400, 520, 640, 1_600, 6_000, 6_050, 6_200];
+// Finish the full second wheel window before selecting and clearing text.
+const OFFSETS_MS: [u64; 10] = [100, 400, 520, 640, 1_600, 4_100, 6_200, 6_240, 6_290, 6_440];
+const WHEEL_DURATION: Duration = Duration::from_secs(2);
+const WHEEL_TICK: Duration = Duration::from_millis(16);
+const WHEEL_POINTS_PER_SECOND: f32 = 1_500.0;
 const MAX_LATE: Duration = Duration::from_millis(250);
 
 pub(super) struct Driver {
     epoch: Instant,
     step: usize,
     observed: bool,
+    wheel_observed: u8,
+    wheel_through: Duration,
 }
 
 impl Driver {
@@ -22,6 +28,8 @@ impl Driver {
             epoch,
             step: 0,
             observed: false,
+            wheel_observed: 0,
+            wheel_through: Duration::ZERO,
         };
         let task = state.wait();
         (state, task)
@@ -44,8 +52,27 @@ impl Driver {
         )
     }
 
+    fn wheel_start(&self) -> Option<Duration> {
+        matches!(self.cue(), 5 | 6).then(|| self.due() - WHEEL_DURATION)
+    }
+
+    fn wheel_delta(&mut self, elapsed: Duration) -> f32 {
+        let Some(start) = self.wheel_start().filter(|_| self.observed) else {
+            return 0.0;
+        };
+        let through = elapsed.saturating_sub(start).min(WHEEL_DURATION);
+        let slice = through.saturating_sub(self.wheel_through);
+        self.wheel_through = self.wheel_through.max(through);
+        let direction = if self.cue() == 5 { 1.0 } else { -1.0 };
+        direction * slice.as_secs_f32() * WHEEL_POINTS_PER_SECOND
+    }
+
     fn wait(&self) -> Task<Message> {
-        let delay = self.due().saturating_sub(self.epoch.elapsed());
+        let target = self.wheel_start().map_or_else(
+            || self.due(),
+            |start| (start + self.wheel_through + WHEEL_TICK).min(self.due()),
+        );
+        let delay = target.saturating_sub(self.epoch.elapsed());
         Task::perform(async move { tokio::time::sleep(delay).await }, |()| {
             Message::BenchmarkSearchTick
         })
@@ -63,10 +90,19 @@ impl AppState {
         };
         let elapsed = now.saturating_duration_since(search.epoch);
         let due = search.due();
+        let delta = search.wheel_delta(elapsed);
+        let wheel = if delta == 0.0 {
+            Task::none()
+        } else {
+            operation::scroll_by(
+                BENCHMARK_SEARCH_RESULTS_ID,
+                operation::AbsoluteOffset { x: 0.0, y: delta },
+            )
+        };
         if elapsed < due {
             let task = search.wait();
             self.benchmark_search = Some(search);
-            return task;
+            return wheel.chain(task);
         }
 
         let round = search.round();
@@ -113,13 +149,29 @@ impl AppState {
                     })
                 })
             }
-            5 if search.observed && self.search_query == query => {
+            5 | 6
+                if search.observed
+                    && search.wheel_observed as usize == cue - 5
+                    && self.search_query == query =>
+            {
+                let returned = cue == 6;
+                selector::find(Id::new(BENCHMARK_SEARCH_FIRST_ID)).map(move |first| {
+                    Message::BenchmarkSearchWheelObserved(
+                        round,
+                        returned,
+                        first.is_some_and(|item| item.visible_bounds().is_some() == returned),
+                    )
+                })
+            }
+            7 if search.wheel_observed == 2 && self.search_query == query => {
                 operation::select_all(CHAT_SEARCH_ID)
             }
-            6 if search.observed && self.search_query == query => {
+            8 if search.wheel_observed == 2 && self.search_query == query => {
                 self.handle_message(Message::SearchChatsChanged(String::new()))
             }
-            7 if search.observed && self.search_query.is_empty() => operation::focus(COMPOSER_ID),
+            9 if search.wheel_observed == 2 && self.search_query.is_empty() => {
+                operation::focus(COMPOSER_ID)
+            }
             _ => {
                 log::error!(
                     "Offline benchmark search round {round} cue {cue} had unexpected state"
@@ -130,16 +182,49 @@ impl AppState {
         search.step += 1;
         if search.cue() == 0 {
             search.observed = false;
+            search.wheel_observed = 0;
             if search.round() == Plan::ZEUS.search_queries.len() {
                 log::info!(
-                    "Offline benchmark verified three visible search result lists and cleared the queries"
+                    "Offline benchmark verified three visible search result lists, both scroll directions and cleared the queries"
                 );
                 return action;
             }
         }
-        let next = search.wait();
+        search.wheel_through = Duration::ZERO;
+        let sampled = matches!(cue, 4..=6);
+        let next = if sampled { Task::none() } else { search.wait() };
         self.benchmark_search = Some(search);
-        Task::batch([action, next])
+        wheel.chain(Task::batch([action, next]))
+    }
+
+    pub(super) fn observe_benchmark_search_wheel(
+        &mut self,
+        round: usize,
+        returned: bool,
+        verified: bool,
+    ) -> Task<Message> {
+        let Some(search) = self.benchmark_search.as_mut() else {
+            return Task::none();
+        };
+        let pending_cue = if returned { 7 } else { 6 };
+        if search.round() != round
+            || search.cue() != pending_cue
+            || search.wheel_observed != u8::from(returned)
+        {
+            return Task::none();
+        }
+        let query = Plan::ZEUS.search_queries[round];
+        if !verified || self.search_query != query {
+            log::error!(
+                "Offline benchmark search scroll did not change first-row visibility for {query:?}, returned={returned}"
+            );
+            self.benchmark_search = None;
+            return iced::exit();
+        }
+        search.wheel_observed += 1;
+        let direction = if returned { "up" } else { "down" };
+        log::info!("Offline benchmark verified search scroll: {query}, {direction}");
+        search.wait()
     }
 
     pub(super) fn observe_benchmark_search(
@@ -165,13 +250,31 @@ impl AppState {
         }
         search.observed = true;
         log::info!("Offline benchmark visible search results: {query}, {total} matches");
-        Task::none()
+        search.wait()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Driver, Duration, Instant, OFFSETS_MS};
+
+    #[test]
+    fn wheel_integrates_only_the_two_active_windows_despite_late_ticks() {
+        let (mut driver, _) = Driver::start(Instant::now());
+        driver.step = 5;
+        driver.observed = true;
+        let down = driver.wheel_start().unwrap();
+        assert_eq!(driver.wheel_delta(down - Duration::from_millis(10)), 0.0);
+        let one = driver.wheel_delta(down + Duration::from_millis(500));
+        let two = driver.wheel_delta(down + Duration::from_millis(2_050));
+        assert!((one + two - 3_000.0).abs() < 0.01);
+        assert_eq!(driver.wheel_delta(down + Duration::from_millis(2_200)), 0.0);
+        driver.step += 1;
+        driver.wheel_through = Duration::ZERO;
+        let up = driver.wheel_start().unwrap();
+        assert_eq!(up - down, Duration::from_millis(2_100));
+        assert!((driver.wheel_delta(up + Duration::from_secs(3)) + 3_000.0).abs() < 0.01);
+    }
 
     #[test]
     fn search_driver_reuses_reference_clock_and_rejects_stale_observations() {
@@ -183,7 +286,7 @@ mod tests {
         assert!(!driver.observation_pending(1));
         driver.observed = true;
         assert!(!driver.observation_pending(0));
-        driver.step = 2 * OFFSETS_MS.len() + 7;
-        assert_eq!(driver.due(), Duration::from_millis(111_400));
+        driver.step = 2 * OFFSETS_MS.len() + 9;
+        assert_eq!(driver.due(), Duration::from_millis(111_640));
     }
 }

@@ -278,6 +278,7 @@ pub enum Message {
     BenchmarkPickerTick,
     BenchmarkSearchTick,
     BenchmarkSearchObserved(usize, usize, bool),
+    BenchmarkSearchWheelObserved(usize, bool, bool),
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -1516,6 +1517,9 @@ impl AppState {
             Message::BenchmarkSearchTick => return self.advance_benchmark_search(Instant::now()),
             Message::BenchmarkSearchObserved(round, total, visible) => {
                 return self.observe_benchmark_search(round, total, visible);
+            }
+            Message::BenchmarkSearchWheelObserved(round, returned, verified) => {
+                return self.observe_benchmark_search_wheel(round, returned, verified);
             }
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),
