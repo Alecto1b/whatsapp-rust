@@ -8,6 +8,9 @@ pub mod probe;
 
 pub mod fixture;
 
+#[cfg(test)]
+mod scroll_model;
+
 #[cfg(target_os = "linux")]
 pub mod report;
 
