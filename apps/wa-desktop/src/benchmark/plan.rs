@@ -98,9 +98,15 @@ struct Cue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum CueAction {
-    Phase { name: &'static str },
-    CheckNewest { name: &'static str },
-    CheckOldest { name: &'static str },
+    Phase {
+        name: &'static str,
+    },
+    CheckNewest {
+        name: &'static str,
+    },
+    CheckOldest {
+        name: &'static str,
+    },
     TranscriptScroll {
         until_ms: u64,
         points_per_second: i32,
@@ -112,15 +118,23 @@ enum CueAction {
     OpenStickers,
     DismissPicker,
     FocusSearch,
-    SearchCharacter { character: char },
-    CheckSearchHits { name: &'static str },
+    SearchCharacter {
+        character: char,
+    },
+    CheckSearchHits {
+        name: &'static str,
+    },
     MoveToSearchResults,
-    SearchWheel { points: i32 },
+    SearchWheel {
+        points: i32,
+    },
     SelectSearchText,
     ClearSearchText,
     DismissSearch,
     Minimize,
-    CheckMinimized { name: &'static str },
+    CheckMinimized {
+        name: &'static str,
+    },
     Restore,
     End,
 }
@@ -155,7 +169,11 @@ impl Plan {
             );
             add(
                 until_ms + self.sweep_pause_ms / 2,
-                if up { CheckOldest { name } } else { CheckNewest { name } },
+                if up {
+                    CheckOldest { name }
+                } else {
+                    CheckNewest { name }
+                },
             );
         }
         for step in 1..=self.chat_switches {
