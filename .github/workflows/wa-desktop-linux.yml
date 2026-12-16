@@ -18,7 +18,7 @@ jobs:
   linux:
     name: Build and test desktop
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -44,7 +44,11 @@ jobs:
       # Temporary draft-only validation. Keep the standard test lane unchanged.
       - name: Smoke test offline benchmark in a native X11 window
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 119
-        timeout-minutes: 15
+        timeout-minutes: 30
+        env:
+          # Use optimized code for the timed path, but this is not a release or comparison build.
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
           set -euo pipefail
           # Winit loads the X11 keyboard library dynamically at window startup.
@@ -56,9 +60,9 @@ jobs:
             curl --proto '=https' --fail --silent --show-error --max-time 30 \
               "$source/$asset" --output "$fixture/$asset"
           done
-          cargo build --locked -p wa-desktop --no-default-features
+          cargo build --locked --release -p wa-desktop --no-default-features
           xvfb-run -a -s '-screen 0 1440x1000x24' python3 apps/wa-desktop/scripts/check_native_benchmark.py \
-            target/debug/wa-desktop "$fixture" --output-root "$RUNNER_TEMP"
+            target/release/wa-desktop "$fixture" --output-root "$RUNNER_TEMP"
 
   linux-release:
     name: Build optimized desktop

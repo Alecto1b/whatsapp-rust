@@ -197,6 +197,9 @@ impl AppState {
         }
         let chat_id = churn.initial_chat.clone();
         let elapsed = now.saturating_duration_since(churn.epoch);
+        let tick_gap = driver
+            .last_tick
+            .map(|last| now.saturating_duration_since(last));
         let cue = drive_cue(driver, elapsed, now);
         match cue {
             DriveCue::Idle => Task::none(),
@@ -251,7 +254,9 @@ impl AppState {
             }
             DriveCue::Missed => {
                 self.benchmark_scroll_unverified = true;
-                log::warn!("Adapted offline scroll missed a scheduled viewport check");
+                log::warn!(
+                    "Adapted offline scroll missed a scheduled viewport check: elapsed={elapsed:?}, tick_gap={tick_gap:?}"
+                );
                 Task::none()
             }
         }
