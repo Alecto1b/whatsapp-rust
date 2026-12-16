@@ -2634,6 +2634,8 @@ mod benchmark_dataset_tests {
         show(&mut state, oldest.clone(), 9_999);
         assert_eq!(state.messages.first().unwrap().id, expected_first);
         show(&mut state, oldest.clone(), 10_000);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        state.complete_benchmark_page_turn_for_test(epoch + Duration::from_millis(10_000));
         assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
         assert_eq!(state.messages.first().unwrap().id, older_first);
         assert_eq!(state.messages.last().unwrap().id, older_last);
@@ -2644,6 +2646,8 @@ mod benchmark_dataset_tests {
         show(&mut state, newest.clone(), 18_001);
         assert_eq!(state.messages.first().unwrap().id, older_first);
         show(&mut state, newest, 18_500);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        state.complete_benchmark_page_turn_for_test(epoch + Duration::from_millis(18_500));
         assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
         assert_eq!(state.messages.first().unwrap().id, expected_first);
         assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");

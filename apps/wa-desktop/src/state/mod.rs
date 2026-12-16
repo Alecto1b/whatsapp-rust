@@ -1,6 +1,7 @@
 pub mod account;
 pub mod attach_preview;
 pub mod audio_devices;
+pub mod benchmark_scroll;
 pub mod calls;
 pub mod chat_settings;
 mod chat_timer;
@@ -271,6 +272,7 @@ pub enum Message {
     WindowResized(f32, f32),
     BenchmarkFirstRedraw,
     BenchmarkChurnTick,
+    BenchmarkScroll(benchmark_scroll::ScrollAction),
     BenchmarkPickerTick,
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
@@ -389,6 +391,8 @@ pub struct AppState {
     pub window_height: f32,
     benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
     benchmark_churn: Option<BenchmarkChurn>,
+    benchmark_page_turn: Option<benchmark_scroll::PageTurn>,
+    benchmark_scroll_unverified: bool,
     benchmark_picker: Option<BenchmarkPicker>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
@@ -639,6 +643,8 @@ impl AppState {
         let mut state = Self {
             benchmark_first_redraw: None,
             benchmark_churn: None,
+            benchmark_page_turn: None,
+            benchmark_scroll_unverified: false,
             benchmark_picker: None,
             account: AccountState {
                 notifications: preferences.notifications,
@@ -846,39 +852,8 @@ impl AppState {
             _ => None,
         };
         self.handle_timeline_action(action, now);
-        let (Some(churn), Some(observed)) = (&self.benchmark_churn, observed) else {
-            return;
-        };
-        if churn.completed != 0 || !self.benchmark_anchor_visible(&churn.initial_chat, &observed) {
-            return;
-        }
-
-        let plan = crate::benchmark::Plan::ZEUS;
-        let elapsed = now.saturating_duration_since(churn.epoch);
-        let Some(since_start) = elapsed.checked_sub(Duration::from_millis(plan.phases[1].from_ms))
-        else {
-            return;
-        };
-        let sweep_span = plan.sweep_ms + plan.sweep_pause_ms;
-        let millis = since_start.as_millis();
-        let sweep = millis / u128::from(sweep_span);
-        if sweep >= u128::from(plan.scroll_sweeps)
-            || millis % u128::from(sweep_span) >= u128::from(plan.sweep_ms)
-        {
-            return;
-        }
-
-        let chat_id = churn.initial_chat.clone();
-        let toward_oldest = sweep.is_multiple_of(2);
-        let Some((page, has_older)) = self.demo_store.as_ref().and_then(|store| {
-            store.benchmark_adjacent_page(&chat_id, &self.messages, &observed, toward_oldest)
-        }) else {
-            return;
-        };
-
-        if self.with_chat_window(|win| win.load_page(&chat_id, page, has_older, false)) {
-            self.prune_benchmark_timeline_rows();
-            self.refresh_local_memory_stats();
+        if let Some(observed) = observed {
+            self.queue_benchmark_page_turn(observed, now);
         }
     }
 
@@ -929,9 +904,11 @@ impl AppState {
         // Only a timeline sensor event can confirm the newest fixture row.
         // A populated cache or the first app redraw cannot show it was visible.
         if churn.completed == 0
-            && !self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor)
+            && (self.benchmark_scroll_unverified
+                || self.benchmark_page_turn.is_some()
+                || !self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor))
         {
-            log::error!("Offline benchmark newest fixture row is not on screen before churn");
+            log::error!("Offline benchmark scroll position was not verified before churn");
             return iced::exit();
         }
         let Some(target) = churn.targets.next() else {
@@ -1225,6 +1202,7 @@ impl AppState {
             self.take_timeline_snap(),
             self.take_draft_save(),
             self.take_quote_measure(),
+            self.take_benchmark_page_measure(),
         ]
         .into_iter()
         .flatten()
@@ -1494,6 +1472,9 @@ impl AppState {
                 }
             }
             Message::BenchmarkChurnTick => return self.advance_benchmark_churn(Instant::now()),
+            Message::BenchmarkScroll(action) => {
+                return self.benchmark_scroll_action(action, Instant::now());
+            }
             Message::BenchmarkPickerTick => return self.advance_benchmark_picker(Instant::now()),
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),

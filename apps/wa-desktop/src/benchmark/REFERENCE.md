@@ -50,9 +50,11 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   oldest fixture message, and loading older pages can evict the newest row.
   The benchmark can now replace the page when the active sweep's edge widget
   reports it is shown, retaining at least 40 messages and never exceeding
-  the cap. This adapter does not yet drive scrolling, restore the overlap at
-  the same viewport position, or emit a successful sweep. Label results
-  from this transport as adapted, not as reference-equivalent measurements.
+  the cap. The position adapter measures the same retained row before and
+  after replacement, restores its viewport offset when there is room, and
+  checks it again before releasing the pending turn. It does not yet drive
+  scrolling or emit a successful sweep. Treat this as adapted transport,
+  not as reference-equivalent measurements.
 - The upstream search stage checks nonempty cross-chat **message** results
   after typing each query in the sidebar. WA's current sidebar search filters
   chat names and last-message previews, not historical message bodies. The
