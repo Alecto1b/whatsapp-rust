@@ -1,4 +1,4 @@
-"""Check the adapted, offline native GUI through native window restore, not parity."""
+"""Check the adapted, offline native GUI through post-restore idle, not parity."""
 import argparse
 import json
 import os
@@ -12,7 +12,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("binary", type=Path)
 p.add_argument("reference_demo", type=Path)
 p.add_argument("--expect-cpu-vulkan", action="store_true")
-p.add_argument("--timeout", type=float, default=145.0)
+p.add_argument("--timeout", type=float, default=185.0)
 p.add_argument("--output-root", type=Path, default=Path.cwd())
 args = p.parse_args()
 binary = args.binary.resolve(strict=True)
@@ -88,7 +88,13 @@ with logfile.open("wb") as log:
                 r"Offline benchmark native window state: minimized=(true|false), elapsed_ms=([0-9]+)",
                 raw_log,
             ))
-            if 0 <= switch < picker < search_done and len(window) >= 2 and marks.is_file():
+            redraw = list(re.finditer(
+                r"Offline benchmark restored redraw observed: elapsed_ms=([0-9]+)", raw_log
+            ))
+            settled = list(re.finditer(
+                r"Offline benchmark restored window settled: elapsed_ms=([0-9]+)", raw_log
+            ))
+            if 0 <= switch < picker < search_done and len(window) >= 2 and settled and marks.is_file():
                 if (
                     [event[1] for event in window] != ["true", "false"]
                     or window[0].start() < search_done
@@ -96,7 +102,14 @@ with logfile.open("wb") as log:
                     or not 122_200 <= int(window[1][2]) < 123_500
                 ):
                     raise SystemExit(f"Unexpected native window state sequence.\n{raw_log[-6000:]}")
-                for event in window:
+                if (
+                    len(redraw) != 1 or len(settled) != 1
+                    or not window[1].end() < redraw[0].start() < settled[0].start()
+                    or not int(window[1][2]) <= int(redraw[0][1]) < 123_200
+                    or not 161_000 <= int(settled[0][1]) < 162_000
+                ):
+                    raise SystemExit(f"Unexpected post-restore redraw or settle sequence.\n{raw_log[-6000:]}")
+                for event in [*window, *redraw, *settled]:
                     print(event[0])
                 search = list(re.finditer(
                     r"Offline benchmark visible search results: ([a-z]+), ([1-9][0-9]*) matches",
@@ -139,8 +152,8 @@ with logfile.open("wb") as log:
                     if not adapter:
                         raise SystemExit(f"Native smoke did not verify the CPU Vulkan adapter.\n{raw_log[-6000:]}")
                     print(adapter)
-                print("Native first redraw, adapted scroll, visible search and window manager gates passed; 50 chats and 24 picker cues dispatched.")
-                print("Complete tour, frame throughput, and comparison metrics are not verified.")
+                print("Native first redraw, adapted scroll, visible search, native window and restore-redraw gates passed; 50 chats and 24 picker cues dispatched.")
+                print("Measured phase reports, frame presentation, and comparison metrics are not verified.")
                 break
             if time.monotonic() >= deadline:
                 raise SystemExit(f"Native smoke timed out waiting for actual milestone evidence.\n{raw_log[-6000:]}")

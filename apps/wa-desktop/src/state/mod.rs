@@ -282,6 +282,8 @@ pub enum Message {
     BenchmarkSearchWheelObserved(usize, bool, bool),
     BenchmarkWindowTick,
     BenchmarkWindowObserved(bool, Option<bool>),
+    BenchmarkRestoreRedraw,
+    BenchmarkWindowSettled(bool),
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -1530,6 +1532,12 @@ impl AppState {
             Message::BenchmarkWindowObserved(expected, minimized) => {
                 return self.observe_benchmark_window(expected, minimized, Instant::now());
             }
+            Message::BenchmarkRestoreRedraw => {
+                return self.observe_benchmark_restore_redraw(Instant::now());
+            }
+            Message::BenchmarkWindowSettled(observed) => {
+                return self.observe_benchmark_settled(observed, Instant::now());
+            }
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),
@@ -1542,6 +1550,12 @@ impl AppState {
         let mut subs = Vec::with_capacity(3);
         if self.benchmark_first_redraw.is_some() {
             subs.push(iced::window::frames().map(|_| Message::BenchmarkFirstRedraw));
+        } else if self
+            .benchmark_window
+            .as_ref()
+            .is_some_and(benchmark_window::Driver::awaiting_redraw)
+        {
+            subs.push(iced::window::frames().map(|_| Message::BenchmarkRestoreRedraw));
         }
         subs.push(
             iced::window::resize_events()

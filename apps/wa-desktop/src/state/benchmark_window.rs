@@ -1,6 +1,7 @@
 //! Offline window lifecycle. Only the native window manager can verify minimized state.
-use super::{AppState, Message};
+use super::{AppState, CHAT_SEARCH_ID, Message};
 use crate::benchmark::Plan;
+use iced::widget::{Id, selector};
 use iced::{Task, window};
 use std::time::Duration;
 use wacore::time::Instant;
@@ -13,6 +14,9 @@ enum Stage {
     RequestRestore,
     ReadRestored,
     AwaitRestored,
+    AwaitRedraw,
+    VerifySettled,
+    AwaitSettled,
 }
 
 impl Stage {
@@ -24,7 +28,9 @@ impl Stage {
             Self::RequestRestore => plan.window_restore_ms,
             // This is an adapter-specific confirmation, not a reference phase mark.
             Self::ReadRestored => plan.window_restore_ms + 500,
-            Self::AwaitMinimized | Self::AwaitRestored => return None,
+            Self::AwaitRedraw => plan.window_restore_ms + 1_500,
+            Self::VerifySettled => plan.duration_ms,
+            Self::AwaitMinimized | Self::AwaitRestored | Self::AwaitSettled => return None,
         };
         Some(Duration::from_millis(ms))
     }
@@ -43,6 +49,10 @@ impl Driver {
         };
         let task = driver.wait();
         (driver, task)
+    }
+
+    pub(super) fn awaiting_redraw(&self) -> bool {
+        self.stage == Stage::AwaitRedraw
     }
 
     fn wait(&self) -> Task<Message> {
@@ -81,7 +91,14 @@ impl AppState {
             Stage::ReadMinimized => (Stage::AwaitMinimized, read_minimized(true)),
             Stage::RequestRestore => (Stage::ReadRestored, request_minimized(false)),
             Stage::ReadRestored => (Stage::AwaitRestored, read_minimized(false)),
-            Stage::AwaitMinimized | Stage::AwaitRestored => return Task::none(),
+            Stage::AwaitRedraw => {
+                log::error!("Offline benchmark window had no redraw after confirmed restore");
+                return iced::exit();
+            }
+            Stage::VerifySettled => (Stage::AwaitSettled, read_settled()),
+            Stage::AwaitMinimized | Stage::AwaitRestored | Stage::AwaitSettled => {
+                return Task::none();
+            }
         };
         driver.stage = next;
         let wait = driver.wait();
@@ -123,11 +140,79 @@ impl AppState {
             driver.stage = Stage::RequestRestore;
             driver.wait()
         } else {
-            // Not a redraw, frame measurement, or end marker.
-            self.benchmark_window = None;
-            Task::none()
+            driver.stage = Stage::AwaitRedraw;
+            driver.wait()
         }
     }
+
+    pub(super) fn observe_benchmark_restore_redraw(&mut self, now: Instant) -> Task<Message> {
+        let Some(driver) = &mut self.benchmark_window else {
+            return Task::none();
+        };
+        if !driver.awaiting_redraw() {
+            return Task::none();
+        }
+        let elapsed = now.saturating_duration_since(driver.epoch);
+        if driver
+            .stage
+            .due()
+            .is_some_and(|deadline| elapsed >= deadline)
+        {
+            log::error!("Offline benchmark redraw arrived outside the restored-window deadline");
+            self.benchmark_window = None;
+            return iced::exit();
+        }
+        // This subscription is installed only after the native restored state,
+        // so it cannot observe the earlier opening or hidden-window redraw.
+        log::info!(
+            "Offline benchmark restored redraw observed: elapsed_ms={}",
+            elapsed.as_millis()
+        );
+        driver.stage = Stage::VerifySettled;
+        driver.wait()
+    }
+
+    pub(super) fn observe_benchmark_settled(
+        &mut self,
+        observed: bool,
+        now: Instant,
+    ) -> Task<Message> {
+        let Some(driver) = self.benchmark_window.as_ref() else {
+            return Task::none();
+        };
+        if driver.stage != Stage::AwaitSettled {
+            return Task::none();
+        }
+        let elapsed = now.saturating_duration_since(driver.epoch);
+        self.benchmark_window = None;
+        if !observed || self.active_chat_id.is_none() || !self.search_query.is_empty() {
+            log::error!("Offline benchmark did not remain visible with a cleared search at settle");
+            return iced::exit();
+        }
+        // Smoke evidence only: the process sampler still needs all phase marks.
+        log::info!(
+            "Offline benchmark restored window settled: elapsed_ms={}",
+            elapsed.as_millis()
+        );
+        Task::none()
+    }
+}
+
+fn read_settled() -> Task<Message> {
+    window::oldest().then(|id| match id {
+        Some(id) => window::is_minimized(id).then(|minimized| {
+            selector::find(Id::new(CHAT_SEARCH_ID)).map(move |input| {
+                Message::BenchmarkWindowSettled(
+                    minimized == Some(false)
+                        && input.is_some_and(|item| item.visible_bounds().is_some()),
+                )
+            })
+        }),
+        None => {
+            log::error!("Offline benchmark window not found at settle");
+            iced::exit()
+        }
+    })
 }
 
 fn request_minimized(minimized: bool) -> Task<Message> {
@@ -175,5 +260,14 @@ mod tests {
         );
         assert_eq!(Stage::AwaitMinimized.due(), None);
         assert_eq!(Stage::AwaitRestored.due(), None);
+        assert_eq!(
+            Stage::AwaitRedraw.due(),
+            Some(Duration::from_millis(123_200))
+        );
+        assert_eq!(
+            Stage::VerifySettled.due(),
+            Some(Duration::from_millis(161_000))
+        );
+        assert_eq!(Stage::AwaitSettled.due(), None);
     }
 }
