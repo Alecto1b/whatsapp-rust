@@ -228,7 +228,9 @@ fn benchmark_picker_stickers(cache: &std::path::Path, now: i64) -> Vec<StickerIt
     use crate::model::{MediaAttachment, MediaKind};
 
     let [width, height] = crate::benchmark::fixture::STOCK_ANIMATED.pixels;
-    let count = crate::benchmark::Plan::ZEUS.dataset.picker_animated_stickers;
+    let count = crate::benchmark::Plan::ZEUS
+        .dataset
+        .picker_animated_stickers;
     (0..count)
         .map(|index| {
             let id = format!("picker-animated-{index}");
