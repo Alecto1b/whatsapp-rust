@@ -3,6 +3,7 @@ mod link_preview;
 mod message_menu;
 mod poll;
 mod reactors;
+mod seek_area;
 mod selectable;
 #[cfg(test)]
 mod selection_tests;
@@ -10,6 +11,7 @@ mod timeline_cues;
 mod upload_state;
 mod visual_media;
 mod voice;
+pub(in crate::views) use voice::draft_waveform;
 #[cfg(test)]
 mod voice_tests;
 

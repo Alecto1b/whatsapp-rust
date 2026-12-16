@@ -16,6 +16,7 @@ pub use types::{
     EndReason, IncomingOffer,
 };
 
+use crate::backend::audio_devices::AudioRouter;
 use std::path::Path;
 use std::sync::Arc;
 use whatsapp_rust::Client;
@@ -25,11 +26,12 @@ use whatsapp_rust::Client;
 pub fn live_controller(
     client: Arc<Client>,
     data_dir: &Path,
+    router: AudioRouter,
     emit: impl Fn(CallEvent) + Send + Sync + 'static,
 ) -> CallController {
     CallController::spawn(
         Arc::new(engine::VoipEngine::new(client)),
-        Arc::new(cpal_audio::CpalAudio),
+        Arc::new(cpal_audio::CpalAudio::new(router)),
         log_store::LogStore::new(data_dir),
         Arc::new(emit),
     )

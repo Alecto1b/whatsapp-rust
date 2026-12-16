@@ -1,3 +1,4 @@
+use crate::backend::audio_devices::AudioRouter;
 use crate::backend::bounded_cache_config;
 use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
@@ -181,6 +182,7 @@ struct BridgeContext {
     active_search: String,
     active_archived: bool,
     calls: Option<CallController>,
+    audio: AudioRouter,
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
     media_sends: tokio::task::JoinSet<()>,
@@ -192,6 +194,7 @@ struct BridgeContext {
 impl BridgeContext {
     fn new(
         config: AppConfig,
+        audio: AudioRouter,
         store: UiCacheStore,
         media_cache: MediaCache,
         evt_tx: async_channel::Sender<BackendEvent>,
@@ -199,6 +202,7 @@ impl BridgeContext {
     ) -> Self {
         Self {
             config,
+            audio,
             store,
             media_cache,
             http_client: Arc::new(UreqHttpClient::new()),
@@ -356,6 +360,7 @@ impl BridgeContext {
                 self.calls = Some(calls::live_controller(
                     client.clone(),
                     &self.config.data_dir,
+                    self.audio.clone(),
                     move |event| {
                         if let Err(err) = events.try_send(BackendEvent::Call(Box::new(event))) {
                             log::warn!("call event dropped: {err}");
@@ -1994,13 +1999,14 @@ impl BridgeContext {
 
 pub async fn run_bridge(
     config: AppConfig,
+    audio: AudioRouter,
     store: UiCacheStore,
     media_cache: MediaCache,
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
     let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
-    let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
+    let mut ctx = BridgeContext::new(config, audio, store, media_cache, evt_tx, sdk_evt_tx);
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
         log::warn!("{err}");
