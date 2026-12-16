@@ -390,6 +390,7 @@ pub struct AppState {
     pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
+    offline_benchmark: bool,
     benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
     benchmark_churn: Option<BenchmarkChurn>,
     benchmark_page_turn: Option<benchmark_scroll::PageTurn>,
@@ -590,6 +591,14 @@ impl AppState {
         Ok(state)
     }
 
+    pub(crate) fn benchmark_sidebar_matches(&self) -> Option<(usize, Vec<&UiMessage>)> {
+        if !self.offline_benchmark || self.search_query.trim().is_empty() {
+            return None;
+        }
+        let store = self.demo_store.as_ref()?;
+        Some(store.benchmark_search_bodies(&self.search_query, 64))
+    }
+
     fn boot_benchmark_dataset(
         cache: &std::path::Path,
         dataset: demo_seed::DemoDataset,
@@ -651,6 +660,7 @@ impl AppState {
             theme_override,
         );
         let mut state = Self {
+            offline_benchmark,
             benchmark_first_redraw: None,
             benchmark_churn: None,
             benchmark_page_turn: None,
@@ -3401,6 +3411,25 @@ mod tests {
         assert_eq!(state.config.cache_dir, cache);
         assert_eq!(state.config.data_dir, cache.join("profile"));
         assert_eq!((state.window_width, state.window_height), (1280.0, 800.0));
+    }
+
+    #[test]
+    fn benchmark_sidebar_only_uses_fixture_results_for_nonempty_queries() {
+        let cache = std::path::Path::new("disposable-benchmark-search-cache");
+        let dataset = demo_seed::core_benchmark_dataset(cache, 1_704_067_200_000, &[]);
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        assert!(state.benchmark_sidebar_matches().is_none());
+        state.search_query = "the".to_owned();
+        let (total, hits) = state.benchmark_sidebar_matches().unwrap();
+        assert!(total > 64);
+        assert_eq!(hits.len(), 64);
+        assert!(state.active_chat_id.is_none());
+
+        // Use the same fixture to prove the non-benchmark branch never
+        // exposes these cross-chat results through normal sidebar searches.
+        state.offline_benchmark = false;
+        assert!(state.benchmark_sidebar_matches().is_none());
     }
 
     #[test]

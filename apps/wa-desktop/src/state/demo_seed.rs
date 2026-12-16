@@ -229,7 +229,7 @@ impl DemoStore {
                 }
             }
         }
-        starred.sort_by_key(|item| std::cmp::Reverse(item.message.timestamp));
+        starred.sort_by_key(|item| Reverse(item.message.timestamp));
         starred
     }
 }
