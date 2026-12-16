@@ -286,3 +286,122 @@ fn closing_the_emoji_panel_with_escape_restores_focus_to_the_composer() {
     assert_eq!(state.popup, Popup::None);
     assert_eq!(no_chat_task.units(), 0);
 }
+
+fn paste_key(
+    key: &str,
+    modifiers: Modifiers,
+    text: Option<&str>,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::KeyPress {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::{Code, Physical};
+    iced::widget::text_editor::KeyPress {
+        key: Key::Character(key.into()),
+        modified_key: Key::Character(text.unwrap_or(key).into()),
+        physical_key: Physical::Code(Code::KeyV),
+        modifiers,
+        text: text.map(Into::into),
+        status,
+    }
+}
+
+#[test]
+fn focused_paste_keeps_the_text_binding_alongside_the_image_shortcut() {
+    use iced::widget::text_editor::{Binding, Status};
+    for key in ["v", "V", "м"] {
+        let press = paste_key(
+            key,
+            Modifiers::COMMAND,
+            None,
+            Status::Focused { is_hovered: false },
+        );
+        assert!(
+            matches!(
+                super::editor_binding(press, Message::SendComposerMessage, true),
+                Some(Binding::Paste)
+            ),
+            "{key} should select Iced's text paste binding"
+        );
+    }
+}
+
+#[test]
+fn paste_binding_never_steals_altgr_text_or_targets_an_unfocused_editor() {
+    use iced::widget::text_editor::{Binding, Status};
+    let altgr = paste_key(
+        "v",
+        Modifiers::CTRL | Modifiers::ALT,
+        Some("ˇ"),
+        Status::Focused { is_hovered: false },
+    );
+    assert!(matches!(
+        super::editor_binding(altgr, Message::SendComposerMessage, true),
+        Some(Binding::Insert('ˇ'))
+    ));
+    let inactive = paste_key("v", Modifiers::COMMAND, None, Status::Active);
+    assert!(super::editor_binding(inactive, Message::SendComposerMessage, true).is_none());
+}
+
+#[test]
+fn focused_composer_inserts_clipboard_text_through_iced() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::focusable;
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::{Event as KeyEvent, Key, Location};
+    use iced_test::core::clipboard::{Clipboard, Kind};
+    use iced_test::runtime::{UserInterface, user_interface::Cache};
+
+    const TEXT: &str = "baris pertama\nHalo 🌿";
+
+    struct TextClipboard;
+    impl Clipboard for TextClipboard {
+        fn read(&self, kind: Kind) -> Option<String> {
+            assert_eq!(kind, Kind::Standard);
+            Some(TEXT.to_owned())
+        }
+
+        fn write(&mut self, _kind: Kind, _contents: String) {
+            panic!("A paste must not write to the clipboard");
+        }
+    }
+
+    let mut state = demo_state("composer_iced_clipboard");
+    let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        None,
+    ))
+    .expect("headless renderer");
+    let mut messages = Vec::new();
+    {
+        let mut ui = UserInterface::build(
+            view(&state),
+            Size::new(1200.0, 800.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        ui.operate(&renderer, &mut focusable::focus(composer_id()));
+        let key = Key::Character("v".into());
+        let (_, statuses) = ui.update(
+            &[iced::Event::Keyboard(KeyEvent::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: Physical::Code(Code::KeyV),
+                location: Location::Standard,
+                modifiers: Modifiers::COMMAND,
+                text: None,
+                repeat: false,
+            })],
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut TextClipboard,
+            &mut messages,
+        );
+        assert_eq!(statuses, [iced::event::Status::Captured]);
+    }
+    assert_eq!(messages.len(), 1, "one text action, no paste duplication");
+    for message in messages {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.composer.text(), TEXT);
+}
