@@ -177,11 +177,34 @@ pub struct MessageGroupItem<'a> {
     pub show_tail: bool,
 }
 
+// Allow normal timer jitter, but never replay a backlog after the UI stalls.
+const BENCHMARK_CHURN_MAX_LATENESS: Duration = Duration::from_millis(100);
+
+struct BenchmarkChurn {
+    epoch: Instant,
+    targets: std::vec::IntoIter<ChatId>,
+    completed: u64,
+}
+
+fn benchmark_churn_due(completed: u64) -> Duration {
+    let plan = crate::benchmark::Plan::ZEUS;
+    Duration::from_millis(plan.phases[2].from_ms + (completed + 1) * plan.chat_switch_step_ms)
+}
+
+fn wait_for_benchmark_churn(churn: &BenchmarkChurn) -> Task<Message> {
+    let delay = benchmark_churn_due(churn.completed).saturating_sub(churn.epoch.elapsed());
+    Task::perform(
+        async move { tokio::time::sleep(delay).await },
+        |()| Message::BenchmarkChurnTick,
+    )
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     BackendEvent(Box<BackendEvent>),
     WindowResized(f32, f32),
     BenchmarkFirstRedraw,
+    BenchmarkChurnTick,
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -296,6 +319,7 @@ pub struct AppState {
     pub window_width: f32,
     pub window_height: f32,
     benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
+    benchmark_churn: Option<BenchmarkChurn>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -536,6 +560,7 @@ impl AppState {
         );
         let mut state = Self {
             benchmark_first_redraw: None,
+            benchmark_churn: None,
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
@@ -717,6 +742,70 @@ impl AppState {
         // Use the normal chat-selection path after the first observed redraw.
         self.handle_select_chat(initial_chat);
         Ok(())
+    }
+
+    fn start_benchmark_churn(&mut self, epoch: Instant, initial_chat: &ChatId) -> Task<Message> {
+        let planned = crate::benchmark::Plan::ZEUS.chat_switches as usize;
+        // Fixture order is photo chat, then friends in descending last activity.
+        let targets: Vec<_> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.id != initial_chat)
+            .take(planned)
+            .map(|chat| chat.id.clone())
+            .collect();
+        if targets.len() != planned {
+            log::error!("Offline benchmark fixture is missing churn targets");
+            return iced::exit();
+        }
+        let churn = BenchmarkChurn {
+            epoch,
+            targets: targets.into_iter(),
+            completed: 0,
+        };
+        let task = wait_for_benchmark_churn(&churn);
+        self.benchmark_churn = Some(churn);
+        task
+    }
+
+    fn advance_benchmark_churn(&mut self) -> Task<Message> {
+        let Some(mut churn) = self.benchmark_churn.take() else {
+            return Task::none();
+        };
+        let elapsed = churn.epoch.elapsed();
+        let due = benchmark_churn_due(churn.completed);
+        if elapsed < due {
+            let task = wait_for_benchmark_churn(&churn);
+            self.benchmark_churn = Some(churn);
+            return task;
+        }
+        if elapsed.saturating_sub(due) > BENCHMARK_CHURN_MAX_LATENESS {
+            log::error!(
+                "Offline benchmark chat switch {} was late: expected {due:?}, observed {elapsed:?}",
+                churn.completed + 1
+            );
+            return iced::exit();
+        }
+        let Some(target) = churn.targets.next() else {
+            return Task::none();
+        };
+        self.handle_select_chat(target.clone());
+        if self.active_chat_id.as_ref() != Some(&target) || self.messages.is_empty() {
+            log::error!("Offline benchmark chat switch did not load its fixture transcript");
+            return iced::exit();
+        }
+        churn.completed += 1;
+        if churn.targets.as_slice().is_empty() {
+            // This measures only the churn slice; do not emit a tour end mark.
+            log::info!(
+                "Offline benchmark dispatched {} chat switches",
+                churn.completed
+            );
+            return Task::none();
+        }
+        let task = wait_for_benchmark_churn(&churn);
+        self.benchmark_churn = Some(churn);
+        task
     }
 
     fn init_demo_pairing(&mut self) {
@@ -1185,13 +1274,18 @@ impl AppState {
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::BenchmarkFirstRedraw => {
-                if let Some((marks, initial_chat)) = self.benchmark_first_redraw.take()
-                    && let Err(error) = self.complete_benchmark_first_redraw(marks, initial_chat)
-                {
-                    log::error!("Could not start the offline benchmark tour: {error}");
-                    return iced::exit();
+                if let Some((marks, initial_chat)) = self.benchmark_first_redraw.take() {
+                    let epoch = Instant::now();
+                    if let Err(error) =
+                        self.complete_benchmark_first_redraw(marks, initial_chat.clone())
+                    {
+                        log::error!("Could not start the offline benchmark tour: {error}");
+                        return iced::exit();
+                    }
+                    return self.start_benchmark_churn(epoch, &initial_chat);
                 }
             }
+            Message::BenchmarkChurnTick => return self.advance_benchmark_churn(),
             Message::Calls(action) => self.handle_calls(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
@@ -2961,6 +3055,13 @@ mod tests {
             initial_theme: ThemeMode::Dark,
             phone_pair: None,
         }
+    }
+
+    #[test]
+    fn benchmark_churn_stays_anchored_to_the_first_redraw() {
+        assert_eq!(super::benchmark_churn_due(0), Duration::from_millis(44_600));
+        assert_eq!(super::benchmark_churn_due(1), Duration::from_millis(45_200));
+        assert_eq!(super::benchmark_churn_due(49), Duration::from_millis(74_000));
     }
 
     #[test]
