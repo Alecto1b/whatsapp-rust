@@ -2,6 +2,7 @@ pub mod account;
 pub mod attach_preview;
 pub mod audio_devices;
 pub mod benchmark_scroll;
+mod benchmark_search;
 pub mod calls;
 pub mod chat_settings;
 mod chat_timer;
@@ -275,6 +276,8 @@ pub enum Message {
     BenchmarkScroll(benchmark_scroll::ScrollAction),
     BenchmarkScrollTick,
     BenchmarkPickerTick,
+    BenchmarkSearchTick,
+    BenchmarkSearchObserved(usize, usize, bool),
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -397,6 +400,7 @@ pub struct AppState {
     benchmark_scroll_driver: Option<benchmark_scroll::ScrollDriver>,
     benchmark_scroll_unverified: bool,
     benchmark_picker: Option<BenchmarkPicker>,
+    benchmark_search: Option<benchmark_search::Driver>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -667,6 +671,7 @@ impl AppState {
             benchmark_scroll_driver: None,
             benchmark_scroll_unverified: false,
             benchmark_picker: None,
+            benchmark_search: None,
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
@@ -1010,7 +1015,9 @@ impl AppState {
         if picker.step == crate::benchmark::Plan::ZEUS.picker_rounds * actions {
             // Dispatch alone does not verify frames or complete the tour.
             log::info!("Offline benchmark dispatched {} picker cues", picker.step);
-            return action;
+            let (search, next) = benchmark_search::Driver::start(picker.epoch);
+            self.benchmark_search = Some(search);
+            return Task::batch([action, next]);
         }
         let next = wait_for_benchmark_picker(&picker);
         self.benchmark_picker = Some(picker);
@@ -1506,6 +1513,10 @@ impl AppState {
             }
             Message::BenchmarkScrollTick => return self.tick_benchmark_scroll(Instant::now()),
             Message::BenchmarkPickerTick => return self.advance_benchmark_picker(Instant::now()),
+            Message::BenchmarkSearchTick => return self.advance_benchmark_search(Instant::now()),
+            Message::BenchmarkSearchObserved(round, total, visible) => {
+                return self.observe_benchmark_search(round, total, visible);
+            }
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),

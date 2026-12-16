@@ -1,4 +1,4 @@
-"""Check the adapted, offline native GUI through picker dispatch, not parity."""
+"""Check the adapted, offline native GUI through visible search results, not parity."""
 import argparse
 import json
 import os
@@ -12,7 +12,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("binary", type=Path)
 p.add_argument("reference_demo", type=Path)
 p.add_argument("--expect-cpu-vulkan", action="store_true")
-p.add_argument("--timeout", type=float, default=120.0)
+p.add_argument("--timeout", type=float, default=145.0)
 p.add_argument("--output-root", type=Path, default=Path.cwd())
 args = p.parse_args()
 binary = args.binary.resolve(strict=True)
@@ -81,7 +81,22 @@ with logfile.open("wb") as log:
                 raise SystemExit(f"Native app exited before verified milestones: {status}\n{raw_log[-6000:]}")
             switch = raw_log.find("Offline benchmark dispatched 50 chat switches")
             picker = raw_log.find("Offline benchmark dispatched 24 picker cues")
-            if 0 <= switch < picker and marks.is_file():
+            search_done = raw_log.find(
+                "Offline benchmark verified three visible search result lists and cleared the queries"
+            )
+            if 0 <= switch < picker < search_done and marks.is_file():
+                search = list(re.finditer(
+                    r"Offline benchmark visible search results: ([a-z]+), ([1-9][0-9]*) matches",
+                    raw_log,
+                ))
+                if (
+                    [hit[1] for hit in search] != ["the", "you", "are"]
+                    or search[0].start() < picker
+                    or search[-1].end() > search_done
+                ):
+                    raise SystemExit(f"Unexpected visible search sequence.\n{raw_log[-6000:]}")
+                for hit in search:
+                    print(hit[0])
                 records = [json.loads(line) for line in marks.read_text().splitlines()]
                 expected = {"event": "start", "window": [1280, 800], "source": "iced_redraw"}
                 if records != [expected]:
@@ -96,8 +111,8 @@ with logfile.open("wb") as log:
                     if not adapter:
                         raise SystemExit(f"Native smoke did not verify the CPU Vulkan adapter.\n{raw_log[-6000:]}")
                     print(adapter)
-                print("Native first redraw and adapted scroll gate passed; 50 chats and 24 picker cues dispatched.")
-                print("No complete tour, frame throughput, or comparison metrics.")
+                print("Native first redraw, adapted scroll and visible search gates passed; 50 chats and 24 picker cues dispatched.")
+                print("Search scroll, complete tour, frame throughput, and comparison metrics are not verified.")
                 break
             if time.monotonic() >= deadline:
                 raise SystemExit(f"Native smoke timed out waiting for actual milestone evidence.\n{raw_log[-6000:]}")
