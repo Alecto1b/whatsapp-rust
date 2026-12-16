@@ -42,7 +42,7 @@ jobs:
       - name: Run desktop tests
         run: xvfb-run -a cargo test --locked -p wa-desktop
       # Temporary draft-only validation. Keep the standard test lane unchanged.
-      - name: Smoke test offline benchmark in a native X11 window
+      - name: Smoke test offline benchmark in X11 with CPU Vulkan
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 119
         timeout-minutes: 30
         env:
@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           # Winit loads the X11 keyboard library dynamically at window startup.
-          sudo apt-get install -y libxkbcommon-x11-0
+          sudo apt-get install -y libxkbcommon-x11-0 libvulkan1
           fixture="$RUNNER_TEMP/wa-benchmark-reference"
           mkdir -p "$fixture"/{photos,videos,stickers}
           source=https://raw.githubusercontent.com/ItIsNotKeshav/Zeus/e2d891dae31529761701bbf7aa117daa915411b0/assets/demo
@@ -60,9 +60,14 @@ jobs:
             curl --proto '=https' --fail --silent --show-error --max-time 30 \
               "$source/$asset" --output "$fixture/$asset"
           done
-          cargo build --locked --release -p wa-desktop --no-default-features
-          xvfb-run -a -s '-screen 0 1440x1000x24' python3 apps/wa-desktop/scripts/check_native_benchmark.py \
-            target/release/wa-desktop "$fixture" --output-root "$RUNNER_TEMP"
+          # Compare against the prior tiny-skia smoke without changing tour deadlines.
+          # Lavapipe implements Vulkan on the CPU; this is not a hardware GPU benchmark.
+          cpu_icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
+          test -n "$cpu_icd" && test -r "$cpu_icd"
+          cargo build --locked --release -p wa-desktop
+          ICED_BACKEND=wgpu WGPU_BACKEND=vulkan VK_DRIVER_FILES="$cpu_icd" \
+            xvfb-run -a -s '-screen 0 1440x1000x24' python3 apps/wa-desktop/scripts/check_native_benchmark.py \
+              target/release/wa-desktop "$fixture" --output-root "$RUNNER_TEMP" --expect-cpu-vulkan
 
   linux-release:
     name: Build optimized desktop

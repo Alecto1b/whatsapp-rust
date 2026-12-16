@@ -11,6 +11,7 @@ import time
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("binary", type=Path)
 p.add_argument("reference_demo", type=Path)
+p.add_argument("--expect-cpu-vulkan", action="store_true")
 p.add_argument("--timeout", type=float, default=120.0)
 p.add_argument("--output-root", type=Path, default=Path.cwd())
 args = p.parse_args()
@@ -23,6 +24,22 @@ for k in ("DATA", "CACHE", "CONFIG", "STATE"):
     isolated.mkdir()
     env[f"XDG_{k}_HOME"] = str(isolated)
 env["RUST_LOG"] = "warn,wa_desktop=info"
+if args.expect_cpu_vulkan:
+    env["RUST_LOG"] += ",iced_wgpu::window::compositor=info"
+
+def selected_vulkan_cpu(raw_log):
+    adapter = re.search(
+        r"iced_wgpu::window::compositor\] Selected: AdapterInfo \{([^}]*)\}",
+        raw_log,
+    )
+    if (
+        adapter
+        and re.search(r"^\s*device_type: Cpu,\s*$", adapter[1], re.MULTILINE)
+        and re.search(r"^\s*backend: Vulkan,\s*$", adapter[1], re.MULTILINE)
+    ):
+        return adapter[0]
+    return None
+
 logfile = run / "desktop.log"
 marks = run / "fixture-cache/desktop-benchmark-marks.jsonl"
 print(f"Diagnostic files: {run}", flush=True)
@@ -36,11 +53,12 @@ with logfile.open("wb") as log:
         deadline = time.monotonic() + args.timeout
         while True:
             raw_log = logfile.read_text(errors="replace")
+            adapter = selected_vulkan_cpu(raw_log) if args.expect_cpu_vulkan else None
             failure = re.search(r"\bERROR\b[^\n]*(?:Offline benchmark|offline benchmark)[^\n]*", raw_log)
             if failure:
                 start_mark = marks.read_text().strip() if marks.is_file() else "missing"
                 raise SystemExit(
-                    f"{failure.group(0)}\nFirst-redraw mark: {start_mark}\n{raw_log[-6000:]}"
+                    f"{failure.group(0)}\nCPU Vulkan adapter: {adapter or 'not confirmed'}\nFirst-redraw mark: {start_mark}\n{raw_log[-6000:]}"
                 )
             status = child.poll()
             if status is not None:
@@ -52,6 +70,10 @@ with logfile.open("wb") as log:
                 expected = {"event": "start", "window": [1280, 800], "source": "iced_redraw"}
                 if records != [expected]:
                     raise SystemExit(f"Unexpected smoke-only mark stream: {records!r}")
+                if args.expect_cpu_vulkan:
+                    if not adapter:
+                        raise SystemExit(f"Native smoke did not verify the CPU Vulkan adapter.\n{raw_log[-6000:]}")
+                    print(adapter)
                 print("Native first redraw and adapted scroll gate passed; 50 chats and 24 picker cues dispatched.")
                 print("No complete tour, frame throughput, or comparison metrics.")
                 break
