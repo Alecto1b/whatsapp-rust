@@ -7,10 +7,12 @@ use serde_json::{Map, Value};
 use std::time::Duration;
 
 fn passed_checks(checks: &[Value]) -> bool {
-    checks.iter().all(|c| c["ok"] == true)
-        && EXPECTED_CHECKS
-            .into_iter()
-            .all(|(name, count)| checks.iter().filter(|c| c["name"] == name).count() == count)
+    // A passing check in the wrong phase cannot validate the intended tour.
+    // Consume the expected names in order and reject extra observations.
+    let mut actual = checks.iter();
+    EXPECTED_CHECKS.into_iter().all(|(name, count)| {
+        (0..count).all(|_| actual.next().is_some_and(|c| c["name"] == name && c["ok"] == true))
+    }) && actual.next().is_none()
 }
 
 fn expected_window(app: &Value) -> bool {
@@ -168,7 +170,7 @@ impl Recorder {
         } else if !expected_window(&self.app) {
             "benchmark window is not 1280x800 logical pixels"
         } else if !passed_checks(&self.checks) {
-            "scenario checks are missing or failed"
+            "scenario checks do not match the expected sequence"
         } else if startup.is_none() {
             "startup timing is missing or zero"
         } else if Plan::ZEUS
@@ -340,6 +342,24 @@ mod tests {
             }
         }
         recorder
+    }
+
+    #[test]
+    fn reordered_or_extra_checks_cannot_be_compared() {
+        let mut reordered = complete_recorder();
+        reordered.checks.swap(0, 1);
+        let mut extra = complete_recorder();
+        extra
+            .checks
+            .push(json!({"name": "not in tour", "ok": true}));
+        for recorder in [reordered, extra] {
+            let report = recorder.finish(meta());
+            assert_eq!(report.status, "invalid");
+            assert_eq!(
+                report.reason,
+                "scenario checks do not match the expected sequence"
+            );
+        }
     }
 
     #[test]
