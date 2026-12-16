@@ -193,10 +193,9 @@ fn benchmark_churn_due(completed: u64) -> Duration {
 
 fn wait_for_benchmark_churn(churn: &BenchmarkChurn) -> Task<Message> {
     let delay = benchmark_churn_due(churn.completed).saturating_sub(churn.epoch.elapsed());
-    Task::perform(
-        async move { tokio::time::sleep(delay).await },
-        |()| Message::BenchmarkChurnTick,
-    )
+    Task::perform(async move { tokio::time::sleep(delay).await }, |()| {
+        Message::BenchmarkChurnTick
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -3061,7 +3060,10 @@ mod tests {
     fn benchmark_churn_stays_anchored_to_the_first_redraw() {
         assert_eq!(super::benchmark_churn_due(0), Duration::from_millis(44_600));
         assert_eq!(super::benchmark_churn_due(1), Duration::from_millis(45_200));
-        assert_eq!(super::benchmark_churn_due(49), Duration::from_millis(74_000));
+        assert_eq!(
+            super::benchmark_churn_due(49),
+            Duration::from_millis(74_000)
+        );
     }
 
     #[test]
