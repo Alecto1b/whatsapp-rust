@@ -767,11 +767,11 @@ impl AppState {
         task
     }
 
-    fn advance_benchmark_churn(&mut self) -> Task<Message> {
+    fn advance_benchmark_churn(&mut self, now: Instant) -> Task<Message> {
         let Some(mut churn) = self.benchmark_churn.take() else {
             return Task::none();
         };
-        let elapsed = churn.epoch.elapsed();
+        let elapsed = now.saturating_duration_since(churn.epoch);
         let due = benchmark_churn_due(churn.completed);
         if elapsed < due {
             let task = wait_for_benchmark_churn(&churn);
@@ -1284,7 +1284,7 @@ impl AppState {
                     return self.start_benchmark_churn(epoch, &initial_chat);
                 }
             }
-            Message::BenchmarkChurnTick => return self.advance_benchmark_churn(),
+            Message::BenchmarkChurnTick => return self.advance_benchmark_churn(Instant::now()),
             Message::Calls(action) => self.handle_calls(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
@@ -3058,12 +3058,37 @@ mod tests {
 
     #[test]
     fn benchmark_churn_stays_anchored_to_the_first_redraw() {
-        assert_eq!(super::benchmark_churn_due(0), Duration::from_millis(44_600));
-        assert_eq!(super::benchmark_churn_due(1), Duration::from_millis(45_200));
-        assert_eq!(
-            super::benchmark_churn_due(49),
-            Duration::from_millis(74_000)
-        );
+        assert_eq!(benchmark_churn_due(0), Duration::from_millis(44_600));
+        assert_eq!(benchmark_churn_due(1), Duration::from_millis(45_200));
+        assert_eq!(benchmark_churn_due(49), Duration::from_millis(74_000));
+    }
+
+    #[test]
+    fn benchmark_churn_opens_only_due_chat_and_does_not_replay_a_stall() {
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let maya = ChatId::from(CHAT_MAYA);
+        let rust_core = ChatId::from(CHAT_RUST_CORE);
+        let epoch = Instant::now();
+        state.handle_select_chat(rust_core.clone());
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            targets: vec![maya.clone(), rust_core.clone()].into_iter(),
+            completed: 0,
+        });
+
+        let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(44_599));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&rust_core));
+        assert_eq!(state.benchmark_churn.as_ref().unwrap().completed, 0);
+
+        let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(44_600));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&maya));
+        assert!(!state.messages.is_empty());
+        assert!(state.messages.iter().all(|message| message.chat_id == maya));
+        assert_eq!(state.benchmark_churn.as_ref().unwrap().completed, 1);
+
+        let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(45_301));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&maya));
+        assert!(state.benchmark_churn.is_none());
     }
 
     #[test]
