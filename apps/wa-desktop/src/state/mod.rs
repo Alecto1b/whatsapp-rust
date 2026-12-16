@@ -181,6 +181,7 @@ pub struct MessageGroupItem<'a> {
 pub enum Message {
     BackendEvent(Box<BackendEvent>),
     WindowResized(f32, f32),
+    BenchmarkFirstRedraw,
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -294,6 +295,7 @@ pub struct AppState {
     pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
+    benchmark_first_redraw: Option<std::fs::File>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -471,7 +473,10 @@ impl AppState {
         now: i64,
     ) -> std::io::Result<Self> {
         let dataset = demo_seed::build_core_benchmark_dataset(reference_demo, cache, now)?;
-        Ok(Self::boot_benchmark_dataset(cache, dataset))
+        let mut state = Self::boot_benchmark_dataset(cache, dataset);
+        let marks = std::fs::File::create_new(cache.join("desktop-benchmark-marks.jsonl"))?;
+        state.benchmark_first_redraw = Some(marks);
+        Ok(state)
     }
 
     fn boot_benchmark_dataset(cache: &std::path::Path, dataset: demo_seed::DemoDataset) -> Self {
@@ -529,6 +534,7 @@ impl AppState {
             theme_override,
         );
         let mut state = Self {
+            benchmark_first_redraw: None,
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
@@ -1157,6 +1163,17 @@ impl AppState {
             Message::Updates(action) => return self.handle_updates(action),
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
+            Message::BenchmarkFirstRedraw => {
+                if let Some(mut marks) = self.benchmark_first_redraw.take()
+                    && let Err(error) = crate::benchmark::write_start_mark(
+                        &mut marks,
+                        [self.window_width, self.window_height],
+                    )
+                {
+                    log::error!("Could not write the first benchmark redraw mark: {error}");
+                    return iced::exit();
+                }
+            }
             Message::Calls(action) => self.handle_calls(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
@@ -1166,6 +1183,9 @@ impl AppState {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = Vec::with_capacity(3);
+        if self.benchmark_first_redraw.is_some() {
+            subs.push(iced::window::frames().map(|_| Message::BenchmarkFirstRedraw));
+        }
         subs.push(
             iced::window::resize_events()
                 .map(|(_id, size)| Message::WindowResized(size.width, size.height)),
