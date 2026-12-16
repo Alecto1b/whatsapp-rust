@@ -22,6 +22,35 @@ pub(super) struct ScrollDriver {
     last_tick: Option<Instant>,
     settled: bool,
     checked_sweeps: u64,
+    diagnostics: SweepDiagnostics,
+}
+
+// Aggregate only; avoid per-frame logging on the timed path. Requested
+// distance is not viewport displacement, and a tick is not a presented frame.
+#[derive(Debug, Default, Clone, Copy)]
+struct SweepDiagnostics {
+    ticks: u64,
+    gaps_above_cap: u64,
+    longest_gap: Duration,
+    scroll_commands: u64,
+    requested_points: f64,
+    page_wait_ticks: u64,
+    restored_pages: u64,
+}
+
+impl SweepDiagnostics {
+    fn observe_tick(&mut self, gap: Option<Duration>) {
+        self.ticks += 1;
+        if let Some(gap) = gap {
+            self.gaps_above_cap += u64::from(gap > MAX_STEP);
+            self.longest_gap = self.longest_gap.max(gap);
+        }
+    }
+
+    fn observe_command(&mut self, delta: f32) {
+        self.scroll_commands += 1;
+        self.requested_points += f64::from(delta.abs());
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -200,12 +229,18 @@ impl AppState {
         let tick_gap = driver
             .last_tick
             .map(|last| now.saturating_duration_since(last));
+        driver.diagnostics.observe_tick(tick_gap);
         let cue = drive_cue(driver, elapsed, now);
         match cue {
             DriveCue::Idle => Task::none(),
             DriveCue::Move { sweep, delta } => {
-                if self.benchmark_page_turn.is_some()
-                    || self.benchmark_anchor_visible(&chat_id, &fixture_anchor(sweep))
+                if self.benchmark_page_turn.is_some() {
+                    if let Some(driver) = &mut self.benchmark_scroll_driver {
+                        driver.diagnostics.page_wait_ticks += 1;
+                    }
+                    return Task::none();
+                }
+                if self.benchmark_anchor_visible(&chat_id, &fixture_anchor(sweep))
                     || self.active_chat_id.as_ref() != Some(&chat_id)
                 {
                     return Task::none();
@@ -224,6 +259,9 @@ impl AppState {
                 if self.benchmark_page_turn.is_some() {
                     return Task::none();
                 }
+                if let Some(driver) = &mut self.benchmark_scroll_driver {
+                    driver.diagnostics.observe_command(delta);
+                }
                 // Iced's bottom-anchored offset increases toward the oldest row.
                 operation::scroll_by(TIMELINE_ID, AbsoluteOffset { x: 0.0, y: delta })
             }
@@ -237,13 +275,20 @@ impl AppState {
                 let visible = self.benchmark_anchor_visible(&chat_id, &anchor);
                 let first = self.messages.first().map(|row| row.id.as_ref());
                 let last = self.messages.last().map(|row| row.id.as_ref());
+                let diagnostics = self
+                    .benchmark_scroll_driver
+                    .as_ref()
+                    .map(|driver| driver.diagnostics);
                 if pending_turn || !visible {
                     self.benchmark_scroll_unverified = true;
                     log::warn!(
-                        "Adapted offline scroll {cue:?} failed: anchor={anchor}, visible={visible}, page_pending={pending_turn}, rows={first:?}..{last:?}, elapsed={elapsed:?}",
+                        "Adapted offline scroll {cue:?} failed: anchor={anchor}, visible={visible}, page_pending={pending_turn}, rows={first:?}..{last:?}, elapsed={elapsed:?}, diagnostics={diagnostics:?}",
                     );
                 } else if let Some(driver) = &mut self.benchmark_scroll_driver {
-                    log::info!("Adapted offline scroll observed {anchor} at {cue:?}");
+                    log::info!(
+                        "Adapted offline scroll observed {anchor} at {cue:?}: elapsed={elapsed:?}, diagnostics={diagnostics:?}"
+                    );
+                    driver.diagnostics = SweepDiagnostics::default();
                     match cue {
                         DriveCue::Settle => driver.settled = true,
                         DriveCue::Check { .. } => driver.checked_sweeps += 1,
@@ -254,8 +299,12 @@ impl AppState {
             }
             DriveCue::Missed => {
                 self.benchmark_scroll_unverified = true;
+                let diagnostics = self
+                    .benchmark_scroll_driver
+                    .as_ref()
+                    .map(|driver| driver.diagnostics);
                 log::warn!(
-                    "Adapted offline scroll missed a scheduled viewport check: elapsed={elapsed:?}, tick_gap={tick_gap:?}"
+                    "Adapted offline scroll missed a scheduled viewport check: elapsed={elapsed:?}, tick_gap={tick_gap:?}, diagnostics={diagnostics:?}"
                 );
                 Task::none()
             }
@@ -419,6 +468,8 @@ impl AppState {
                 {
                     self.benchmark_scroll_unverified = true;
                     log::warn!("Offline benchmark paging did not confirm the restored position");
+                } else if let Some(driver) = &mut self.benchmark_scroll_driver {
+                    driver.diagnostics.restored_pages += 1;
                 }
                 Task::none()
             }
@@ -484,6 +535,24 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_totals_distinguish_timer_gaps_from_requested_scroll() {
+        let mut stats = SweepDiagnostics::default();
+        stats.observe_tick(None);
+        stats.observe_tick(Some(MAX_STEP));
+        stats.observe_tick(Some(Duration::from_millis(75)));
+        stats.observe_command(16.0);
+        stats.observe_command(-4.0);
+
+        assert_eq!(stats.ticks, 3);
+        assert_eq!(stats.gaps_above_cap, 1);
+        assert_eq!(stats.longest_gap, Duration::from_millis(75));
+        assert_eq!(stats.scroll_commands, 2);
+        assert!((stats.requested_points - 20.0).abs() < f64::EPSILON);
+        assert_eq!(stats.page_wait_ticks, 0);
+        assert_eq!(stats.restored_pages, 0);
+    }
 
     #[test]
     fn adapted_driver_checks_four_alternating_sweeps_without_replaying_a_stall() {
