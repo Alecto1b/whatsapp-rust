@@ -8,10 +8,11 @@ use super::{
     report::{Metadata, Recorder, Report},
 };
 use serde_json::Value;
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use wacore::time::Instant;
 
@@ -77,6 +78,61 @@ impl Marks {
 
 fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+const MARKS_FILE: &str = "desktop-benchmark-marks.jsonl";
+
+fn prepare_run(run: &Path) -> io::Result<std::path::PathBuf> {
+    // Refuse an existing path (even an empty folder or symlink); never touch
+    // the active profile or reuse a previous run's samples.
+    fs::DirBuilder::new().mode(0o700).create(run)?;
+    run.canonicalize()
+}
+
+/// Launch a child of this executable with isolated, offline fixture data.
+/// An invalid comparison can still produce a useful diagnostic report.
+pub fn measure_offline(reference_demo: &Path, run: &Path) -> io::Result<()> {
+    let fixtures = reference_demo.canonicalize()?;
+    if !fixtures.is_dir() {
+        return Err(invalid("reference demo must be a directory"));
+    }
+    let run = prepare_run(run)?;
+    let cache = run.join("fixture-cache");
+    let mut child = Command::new(std::env::current_exe()?);
+    child
+        .arg("--benchmark-child")
+        .arg(fixtures)
+        .arg(&cache)
+        .stdin(Stdio::null());
+    for (key, name) in [
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        let dir = run.join(name);
+        fs::create_dir(&dir)?;
+        child.env(key, dir);
+    }
+    let report = measure(
+        &mut child,
+        &cache.join(MARKS_FILE),
+        Metadata {
+            label: "WA Desktop offline diagnostic".into(),
+            run: 1,
+            commit: option_env!("GITHUB_SHA").unwrap_or("unknown").into(),
+            changes: "adapted workload; not a parity claim".into(),
+            started: chrono::Utc::now().to_rfc3339(),
+            os: std::env::consts::OS.into(),
+            hardware: Value::Null,
+            power: Value::Null,
+            renderer: "verify in the child log".into(),
+            source: "external Linux process sampler".into(),
+        },
+        || false,
+    )?;
+    let mut out = File::create_new(run.join("diagnostic.json"))?;
+    writeln!(out, "{}", report.to_json().map_err(io::Error::other)?)
 }
 
 /// Run on a background worker. The caller supplies the command for a trusted
@@ -219,6 +275,15 @@ pub fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_never_reuses_an_existing_directory() {
+        let existing = std::env::temp_dir();
+        let before = existing.metadata().unwrap();
+        let error = prepare_run(&existing).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(before.is_dir() && existing.is_dir());
+    }
 
     #[test]
     fn incomplete_lines_are_not_published_or_parsed_twice() {

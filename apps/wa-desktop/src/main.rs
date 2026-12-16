@@ -41,6 +41,17 @@ struct Cli {
         ]
     )]
     benchmark_child: Option<Vec<PathBuf>>,
+    #[arg(
+        long,
+        hide = true,
+        value_names = ["REFERENCE_DEMO", "FRESH_RUN_DIR"],
+        num_args = 2,
+        conflicts_with_all = [
+            "benchmark_child", "benchmark_plan", "demo", "demo_pairing", "light",
+            "data_dir", "phone", "start_hidden", "link",
+        ]
+    )]
+    benchmark_measure: Option<Vec<PathBuf>>,
     #[arg(long, help = "Launch on the QR/phone pairing screen in preview mode")]
     demo_pairing: bool,
     #[arg(
@@ -91,6 +102,19 @@ fn write_benchmark_plan() -> io::Result<()> {
     writeln!(out)
 }
 
+#[cfg(target_os = "linux")]
+fn measure_offline(reference_demo: &std::path::Path, run: &std::path::Path) -> io::Result<()> {
+    benchmark::runner::measure_offline(reference_demo, run)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn measure_offline(_reference_demo: &std::path::Path, _run: &std::path::Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process sampling requires Linux",
+    ))
+}
+
 fn main() -> iced::Result {
     let cli = Cli::parse();
     if cli.benchmark_plan {
@@ -106,6 +130,20 @@ fn main() -> iced::Result {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER))
         .init();
+
+    if let Some(paths) = cli.benchmark_measure {
+        let Ok([reference_demo, run]) = <[PathBuf; 2]>::try_from(paths) else {
+            unreachable!("clap requires exactly two diagnostic benchmark paths");
+        };
+        if let Err(error) = measure_offline(&reference_demo, &run) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Offline benchmark measurement failed: {error}"
+            );
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     if let Some(paths) = cli.benchmark_child {
         let Ok([reference_demo, cache]) = <[PathBuf; 2]>::try_from(paths) else {
@@ -183,6 +221,28 @@ fn run_ui(boot: impl Fn() -> (AppState, iced::Task<state::Message>) + 'static) -
 #[cfg(test)]
 mod cli_tests {
     use super::*;
+
+    #[test]
+    fn measurement_entry_point_rejects_live_profile_and_other_modes() {
+        let args = ["wa-desktop", "--benchmark-measure", "fixture", "fresh"];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            cli.benchmark_measure.unwrap(),
+            [PathBuf::from("fixture"), PathBuf::from("fresh")]
+        );
+        assert!(Cli::try_parse_from(&args[..3]).is_err());
+        for conflicting in [
+            ["--benchmark-child", "fixture", "cache"].as_slice(),
+            &["--benchmark-plan"],
+            &["--data-dir=live-profile"],
+            &["--demo-pairing"],
+            &["https://wa.me/15550001111"],
+        ] {
+            assert!(
+                Cli::try_parse_from(args.into_iter().chain(conflicting.iter().copied())).is_err()
+            );
+        }
+    }
 
     #[test]
     fn benchmark_child_requires_both_paths_and_rejects_live_or_demo_options() {

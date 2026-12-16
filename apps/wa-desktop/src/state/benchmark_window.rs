@@ -193,13 +193,14 @@ impl AppState {
             return iced::exit();
         }
         // A completed workload is not proof of frame presentation or parity.
-        if !self.finish_benchmark_marks(now) {
-            return iced::exit();
-        }
         log::info!(
             "Offline benchmark restored window settled: elapsed_ms={}",
             elapsed.as_millis()
         );
+        // Write the terminal mark last: the external sampler can now stop this child.
+        if !self.finish_benchmark_marks(now) {
+            return iced::exit();
+        }
         Task::none()
     }
 }
