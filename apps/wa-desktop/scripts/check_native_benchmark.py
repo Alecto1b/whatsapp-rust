@@ -140,8 +140,21 @@ with logfile.open("wb") as log:
                     print(hit[0], down[0], up[0], sep="\n")
                 records = [json.loads(line) for line in marks.read_text().splitlines()]
                 expected = {"event": "start", "window": [1280, 800], "source": "iced_redraw"}
-                if records != [expected]:
-                    raise SystemExit(f"Unexpected smoke-only mark stream: {records!r}")
+                expected_phases = [
+                    ("settle", 0), ("scroll", 10_000), ("churn", 44_000),
+                    ("picker", 74_600), ("search", 92_200),
+                    ("minimized", 111_700), ("settle-again", 120_700),
+                ]
+                if len(records) != 8 or records[0] != expected:
+                    raise SystemExit(f"Unexpected diagnostic phase stream: {records!r}")
+                for mark, (name, due) in zip(records[1:], expected_phases, strict=True):
+                    at = mark.get("elapsed_ms")
+                    if (
+                        mark != {"event": "phase", "phase": name, "elapsed_ms": at}
+                        or type(at) is not int or not due <= at <= due + 500
+                    ):
+                        raise SystemExit(f"Unexpected diagnostic phase observation: {mark!r}")
+                    print(f"Diagnostic phase: {name}, elapsed_ms={at}")
                 phases = observed_scroll_phases(raw_log)
                 observed = [phase.groups() for phase in phases]
                 if observed != EXPECTED_SCROLL_PHASES or phases[-1].end() > switch:

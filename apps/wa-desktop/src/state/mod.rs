@@ -1,6 +1,7 @@
 pub mod account;
 pub mod attach_preview;
 pub mod audio_devices;
+mod benchmark_marks;
 pub mod benchmark_scroll;
 mod benchmark_search;
 mod benchmark_window;
@@ -273,6 +274,7 @@ pub enum Message {
     BackendEvent(Box<BackendEvent>),
     WindowResized(f32, f32),
     BenchmarkFirstRedraw,
+    BenchmarkPhaseTick,
     BenchmarkChurnTick,
     BenchmarkScroll(benchmark_scroll::ScrollAction),
     BenchmarkScrollTick,
@@ -401,6 +403,7 @@ pub struct AppState {
     pub window_height: f32,
     offline_benchmark: bool,
     benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
+    benchmark_marks: Option<benchmark_marks::Marks>,
     benchmark_churn: Option<BenchmarkChurn>,
     benchmark_page_turn: Option<benchmark_scroll::PageTurn>,
     benchmark_scroll_driver: Option<benchmark_scroll::ScrollDriver>,
@@ -673,6 +676,7 @@ impl AppState {
         let mut state = Self {
             offline_benchmark,
             benchmark_first_redraw: None,
+            benchmark_marks: None,
             benchmark_churn: None,
             benchmark_page_turn: None,
             benchmark_scroll_driver: None,
@@ -1504,17 +1508,28 @@ impl AppState {
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::BenchmarkFirstRedraw => {
-                if let Some((marks, initial_chat)) = self.benchmark_first_redraw.take() {
+                if let Some((mut marks, initial_chat)) = self.benchmark_first_redraw.take() {
                     let epoch = Instant::now();
                     if let Err(error) =
-                        self.complete_benchmark_first_redraw(marks, initial_chat.clone())
+                        self.complete_benchmark_first_redraw(&mut marks, initial_chat.clone())
                     {
                         log::error!("Could not start the offline benchmark tour: {error}");
                         return iced::exit();
                     }
-                    return self.start_benchmark_churn(epoch, &initial_chat);
+                    let (marks, phase) = match benchmark_marks::Marks::start(marks, epoch) {
+                        Ok(started) => started,
+                        Err(error) => {
+                            log::error!(
+                                "Could not start offline benchmark phase telemetry: {error}"
+                            );
+                            return iced::exit();
+                        }
+                    };
+                    self.benchmark_marks = Some(marks);
+                    return Task::batch([self.start_benchmark_churn(epoch, &initial_chat), phase]);
                 }
             }
+            Message::BenchmarkPhaseTick => return self.advance_benchmark_phase(Instant::now()),
             Message::BenchmarkChurnTick => return self.advance_benchmark_churn(Instant::now()),
             Message::BenchmarkScroll(action) => {
                 return self.benchmark_scroll_action(action, Instant::now());
