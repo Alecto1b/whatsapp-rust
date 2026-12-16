@@ -49,6 +49,13 @@ impl Marks {
         self.append(file)
     }
 
+    fn require_clean_end(&self, has_more_marks: bool) -> io::Result<()> {
+        if has_more_marks || !self.partial.is_empty() {
+            return Err(invalid("unexpected telemetry after benchmark end"));
+        }
+        Ok(())
+    }
+
     fn append(&mut self, source: impl Read) -> io::Result<Vec<Value>> {
         let limit = MAX_MARKS_BYTES.saturating_sub(self.offset);
         let read = source.take(limit + 1).read_to_end(&mut self.partial)? as u64;
@@ -108,7 +115,8 @@ pub fn measure(
             ));
         }
         let mut boundary_sample = false;
-        for mark in marks.next(marks_path)? {
+        let mut batch_marks = marks.next(marks_path)?.into_iter().peekable();
+        while let Some(mark) = batch_marks.next() {
             match mark["event"].as_str() {
                 Some("start") if recorder.startup.is_none() => {
                     recorder.startup = Some(before.elapsed());
@@ -153,6 +161,7 @@ pub fn measure(
                     recorder.frames.insert(expected.name.to_owned(), mark);
                 }
                 Some("end") => {
+                    marks.require_clean_end(batch_marks.peek().is_some())?;
                     let last = Plan::ZEUS.phases.len() - 1;
                     if phase != Some(last) || boundary_sample {
                         return Err(invalid(
@@ -215,6 +224,27 @@ mod tests {
         assert_eq!(result[0]["event"], "phase");
         assert_eq!(result[1]["event"], "start");
         assert!(reader.append(&b""[..]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn complete_or_partial_telemetry_after_end_invalidates_the_run() {
+        let mut reader = Marks::default();
+        let complete = reader
+            .append(&b"{\"event\":\"end\"}\n{\"event\":\"failed\"}\n"[..])
+            .unwrap();
+        assert!(reader.require_clean_end(complete.len() > 1).is_err());
+
+        let mut reader = Marks::default();
+        let complete = reader
+            .append(&b"{\"event\":\"end\"}\n{\"event\""[..])
+            .unwrap();
+        assert_eq!(complete.len(), 1);
+        assert!(reader.require_clean_end(false).is_err());
+
+        let mut reader = Marks::default();
+        let complete = reader.append(&b"{\"event\":\"end\"}\n"[..]).unwrap();
+        assert_eq!(complete.len(), 1);
+        assert!(reader.require_clean_end(false).is_ok());
     }
 
     #[test]
