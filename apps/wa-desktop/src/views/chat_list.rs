@@ -21,6 +21,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding};
 
 pub(crate) const BENCHMARK_SEARCH_RESULTS_ID: &str = "benchmark-search-results";
+pub(crate) const BENCHMARK_SEARCH_FIRST_ID: &str = "benchmark-search-first";
+pub(crate) const BENCHMARK_SEARCH_LAST_ID: &str = "benchmark-search-last";
 
 const CHEVRON_SIZE: f32 = 20.0;
 const CHEVRON_BOTTOM_INSET: f32 = 14.0;
@@ -157,7 +159,8 @@ fn benchmark_search_results<'a>(
             .size(typography::CHAT_TITLE)
             .color(p.text_primary)
     ];
-    for message in messages {
+    let last_index = messages.len().saturating_sub(1);
+    for (index, message) in messages.into_iter().enumerate() {
         let body = match &message.content {
             MessageContent::Text(body) | MessageContent::Link { text: body, .. } => body,
             MessageContent::Media {
@@ -171,14 +174,20 @@ fn benchmark_search_results<'a>(
             .iter()
             .find(|chat| chat.id == message.chat_id)
             .map_or(message.chat_id.as_str(), |chat| chat.title.as_ref());
-        rows = rows.push(
-            container(column![
-                ellipsis(title, typography::CHAT_TITLE, p.text_primary),
-                ellipsis(body, typography::CHAT_PREVIEW, p.text_secondary),
-            ])
-            .width(Length::Fill)
-            .padding(Padding::from([spacing::SM, spacing::XS])),
-        );
+        let row = container(column![
+            ellipsis(title, typography::CHAT_TITLE, p.text_primary),
+            ellipsis(body, typography::CHAT_PREVIEW, p.text_secondary),
+        ])
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::SM, spacing::XS]));
+        let row = if index == 0 {
+            row.id(BENCHMARK_SEARCH_FIRST_ID)
+        } else if index == last_index {
+            row.id(BENCHMARK_SEARCH_LAST_ID)
+        } else {
+            row
+        };
+        rows = rows.push(row);
     }
     scrollable(
         rows.spacing(spacing::XS)

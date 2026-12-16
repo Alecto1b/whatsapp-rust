@@ -3433,6 +3433,67 @@ mod tests {
     }
 
     #[test]
+    fn benchmark_sidebar_types_and_scrolls_each_real_result_list() {
+        use crate::views::chat_list::{
+            BENCHMARK_SEARCH_FIRST_ID, BENCHMARK_SEARCH_LAST_ID, BENCHMARK_SEARCH_RESULTS_ID, view,
+        };
+        use iced::mouse::{Event as MouseEvent, ScrollDelta};
+        use iced::widget::Id;
+
+        let cache = std::path::Path::new("disposable-benchmark-search-layout");
+        let dataset = demo_seed::core_benchmark_dataset(cache, 1_704_067_200_000, &[]);
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        for query in crate::benchmark::Plan::ZEUS.search_queries {
+            for character in query.chars() {
+                let mut ui = iced_test::simulator(view(&state));
+                ui.click(Id::new(CHAT_SEARCH_ID))
+                    .expect("visible search input");
+                let _ = ui.typewrite(&character.to_string());
+                for message in ui.into_messages().collect::<Vec<_>>() {
+                    let _ = state.update(message);
+                }
+            }
+            assert_eq!(state.search_query, query);
+            let (total, _) = state.benchmark_sidebar_matches().unwrap();
+            let viewport_id = Id::new(BENCHMARK_SEARCH_RESULTS_ID);
+            let first = Id::new(BENCHMARK_SEARCH_FIRST_ID);
+            let last = Id::new(BENCHMARK_SEARCH_LAST_ID);
+            let mut ui = iced_test::simulator(view(&state));
+            let heading = format!("{total} matching messages");
+            assert!(ui.find(heading.as_str()).is_ok());
+            let viewport = ui
+                .find(viewport_id.clone())
+                .expect("scrollable result list");
+            ui.click(first.clone())
+                .expect("first result starts visible");
+            assert!(ui.click(last.clone()).is_err());
+
+            // Apply real wheel messages to the result widget, not the chat
+            // timeline or a count of matches in the backing fixture.
+            for (wheel_y, shown, hidden) in [
+                (-12_000.0, last, first.clone()),
+                (12_000.0, first, Id::new(BENCHMARK_SEARCH_LAST_ID)),
+            ] {
+                ui.point_at(viewport.bounds().center());
+                let _ = ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled {
+                    delta: ScrollDelta::Pixels { x: 0.0, y: wheel_y },
+                })]);
+                ui.click(shown).expect("wheel reached the expected result");
+                assert!(ui.click(hidden).is_err());
+            }
+
+            drop(ui);
+            let _ = state.update(Message::SearchChatsChanged(String::new()));
+            let mut ui = iced_test::simulator(view(&state));
+            assert!(
+                ui.find(viewport_id).is_err(),
+                "clearing restores the chat list"
+            );
+        }
+    }
+
+    #[test]
     fn benchmark_picker_uses_local_fixture_stickers_without_a_session() {
         let dataset = demo_seed::build_demo_dataset();
         let initial_chat = dataset.initial_active_chat.clone();
