@@ -1694,6 +1694,9 @@ impl AppState {
         } else if self.forward.is_some() {
             self.forward = None;
         } else if self.edit_draft.is_some() {
+            if self.active_chat_id.is_some() {
+                return self.handle_edit(EditAction::Cancel);
+            }
             self.edit_draft = None;
         } else if self.drafts.poll.is_some()
             || self.drafts.event.is_some()
@@ -2258,12 +2261,23 @@ impl AppState {
             return;
         }
 
+        let command = BackendCommand::DownloadMedia {
+            chat_id: chat_id.clone(),
+            message_id: Arc::clone(&message_id),
+        };
+        // A command rejected before reaching the bridge cannot produce MediaFailed.
+        if !self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.try_send(command))
+        {
+            let error = "Couldn't start the download. Try again.";
+            self.media_hub_download_failed(&chat_id, message_id.as_ref(), error);
+            self.toast_error = Some(error.into());
+            return;
+        }
         self.with_chat_window(|win| {
             win.patch_media_downloading(&chat_id, message_id.as_ref());
-        });
-        self.send_backend(BackendCommand::DownloadMedia {
-            chat_id,
-            message_id,
         });
     }
 
@@ -2887,6 +2901,7 @@ impl AppState {
                 }
                 self.notify_incoming(&message);
             }
+            BackendEvent::LiveReactionReceived(reaction) => self.notify_reaction(&reaction),
             BackendEvent::AccountKindLoaded(kind) => self.account_kind = kind,
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {
@@ -3079,7 +3094,13 @@ impl AppState {
                 self.toast_error = Some(err.to_string());
             }
             BackendEvent::Feature(event) => self.handle_feature_event(*event),
-            BackendEvent::Call(event) => self.calls.apply(*event, wacore::time::now_millis()),
+            BackendEvent::Call(event) => {
+                let ringing = matches!(*event, crate::backend::calls::CallEvent::Incoming(_));
+                self.calls.apply(*event, wacore::time::now_millis());
+                if ringing {
+                    self.notify_incoming_call();
+                }
+            }
         }
     }
 }

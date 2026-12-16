@@ -412,6 +412,49 @@ mod tests {
     }
 
     #[test]
+    fn a_cold_voice_note_can_retry_when_the_download_command_is_rejected() {
+        let label = "playback_cold_voice_retry";
+        let (mut state, decoder) = with_fake_engine(label);
+        open(&mut state, CHAT_RUST_CORE);
+        let chat = state.active_chat_id.clone().expect("open chat");
+        let attachment = attachment_of(&mut state, RUST_CORE_VOICE);
+        attachment.local_path = None;
+        attachment.download_state = MediaDownloadState::RemoteAvailable;
+
+        state.demo_store = None;
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(label)).expect("backend");
+        drop(commands);
+        state.backend = Some(backend);
+
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert_eq!(
+            attachment_of(&mut state, RUST_CORE_VOICE).download_state,
+            MediaDownloadState::RemoteAvailable
+        );
+        assert!(state.toast_error.is_some());
+        assert!(state.playback.is_none());
+        assert!(!state.note_playback(RUST_CORE_VOICE).played);
+        assert!(decoder.opened().is_empty());
+
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(label)).expect("backend");
+        state.backend = Some(backend);
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(BackendCommand::DownloadMedia { chat_id, message_id })
+                if chat_id == chat && message_id.as_ref() == RUST_CORE_VOICE
+        ));
+        assert_eq!(
+            attachment_of(&mut state, RUST_CORE_VOICE).download_state,
+            MediaDownloadState::Downloading
+        );
+        assert!(!state.note_playback(RUST_CORE_VOICE).played);
+    }
+
+    #[test]
     fn a_file_missing_on_disk_falls_back_to_downloading_instead_of_an_error() {
         let mut state = demo_state("playback_missing_file");
         let decoder = FakeDecoder {

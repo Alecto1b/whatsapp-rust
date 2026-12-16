@@ -32,6 +32,7 @@ mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_download;
 mod media_hub;
 mod media_job;
 #[cfg(test)]
@@ -41,6 +42,7 @@ mod mute;
 mod names;
 mod older_history;
 mod own_photo;
+mod reaction_alert;
 mod read_receipts;
 mod send;
 mod session_end;
@@ -182,6 +184,7 @@ struct BridgeContext {
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
     media_sends: tokio::task::JoinSet<()>,
+    media_downloads: media_download::Downloads,
     photo_tasks: avatars::PhotoTasks,
     account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
@@ -212,6 +215,7 @@ impl BridgeContext {
             requested_avatars: Default::default(),
             pending_older_history: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
+            media_downloads: Default::default(),
             photo_tasks: Default::default(),
             account_kind_lookup: tokio::task::JoinSet::new(),
         }
@@ -371,6 +375,9 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        for key in self.media_downloads.drain_for_disconnect().await {
+            self.emit(key.failed("Disconnected"));
+        }
         self.account_kind_lookup.shutdown().await;
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
@@ -718,6 +725,8 @@ impl BridgeContext {
                             let store = self.store.clone();
                             let cid = chat_id.clone();
                             let tid = Arc::clone(&target_id);
+                            let alert = (inbound::alerts_user(&inbound.info) && !emoji.is_empty())
+                                .then(|| (chat_id.clone(), Arc::clone(&target_id), emoji.clone()));
                             if let Ok(Ok(reactions)) = tokio::task::spawn_blocking(move || {
                                 store.upsert_reaction(
                                     &cid,
@@ -735,6 +744,15 @@ impl BridgeContext {
                                     message_id: target_id,
                                     reactions,
                                 });
+                                if let Some((chat_id, target_id, emoji)) = alert {
+                                    self.alert_reaction(
+                                        chat_id,
+                                        target_id,
+                                        Arc::clone(&sender_name),
+                                        emoji,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         ExtractedProtoAction::Ignore => {}
@@ -1690,81 +1708,7 @@ impl BridgeContext {
             BackendCommand::DownloadMedia {
                 chat_id,
                 message_id,
-            } => {
-                let Some(ref client) = self.client else {
-                    self.emit(BackendEvent::MediaFailed {
-                        chat_id,
-                        message_id,
-                        error: "Not connected".to_string(),
-                    });
-                    return true;
-                };
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let mid = message_id.to_string();
-                let attachment = match tokio::task::spawn_blocking(move || {
-                    store.get_message_media_attachment(&cid, &mid)
-                })
-                .await
-                {
-                    Ok(Ok(Some(att))) => att,
-                    Ok(Ok(None)) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: "Attachment metadata not found".to_string(),
-                        });
-                        return true;
-                    }
-                    Ok(Err(err)) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                        return true;
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                        return true;
-                    }
-                };
-
-                match self
-                    .media_cache
-                    .download_attachment(client, &chat_id, message_id.as_ref(), &attachment)
-                    .await
-                {
-                    Ok(downloaded) => {
-                        let store = self.store.clone();
-                        let cid = chat_id.clone();
-                        let mid = Arc::clone(&message_id);
-                        let lp = downloaded.local_path.clone();
-                        let tp = downloaded.thumb_path.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            store.update_message_media_paths(&cid, mid.as_ref(), &lp, tp.as_deref())
-                        })
-                        .await;
-                        self.emit(BackendEvent::MediaReady {
-                            chat_id,
-                            message_id,
-                            local_path: downloaded.local_path,
-                            thumb_path: downloaded.thumb_path,
-                        });
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                    }
-                }
-            }
+            } => self.queue_media_download(chat_id, message_id),
             BackendCommand::MarkChatRead {
                 chat_id,
                 message_ids,
@@ -2076,6 +2020,12 @@ pub async fn run_bridge(
                         ctx.shutdown_bot().await;
                         break;
                     }
+                }
+            }
+            event = ctx.media_downloads.next(), if ctx.media_downloads.has_work() => {
+                if let Some(event) = event {
+                    let event = media_download::finish_download(ctx.store.clone(), event).await;
+                    ctx.emit(event);
                 }
             }
             answer = ctx.account_kind_lookup.join_next(), if !ctx.account_kind_lookup.is_empty() => {

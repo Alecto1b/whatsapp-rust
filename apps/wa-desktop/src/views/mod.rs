@@ -23,6 +23,7 @@ mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod notification_settings;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]
@@ -38,6 +39,8 @@ mod spinner;
 mod status_compose;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod text_layout_tests;
 mod video_viewer;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};

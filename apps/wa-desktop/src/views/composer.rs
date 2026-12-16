@@ -171,6 +171,15 @@ pub fn editor_binding(
             Some(Binding::Enter)
         };
     }
+    // Leave ordinary text paste in Iced; the app subscription separately checks for images.
+    if press.modifiers == iced::keyboard::Modifiers::COMMAND
+        && press
+            .key
+            .to_latin(press.physical_key)
+            .is_some_and(|key| key.eq_ignore_ascii_case(&'v'))
+    {
+        return Some(Binding::Paste);
+    }
     let shortcut = shortcut_for(&press.key, press.physical_key, press.modifiers);
     if shortcut.is_some_and(|shortcut| !shortcut.is_plain()) {
         return None;
