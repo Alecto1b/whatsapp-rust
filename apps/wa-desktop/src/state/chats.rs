@@ -230,6 +230,7 @@ impl AppState {
             | Popup::MessageMenu(_)
             | Popup::ReactionPicker(_)
             | Popup::Reactions(_)
+            | Popup::CallAudio
             | Popup::MediaHubSort
             | Popup::MediaHubItem(..) => {}
         }

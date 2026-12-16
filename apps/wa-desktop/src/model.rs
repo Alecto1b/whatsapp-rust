@@ -91,6 +91,8 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    /// The microphone and speaker menu of the call card.
+    CallAudio,
     MediaHubSort,
     MediaHubItem(ChatId, Arc<str>),
 }
@@ -156,6 +158,7 @@ pub enum SettingsPage {
     MediaUploadQuality,
     Notifications,
     Shortcuts,
+    AudioDevices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

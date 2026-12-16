@@ -1,5 +1,6 @@
 pub mod account;
 pub mod attach_preview;
+pub mod audio_devices;
 pub mod calls;
 pub mod chat_settings;
 mod chat_timer;
@@ -313,6 +314,7 @@ pub enum Message {
     ToggleStarMessage(Arc<str>),
     DownloadMedia(Arc<str>),
     TogglePlayback(Arc<str>),
+    SeekVoiceNote(Arc<str>, f32),
     CyclePlaybackSpeed,
     PlaybackProgress { session: u64, position_ms: u64 },
     PlaybackFinished { session: u64 },
@@ -369,6 +371,7 @@ pub enum Message {
     Account(AccountAction),
     Shortcut(Shortcut),
     Calls(CallsMessage),
+    AudioDevices(audio_devices::AudioDeviceAction),
     Video(VideoAction),
     MediaHub(media_hub::HubAction),
     Desktop(desktop::DesktopAction),
@@ -449,8 +452,10 @@ pub struct AppState {
     pub reaction_details: Option<reactions::ReactionDetails>,
     pub account: AccountState,
     pub calls: CallsModel,
+    pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
     played_notes: HashSet<Arc<str>>,
+    resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
     pub video: Option<VideoViewer>,
     video_decoder: VideoDecoder,
@@ -603,8 +608,9 @@ impl AppState {
         };
 
         let mut toast_error = None;
+        let audio = audio_devices::AudioDevices::system(config.demo_mode, &config.data_dir);
         let backend = match config.demo_mode {
-            DemoMode::Live => match BackendHandle::spawn(config.clone()) {
+            DemoMode::Live => match BackendHandle::spawn(config.clone(), audio.router().clone()) {
                 Ok(handle) => {
                     handle.send(BackendCommand::StartSession);
                     Some(handle)
@@ -654,7 +660,9 @@ impl AppState {
             }),
             playback: None,
             played_notes: HashSet::new(),
-            playback_engine: PlaybackEngine::system(),
+            resume_positions: HashMap::new(),
+            playback_engine: PlaybackEngine::system(audio.router().clone()),
+            audio,
             video: None,
             video_decoder: VideoDecoder::default(),
             video_sessions: 0,
@@ -1294,6 +1302,9 @@ impl AppState {
                 }
             }
             Message::TogglePlayback(message_id) => self.handle_toggle_playback(message_id),
+            Message::SeekVoiceNote(message_id, fraction) => {
+                self.seek_voice_note(message_id, fraction);
+            }
             Message::CyclePlaybackSpeed => self.handle_cycle_playback_speed(),
             Message::PlaybackProgress {
                 session,
@@ -1414,6 +1425,7 @@ impl AppState {
             Message::BenchmarkChurnTick => return self.advance_benchmark_churn(Instant::now()),
             Message::BenchmarkPickerTick => return self.advance_benchmark_picker(Instant::now()),
             Message::Calls(action) => self.handle_calls(action),
+            Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
         }
@@ -1460,6 +1472,7 @@ impl AppState {
         subs.push(iced::event::listen_with(shortcuts::from_event));
         subs.extend(self.desktop_subscriptions());
         subs.extend(self.call_ticks());
+        subs.extend(self.audio_device_subscriptions());
         if self.is_recording_voice() {
             subs.push(
                 iced::time::every(Duration::from_secs(1))
@@ -1709,7 +1722,7 @@ impl AppState {
         } else if self.camera != CameraState::Idle {
             self.release_capture();
         } else if self.dismiss_attach_preview() {
-        } else if self.is_recording_voice() {
+        } else if self.has_voice_draft() {
             self.cancel_voice();
         } else if self.selection.is_some() {
             self.selection = None;
@@ -2669,6 +2682,7 @@ impl AppState {
         self.handle_close_active_chat();
         self.stop_playback();
         self.played_notes.clear();
+        self.resume_positions.clear();
         self.warm.clear();
         self.reset_calls();
         if let Some(store) = &mut self.demo_store {
@@ -3096,7 +3110,7 @@ impl AppState {
             BackendEvent::Feature(event) => self.handle_feature_event(*event),
             BackendEvent::Call(event) => {
                 let ringing = matches!(*event, crate::backend::calls::CallEvent::Incoming(_));
-                self.calls.apply(*event, wacore::time::now_millis());
+                self.apply_call_event(*event);
                 if ringing {
                     self.notify_incoming_call();
                 }
