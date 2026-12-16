@@ -40,6 +40,22 @@ def selected_vulkan_cpu(raw_log):
         return adapter[0]
     return None
 
+def observed_scroll_phases(raw_log):
+    return list(re.finditer(
+        r"Adapted offline scroll observed (\S+) at "
+        r"(Settle|Check \{ sweep: [0-9]+ \}):[^\r\n]*",
+        raw_log,
+    ))
+
+
+EXPECTED_SCROLL_PHASES = [
+    ("bench-last", "Settle"),
+    ("bench-photo-000", "Check { sweep: 0 }"),
+    ("bench-last", "Check { sweep: 1 }"),
+    ("bench-photo-000", "Check { sweep: 2 }"),
+    ("bench-last", "Check { sweep: 3 }"),
+]
+
 logfile = run / "desktop.log"
 marks = run / "fixture-cache/desktop-benchmark-marks.jsonl"
 print(f"Diagnostic files: {run}", flush=True)
@@ -70,6 +86,12 @@ with logfile.open("wb") as log:
                 expected = {"event": "start", "window": [1280, 800], "source": "iced_redraw"}
                 if records != [expected]:
                     raise SystemExit(f"Unexpected smoke-only mark stream: {records!r}")
+                phases = observed_scroll_phases(raw_log)
+                observed = [phase.groups() for phase in phases]
+                if observed != EXPECTED_SCROLL_PHASES or phases[-1].end() > switch:
+                    raise SystemExit(f"Unexpected visible scroll sequence before churn.\n{raw_log[-6000:]}")
+                for phase in phases:
+                    print(phase[0])
                 if args.expect_cpu_vulkan:
                     if not adapter:
                         raise SystemExit(f"Native smoke did not verify the CPU Vulkan adapter.\n{raw_log[-6000:]}")
