@@ -15,12 +15,14 @@ use wacore::time::Instant;
 pub const BENCHMARK_SCROLL_ANCHOR_ID: &str = "benchmark-scroll-anchor";
 const POSITION_TOLERANCE: f32 = 1.0;
 const DRIVE_TICK: Duration = Duration::from_millis(16);
+const PAGE_HINT_RETRY_DELAY: Duration = Duration::from_millis(96);
 const TICK_GAP_DIAGNOSTIC_THRESHOLD: Duration = Duration::from_millis(24);
 const SETTLE_CHECK_LEAD_MS: u64 = 1_000;
 
 #[derive(Debug, Default)]
 pub(super) struct ScrollDriver {
     last_tick: Option<Instant>,
+    rejected_page_hint_at: Option<Instant>,
     settled: bool,
     checked_sweeps: u64,
     diagnostics: SweepDiagnostics,
@@ -36,6 +38,7 @@ struct SweepDiagnostics {
     scroll_commands: u64,
     requested_points: f64,
     page_wait_ticks: u64,
+    rejected_page_hints: u64,
     restored_pages: u64,
 }
 
@@ -295,6 +298,7 @@ impl AppState {
                         "Adapted offline scroll observed {anchor} at {cue:?}: elapsed={elapsed:?}, diagnostics={diagnostics:?}"
                     );
                     driver.diagnostics = SweepDiagnostics::default();
+                    driver.rejected_page_hint_at = None;
                     match cue {
                         DriveCue::Settle => driver.settled = true,
                         DriveCue::Check { .. } => driver.checked_sweeps += 1,
@@ -325,6 +329,16 @@ impl AppState {
         }
     }
 
+    fn reject_benchmark_page_hint(&mut self, now: Instant) {
+        if let Some(driver) = &mut self.benchmark_scroll_driver {
+            // A visibility event and a selector may see different layouts.
+            // Give normal scroll steps time to move the viewport instead of
+            // using the same cached hint to block every following tick.
+            driver.rejected_page_hint_at = Some(now);
+            driver.diagnostics.rejected_page_hints += 1;
+        }
+    }
+
     fn benchmark_sweep(&self, now: Instant) -> Option<(&ChatId, u128)> {
         let churn = self.benchmark_churn.as_ref()?;
         if churn.completed != 0 || self.active_chat_id.as_ref() != Some(&churn.initial_chat) {
@@ -341,7 +355,14 @@ impl AppState {
     }
 
     pub(super) fn queue_benchmark_page_turn(&mut self, anchor: Arc<str>, now: Instant) {
-        if self.benchmark_scroll_unverified || self.benchmark_page_turn.is_some() {
+        if self.benchmark_scroll_unverified
+            || self.benchmark_page_turn.is_some()
+            || self
+                .benchmark_scroll_driver
+                .as_ref()
+                .and_then(|driver| driver.rejected_page_hint_at)
+                .is_some_and(|at| now.saturating_duration_since(at) < PAGE_HINT_RETRY_DELAY)
+        {
             return;
         }
         let Some((chat_id, sweep)) = self.benchmark_sweep(now) else {
@@ -451,6 +472,15 @@ impl AppState {
                 self.benchmark_page_turn = Some(turn);
                 Task::none()
             }
+            (Phase::Before, observed) => {
+                self.reject_benchmark_page_hint(now);
+                log::debug!(
+                    "Offline benchmark rejected paging hint: anchor={}, sweep={}, measurement={observed:?}",
+                    turn.anchor,
+                    turn.sweep
+                );
+                Task::none()
+            }
             (Phase::After { viewport_y }, Some(Some(layout))) => {
                 let Some(offset) = layout.restore(viewport_y) else {
                     self.benchmark_scroll_unverified = true;
@@ -488,8 +518,13 @@ impl AppState {
                 Task::none()
             }
             _ => {
-                self.benchmark_scroll_unverified |= page_replaced;
-                log::warn!("Offline benchmark paging did not confirm the retained row");
+                self.benchmark_scroll_unverified = true;
+                log::warn!(
+                    "Offline benchmark paging lost the retained row: anchor={}, sweep={}, phase={:?}",
+                    turn.anchor,
+                    turn.sweep,
+                    turn.phase
+                );
                 Task::none()
             }
         }
@@ -823,6 +858,82 @@ mod tests {
         }
         assert_eq!(state.messages.first().unwrap().id, initial_first);
         assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");
+    }
+
+    #[test]
+    fn stale_edge_hint_does_not_starve_scroll_until_the_sweep_deadline() {
+        use super::super::BenchmarkChurn;
+        use crate::state::{
+            demo_seed,
+            floating_date::{TimelineAction, TimelineRow},
+        };
+        use iced::advanced::renderer::Headless;
+        use iced::widget::operation::RelativeOffset;
+        use iced_test::runtime::user_interface::Cache;
+
+        let path = std::path::Path::new("layout-only-benchmark-fixture");
+        let dataset = demo_seed::core_benchmark_dataset(path, 1_704_067_200_000, &[]);
+        let chat_id = dataset.initial_active_chat.clone();
+        let mut state = AppState::boot_benchmark_dataset(path, dataset, 0);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
+            .unwrap();
+        let edge = state.messages.first().unwrap().id.clone();
+        let epoch = Instant::now();
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: chat_id,
+            initial_anchor: Arc::from("bench-last"),
+            targets: Vec::new().into_iter(),
+            completed: 0,
+        });
+        let now = epoch + Duration::from_millis(10_100);
+        state.benchmark_scroll_driver = Some(ScrollDriver {
+            last_tick: Some(now),
+            settled: true,
+            ..ScrollDriver::default()
+        });
+
+        let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::theme::UI_FONT,
+            iced::Pixels(16.0),
+            None,
+        ))
+        .expect("headless renderer");
+        let (cache, _) = run_layout_operations(
+            &state,
+            &mut renderer,
+            Cache::default(),
+            operation::snap_to(TIMELINE_ID, RelativeOffset::START),
+            None,
+        );
+        state.observe_benchmark_scroll_edge(
+            TimelineAction::Shown(TimelineRow::Message(edge.clone())),
+            now,
+        );
+        let measure = state.take_benchmark_page_measure().unwrap();
+        let (_, evidence) = run_layout_operations(&state, &mut renderer, cache, measure, None);
+        let [Message::BenchmarkScroll(action)] =
+            <[Message; 1]>::try_from(evidence).expect("expected exactly one benchmark measurement")
+        else {
+            panic!("unexpected benchmark measurement");
+        };
+        assert!(matches!(&action, ScrollAction::Measured(_, observed)
+            if observed.is_none_or(|layout| !layout.visible())));
+        let _ = state.benchmark_scroll_action(action, now);
+        assert!(state.benchmark_page_turn.is_none());
+        assert!(!state.benchmark_scroll_unverified);
+        assert_eq!(state.messages.first().unwrap().id, edge);
+
+        let next = now + DRIVE_TICK;
+        let _ = state.tick_benchmark_scroll(next);
+        let driver = state.benchmark_scroll_driver.as_ref().unwrap();
+        assert_eq!(driver.diagnostics.rejected_page_hints, 1);
+        assert_eq!(driver.diagnostics.scroll_commands, 1);
+        assert!(state.benchmark_page_turn.is_none());
+
+        state.queue_benchmark_page_turn(edge, now + PAGE_HINT_RETRY_DELAY);
+        assert!(state.benchmark_page_turn.is_some());
     }
 
     #[test]
