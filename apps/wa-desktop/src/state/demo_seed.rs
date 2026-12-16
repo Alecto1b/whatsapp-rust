@@ -2606,7 +2606,9 @@ mod benchmark_dataset_tests {
         let expected_first = all[newest_start].id.clone();
         let older_start = newest_start.saturating_sub(ACTIVE_MESSAGE_WINDOW_LIMIT - 40);
         let older_first = all[older_start].id.clone();
-        let older_last = all[older_start + ACTIVE_MESSAGE_WINDOW_LIMIT - 1].id.clone();
+        let older_last = all[older_start + ACTIVE_MESSAGE_WINDOW_LIMIT - 1]
+            .id
+            .clone();
         let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
         state
             .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
