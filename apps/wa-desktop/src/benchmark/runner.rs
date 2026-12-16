@@ -14,7 +14,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use wacore::time::Instant;
+use wacore::time::{Instant, now_utc};
 
 const POLL: Duration = Duration::from_millis(250);
 const MAX_MARKS_BYTES: u64 = 2 * 1024 * 1024;
@@ -122,7 +122,9 @@ pub fn measure_offline(reference_demo: &Path, run: &Path) -> io::Result<()> {
             run: 1,
             commit: option_env!("GITHUB_SHA").unwrap_or("unknown").into(),
             changes: "adapted workload; not a parity claim".into(),
-            started: chrono::Utc::now().to_rfc3339(),
+            started: chrono::DateTime::from_timestamp_millis(now_utc().as_millis())
+                .ok_or_else(|| invalid("invalid benchmark wall clock"))?
+                .to_rfc3339(),
             os: std::env::consts::OS.into(),
             hardware: Value::Null,
             power: Value::Null,
