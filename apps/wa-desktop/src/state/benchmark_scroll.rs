@@ -636,6 +636,10 @@ mod tests {
         ))
         .expect("headless renderer");
         let mut cache = Cache::default();
+        // Iced's redraw event takes a native instant. The benchmark clock
+        // below still uses the portable clock and advances independently.
+        #[expect(clippy::disallowed_methods)]
+        let redraw_at = iced::time::Instant::now();
 
         for (toward_oldest, ms, snap) in [
             (true, 10_000, RelativeOffset::END),
@@ -653,7 +657,7 @@ mod tests {
                 &mut renderer,
                 cache,
                 operation::snap_to(TIMELINE_ID, snap),
-                Some(iced::time::Instant::now()),
+                Some(redraw_at + Duration::from_millis(ms)),
             );
             cache = next_cache;
             assert!(
