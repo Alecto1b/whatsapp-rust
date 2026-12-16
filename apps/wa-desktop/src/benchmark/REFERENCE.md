@@ -42,7 +42,7 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
 ## Scroll and search blockers
 
 - The photo chat contains both transcript anchors (`bench-photo-000` and
-  `bench-last`). WA initially renders a bounded 120-message window. Its
+  `bench-last`). WA initially loads 18 demo messages, with a 120-message active window cap. Its
   ordinary transcript scroll does not activate the separate **Load older
   messages** button. Reaching the top of the local page is not reaching the
   oldest fixture message, and loading older pages can evict the newest row.

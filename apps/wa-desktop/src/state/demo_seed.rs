@@ -57,14 +57,24 @@ pub struct DemoDataset {
 
 impl DemoStore {
     pub fn initial_page(&self, chat_id: &ChatId) -> (Vec<UiMessage>, bool) {
-        let Some(all) = self.messages_by_chat.get(chat_id) else {
-            return (Vec::new(), false);
-        };
-        if all.len() <= DEMO_INITIAL_PAGE_SIZE {
-            return (all.clone(), false);
+        let end = self.messages_by_chat.get(chat_id).map_or(0, Vec::len);
+        let start = end.saturating_sub(DEMO_INITIAL_PAGE_SIZE);
+        self.bounded_page(chat_id, start..end).unwrap_or_default()
+    }
+
+    /// Read exactly one window from the chronologically ordered demo store.
+    /// Never silently clamp an invalid request or clone the whole transcript.
+    pub(super) fn bounded_page(
+        &self,
+        chat_id: &ChatId,
+        range: std::ops::Range<usize>,
+    ) -> Option<(Vec<UiMessage>, bool)> {
+        if range.len() > crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT {
+            return None;
         }
-        let start = all.len() - DEMO_INITIAL_PAGE_SIZE;
-        (all[start..].to_vec(), true)
+        let has_older = range.start > 0;
+        let rows = self.messages_by_chat.get(chat_id)?.get(range)?;
+        Some((rows.to_vec(), has_older))
     }
 
     pub fn older_page(
@@ -2507,6 +2517,48 @@ mod benchmark_dataset_tests {
         };
         assert!(attachment.thumbnail.is_some() && attachment.thumb_path.is_none());
         assert_eq!(attachment.local_path, Some(cache.join("photo-000.jpg")));
+    }
+
+    #[test]
+    fn bounded_benchmark_pages_preserve_message_ids_in_both_directions() {
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::chat_window::ChatWindow;
+
+        let dataset = core_benchmark_dataset(Path::new("test-benchmark-cache"), 0, &[]);
+        let chat_id = &dataset.initial_active_chat;
+        let all = &dataset.store.messages_by_chat[chat_id];
+        let limit = ACTIVE_MESSAGE_WINDOW_LIMIT;
+        let latest = all.len() - limit;
+        let mut window = ChatWindow::new(limit);
+        window.switch_chat(Some(chat_id.clone()));
+
+        assert_eq!(dataset.initial_messages.len(), DEMO_INITIAL_PAGE_SIZE);
+        assert!(dataset.store.bounded_page(chat_id, 0..limit + 1).is_none());
+        assert!(
+            dataset
+                .store
+                .bounded_page(chat_id, all.len()..all.len() + 1)
+                .is_none()
+        );
+
+        let mut starts = vec![latest];
+        while let Some(start) = starts.last().copied().filter(|&start| start != 0) {
+            starts.push(start.saturating_sub(limit - 40));
+        }
+        for start in starts.iter().chain(starts.iter().rev().skip(1)).copied() {
+            let (rows, has_older) = dataset
+                .store
+                .bounded_page(chat_id, start..start + limit)
+                .unwrap();
+            assert!(window.load_page(chat_id, rows, has_older, false));
+            assert_eq!(window.len(), limit);
+            assert_eq!(window.has_more_local(), start != 0);
+            assert_eq!(window.oldest_message().unwrap().id, all[start].id);
+            assert_eq!(
+                window.newest_message().unwrap().id,
+                all[start + limit - 1].id
+            );
+        }
     }
 
     #[test]
