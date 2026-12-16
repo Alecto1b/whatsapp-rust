@@ -47,6 +47,8 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          # Winit loads the X11 keyboard library dynamically at window startup.
+          sudo apt-get install -y libxkbcommon-x11-0
           fixture="$RUNNER_TEMP/wa-benchmark-reference"
           mkdir -p "$fixture"/{photos,videos,stickers}
           source=https://raw.githubusercontent.com/ItIsNotKeshav/Zeus/e2d891dae31529761701bbf7aa117daa915411b0/assets/demo
