@@ -575,6 +575,14 @@ impl AppState {
         now: i64,
     ) -> std::io::Result<Self> {
         let dataset = demo_seed::build_core_benchmark_dataset(reference_demo, cache, now)?;
+        // Confirm workload input before first redraw, not a completed UI phase.
+        for query in crate::benchmark::Plan::ZEUS.search_queries {
+            let (total, rows) = dataset.store.benchmark_search_bodies(query, 64);
+            log::info!(
+                "Offline benchmark search fixture only: {query:?}, {total} body matches, {} retained",
+                rows.len()
+            );
+        }
         let initial_chat = dataset.initial_active_chat.clone();
         let mut state = Self::boot_benchmark_dataset(cache, dataset, now);
         let marks = std::fs::File::create_new(cache.join("desktop-benchmark-marks.jsonl"))?;

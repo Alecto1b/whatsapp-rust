@@ -6,7 +6,8 @@ use crate::model::{
     ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
 };
 use chrono::Timelike;
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const DEMO_SELF_JID: &str = "15550100000@s.whatsapp.net";
@@ -156,6 +157,50 @@ impl DemoStore {
             .take(limit)
             .cloned()
             .collect()
+    }
+
+    /// Find message bodies across the offline fixture, independent of the
+    /// selected chat and its currently loaded page. Ranking is stable even if
+    /// two chats share a timestamp. Only the requested top entries are kept.
+    pub(super) fn benchmark_search_bodies(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> (usize, Vec<&UiMessage>) {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return (0, Vec::new());
+        }
+
+        let mut total = 0;
+        let mut newest = BTreeMap::new();
+        for msg in self.messages_by_chat.values().flatten() {
+            let body = match &msg.content {
+                MessageContent::Text(body) | MessageContent::Link { text: body, .. } => body,
+                MessageContent::Media {
+                    caption: Some(body),
+                    ..
+                } => body,
+                _ => continue,
+            };
+            if !body.to_lowercase().contains(&needle) {
+                continue;
+            }
+            total += 1;
+            if limit == 0 {
+                continue;
+            }
+            let key = (
+                Reverse(msg.timestamp),
+                msg.chat_id.as_str(),
+                msg.id.as_ref(),
+            );
+            newest.insert(key, msg);
+            if newest.len() > limit {
+                let _ = newest.pop_last();
+            }
+        }
+        (total, newest.into_values().collect())
     }
 
     pub fn next_message_id(&mut self) -> Arc<str> {
@@ -2534,6 +2579,54 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
 mod benchmark_dataset_tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn cross_chat_body_results_are_bounded_and_ranked_stably() {
+        let mut dataset =
+            core_benchmark_dataset(Path::new("offline-search-fixture"), 1_704_067_200_000, &[]);
+        let store = &mut dataset.store;
+        for query in crate::benchmark::Plan::ZEUS.search_queries {
+            let (total, rows) = store.benchmark_search_bodies(query, 64);
+            let upper = query.to_uppercase();
+            let (limited_total, top) = store.benchmark_search_bodies(&upper, 5);
+            assert_eq!(total, limited_total);
+            assert!(total > 5);
+            assert_eq!(rows.len(), total.min(64));
+            assert_eq!(top.len(), 5);
+            assert!(
+                top.iter()
+                    .zip(&rows)
+                    .all(|(small, large)| small.id == large.id)
+            );
+            let chats: HashSet<_> = rows.iter().map(|row| &row.chat_id).collect();
+            assert!(chats.len() > 1);
+            assert!(rows.windows(2).all(|pair| {
+                (
+                    Reverse(pair[0].timestamp),
+                    pair[0].chat_id.as_str(),
+                    pair[0].id.as_ref(),
+                ) <= (
+                    Reverse(pair[1].timestamp),
+                    pair[1].chat_id.as_str(),
+                    pair[1].id.as_ref(),
+                )
+            }));
+            assert_eq!(store.benchmark_search_bodies(query, 0).0, total);
+        }
+        let one = store
+            .messages_by_chat
+            .values_mut()
+            .find_map(|chat| chat.first_mut())
+            .unwrap();
+        one.sender_name = Arc::from("benchmark-only-sender-not-a-body");
+        assert_eq!(
+            store
+                .benchmark_search_bodies("benchmark-only-sender-not-a-body", 5)
+                .0,
+            0
+        );
+        assert!(store.benchmark_search_bodies("   ", 5).1.is_empty());
+    }
 
     #[test]
     fn benchmark_previews_are_bounded_without_replacing_the_photo_source() {
