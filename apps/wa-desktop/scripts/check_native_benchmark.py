@@ -1,4 +1,4 @@
-"""Check the adapted, offline native GUI through visible search results, not parity."""
+"""Check the adapted, offline native GUI through native window restore, not parity."""
 import argparse
 import json
 import os
@@ -84,7 +84,20 @@ with logfile.open("wb") as log:
             search_done = raw_log.find(
                 "Offline benchmark verified three visible search result lists, both scroll directions and cleared the queries"
             )
-            if 0 <= switch < picker < search_done and marks.is_file():
+            window = list(re.finditer(
+                r"Offline benchmark native window state: minimized=(true|false), elapsed_ms=([0-9]+)",
+                raw_log,
+            ))
+            if 0 <= switch < picker < search_done and len(window) >= 2 and marks.is_file():
+                if (
+                    [event[1] for event in window] != ["true", "false"]
+                    or window[0].start() < search_done
+                    or not 113_200 <= int(window[0][2]) < 121_700
+                    or not 122_200 <= int(window[1][2]) < 123_500
+                ):
+                    raise SystemExit(f"Unexpected native window state sequence.\n{raw_log[-6000:]}")
+                for event in window:
+                    print(event[0])
                 search = list(re.finditer(
                     r"Offline benchmark visible search results: ([a-z]+), ([1-9][0-9]*) matches",
                     raw_log,
@@ -126,7 +139,7 @@ with logfile.open("wb") as log:
                     if not adapter:
                         raise SystemExit(f"Native smoke did not verify the CPU Vulkan adapter.\n{raw_log[-6000:]}")
                     print(adapter)
-                print("Native first redraw, adapted scroll and visible search gates passed; 50 chats and 24 picker cues dispatched.")
+                print("Native first redraw, adapted scroll, visible search and window manager gates passed; 50 chats and 24 picker cues dispatched.")
                 print("Complete tour, frame throughput, and comparison metrics are not verified.")
                 break
             if time.monotonic() >= deadline:

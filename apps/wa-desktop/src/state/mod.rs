@@ -3,6 +3,7 @@ pub mod attach_preview;
 pub mod audio_devices;
 pub mod benchmark_scroll;
 mod benchmark_search;
+mod benchmark_window;
 pub mod calls;
 pub mod chat_settings;
 mod chat_timer;
@@ -279,6 +280,8 @@ pub enum Message {
     BenchmarkSearchTick,
     BenchmarkSearchObserved(usize, usize, bool),
     BenchmarkSearchWheelObserved(usize, bool, bool),
+    BenchmarkWindowTick,
+    BenchmarkWindowObserved(bool, Option<bool>),
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -402,6 +405,7 @@ pub struct AppState {
     benchmark_scroll_unverified: bool,
     benchmark_picker: Option<BenchmarkPicker>,
     benchmark_search: Option<benchmark_search::Driver>,
+    benchmark_window: Option<benchmark_window::Driver>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -673,6 +677,7 @@ impl AppState {
             benchmark_scroll_unverified: false,
             benchmark_picker: None,
             benchmark_search: None,
+            benchmark_window: None,
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
@@ -1520,6 +1525,10 @@ impl AppState {
             }
             Message::BenchmarkSearchWheelObserved(round, returned, verified) => {
                 return self.observe_benchmark_search_wheel(round, returned, verified);
+            }
+            Message::BenchmarkWindowTick => return self.advance_benchmark_window(Instant::now()),
+            Message::BenchmarkWindowObserved(expected, minimized) => {
+                return self.observe_benchmark_window(expected, minimized, Instant::now());
             }
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),

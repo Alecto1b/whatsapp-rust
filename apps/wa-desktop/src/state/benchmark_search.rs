@@ -187,7 +187,9 @@ impl AppState {
                 log::info!(
                     "Offline benchmark verified three visible search result lists, both scroll directions and cleared the queries"
                 );
-                return action;
+                let (window, next) = super::benchmark_window::Driver::start(search.epoch);
+                self.benchmark_window = Some(window);
+                return action.chain(next);
             }
         }
         search.wheel_through = Duration::ZERO;
