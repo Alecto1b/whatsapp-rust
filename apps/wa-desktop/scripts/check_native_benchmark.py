@@ -71,6 +71,17 @@ def verify_diagnostic(report, expected_phases, expected_checks):
     phases = report.get("phases", [])
     if [p.get("name") for p in phases] != [name for name, _ in expected_phases]:
         raise SystemExit("Diagnostic report did not include the seven phases in order")
+    def describe_sample(row):
+        def part(key):
+            value = row[key]
+            return "n/a" if value is None else f"{value:.2f}"
+
+        return (
+            f"PSS={row['mb']:.2f} MB, RSS={row['other_mb']:.2f} MB "
+            f"(PSS anonymous={part('pss_anon_mb')}, file={part('pss_file_mb')}, "
+            f"shared={part('pss_shmem_mb')} MB, t={row['t']:.2f}s)"
+        )
+
     last_t = 0
     count = 0
     for phase in phases:
@@ -84,9 +95,25 @@ def verify_diagnostic(report, expected_phases, expected_checks):
                 and finite_positive(pss) and finite_positive(rss) and pss <= rss
             ):
                 raise SystemExit(f"Invalid process sample: {row!r}")
+            split_keys = ("pss_anon_mb", "pss_file_mb", "pss_shmem_mb")
+            if not all(
+                key in row and (
+                    row[key] is None
+                    or type(row[key]) in (float, int)
+                    and math.isfinite(row[key]) and 0 <= row[key] <= pss
+                )
+                for key in split_keys
+            ):
+                raise SystemExit(f"Invalid PSS category: {row!r}")
             last_t = t
         count += len(samples)
-        print(f"Diagnostic {phase['name']}: {len(samples)} samples; end PSS={pss:.2f} MB, RSS={rss:.2f} MB")
+        peak = max(samples, key=lambda row: row["mb"])
+        if phase.get("max_mb") != peak["mb"]:
+            raise SystemExit(f"Phase peak does not match process samples: {phase['name']}")
+        print(
+            f"Diagnostic {phase['name']}: {len(samples)} samples; "
+            f"peak {describe_sample(peak)}; end {describe_sample(samples[-1])}"
+        )
     if report.get("settled_mb") != phases[-1]["end"]["mb"]:
         raise SystemExit("Final idle PSS does not match the last phase boundary")
     print(f"Diagnostic only: {count} real Linux process samples; no frame or parity result.")

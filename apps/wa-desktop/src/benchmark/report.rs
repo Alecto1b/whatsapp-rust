@@ -35,6 +35,11 @@ pub struct Point {
     t: f64,
     mb: f64,
     other_mb: f64,
+    // Optional Linux process categories. They do not assign memory ownership
+    // to a component like the app, driver, or decoder.
+    pss_anon_mb: Option<f64>,
+    pss_file_mb: Option<f64>,
+    pss_shmem_mb: Option<f64>,
     cpu_pct: Option<f64>,
     gpu_pct: Option<f64>,
 }
@@ -150,6 +155,9 @@ impl Recorder {
                             t: at.as_secs_f64(),
                             mb: mb(sample.pss_bytes),
                             other_mb: mb(sample.rss_bytes),
+                            pss_anon_mb: sample.pss_anon_bytes.map(mb),
+                            pss_file_mb: sample.pss_file_bytes.map(mb),
+                            pss_shmem_mb: sample.pss_shmem_bytes.map(mb),
                             cpu_pct: pct,
                             gpu_pct: sample.gpu_3d_pct,
                         }
@@ -291,6 +299,9 @@ mod tests {
     fn reading(cpu_time_ms: f64) -> Sample {
         Sample {
             pss_bytes: 5_000_000,
+            pss_anon_bytes: Some(4_000_000),
+            pss_file_bytes: Some(1_000_000),
+            pss_shmem_bytes: None,
             rss_bytes: 7_000_000,
             peak_rss_bytes: None,
             cpu_time_ms,
@@ -313,6 +324,9 @@ mod tests {
         assert_eq!(r["status"], "invalid");
         assert_eq!(r["reason"], "not all phases ended");
         assert!(r["phases"][0]["end"]["gpu_pct"].is_null());
+        assert_eq!(r["phases"][0]["end"]["pss_anon_mb"], 4.0);
+        assert_eq!(r["phases"][0]["end"]["pss_file_mb"], 1.0);
+        assert!(r["phases"][0]["end"]["pss_shmem_mb"].is_null());
         assert!(r["startup_ms"].is_null());
     }
 

@@ -10,6 +10,9 @@ use wacore::time::Instant;
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Sample {
     pub pss_bytes: u64,
+    pub pss_anon_bytes: Option<u64>,
+    pub pss_file_bytes: Option<u64>,
+    pub pss_shmem_bytes: Option<u64>,
     pub rss_bytes: u64,
     pub peak_rss_bytes: Option<u64>,
     pub cpu_time_ms: f64,
@@ -63,6 +66,9 @@ impl Probe {
         })?;
         Ok(Sample {
             pss_bytes: required(kib_field(&mem, "Pss:"), "missing process PSS")?,
+            pss_anon_bytes: kib_field(&mem, "Pss_Anon:"),
+            pss_file_bytes: kib_field(&mem, "Pss_File:"),
+            pss_shmem_bytes: kib_field(&mem, "Pss_Shmem:"),
             rss_bytes: required(kib_field(&mem, "Rss:"), "missing process RSS")?,
             peak_rss_bytes: status.and_then(|s| kib_field(&s, "VmHWM:")),
             cpu_time_ms: cpu as f64 * 1000.0 / ticks as f64,
@@ -159,7 +165,12 @@ mod tests {
         let stat = "42 (a b ) name) S 0 0 0 0 0 0 0 0 0 0 41 32";
         assert_eq!(cpu_ticks(stat), Some(73));
         assert_eq!(cpu_ticks("42 (broken) S 0"), None);
-        assert_eq!(kib_field("Pss: 14 kB", "Pss:"), Some(14 * 1024));
+        let rollup = "Pss: 14 kB\nPss_Anon: 10 kB\nPss_File: 4 kB\nPss_Shmem: 0 kB";
+        assert_eq!(kib_field(rollup, "Pss:"), Some(14 * 1024));
+        assert_eq!(kib_field(rollup, "Pss_Anon:"), Some(10 * 1024));
+        assert_eq!(kib_field(rollup, "Pss_File:"), Some(4 * 1024));
+        assert_eq!(kib_field(rollup, "Pss_Shmem:"), Some(0));
+        assert_eq!(kib_field("Pss: 14 kB", "Pss_Shmem:"), None);
         assert_eq!(kib_field("Pss: 14 KiB", "Pss:"), None);
         assert_eq!(
             Probe::for_pid(u32::MAX).sample().unwrap_err().kind(),
