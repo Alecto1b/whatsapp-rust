@@ -41,6 +41,22 @@ jobs:
         run: cargo clippy --locked -p wa-desktop --all-targets -- -D warnings
       - name: Run desktop tests
         run: xvfb-run -a cargo test --locked -p wa-desktop
+      # Temporary draft-only validation. Keep the standard test lane unchanged.
+      - name: Smoke test offline benchmark in a native X11 window
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 119
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wa-benchmark-reference"
+          mkdir -p "$fixture"/{photos,videos,stickers}
+          source=https://raw.githubusercontent.com/ItIsNotKeshav/Zeus/e2d891dae31529761701bbf7aa117daa915411b0/assets/demo
+          for asset in photos/{launch,engine,venue,dusk,spacewalk}.jpg videos/launch.mp4 stickers/astronaut-float.webp; do
+            curl --proto '=https' --fail --silent --show-error --max-time 30 \
+              "$source/$asset" --output "$fixture/$asset"
+          done
+          cargo build --locked -p wa-desktop --no-default-features
+          xvfb-run -a -s '-screen 0 1440x1000x24' python3 apps/wa-desktop/scripts/check_native_benchmark.py \
+            target/debug/wa-desktop "$fixture" --output-root "$RUNNER_TEMP"
 
   linux-release:
     name: Build optimized desktop
