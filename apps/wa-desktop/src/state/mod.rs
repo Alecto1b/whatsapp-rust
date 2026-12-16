@@ -180,6 +180,30 @@ pub struct MessageGroupItem<'a> {
 // Allow normal timer jitter, but never replay a backlog after the UI stalls.
 const BENCHMARK_CHURN_MAX_LATENESS: Duration = Duration::from_millis(100);
 
+// These are state-level equivalents of the reference click/click/Escape
+// cues. Pointer movement and animated rendering are not reproduced.
+const BENCHMARK_PICKER_OFFSETS_MS: [u64; 3] = [500, 1_400, 1_800];
+
+struct BenchmarkPicker {
+    epoch: Instant,
+    step: u64,
+}
+
+fn benchmark_picker_due(step: u64) -> Duration {
+    let plan = crate::benchmark::Plan::ZEUS;
+    let actions = BENCHMARK_PICKER_OFFSETS_MS.len() as u64;
+    let round = step / actions;
+    let offset = BENCHMARK_PICKER_OFFSETS_MS[(step % actions) as usize];
+    Duration::from_millis(plan.phases[3].from_ms + round * plan.picker_step_ms + offset)
+}
+
+fn wait_for_benchmark_picker(picker: &BenchmarkPicker) -> Task<Message> {
+    let delay = benchmark_picker_due(picker.step).saturating_sub(picker.epoch.elapsed());
+    Task::perform(async move { tokio::time::sleep(delay).await }, |()| {
+        Message::BenchmarkPickerTick
+    })
+}
+
 struct BenchmarkChurn {
     epoch: Instant,
     targets: std::vec::IntoIter<ChatId>,
@@ -204,7 +228,8 @@ fn benchmark_picker_stickers(cache: &std::path::Path, now: i64) -> Vec<StickerIt
     use crate::model::{MediaAttachment, MediaKind};
 
     let [width, height] = crate::benchmark::fixture::STOCK_ANIMATED.pixels;
-    (0..crate::benchmark::Plan::ZEUS.dataset.picker_animated_stickers)
+    let count = crate::benchmark::Plan::ZEUS.dataset.picker_animated_stickers;
+    (0..count)
         .map(|index| {
             let id = format!("picker-animated-{index}");
             StickerItem {
@@ -241,6 +266,7 @@ pub enum Message {
     WindowResized(f32, f32),
     BenchmarkFirstRedraw,
     BenchmarkChurnTick,
+    BenchmarkPickerTick,
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -356,6 +382,7 @@ pub struct AppState {
     pub window_height: f32,
     benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
     benchmark_churn: Option<BenchmarkChurn>,
+    benchmark_picker: Option<BenchmarkPicker>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -602,6 +629,7 @@ impl AppState {
         let mut state = Self {
             benchmark_first_redraw: None,
             benchmark_churn: None,
+            benchmark_picker: None,
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
@@ -837,16 +865,71 @@ impl AppState {
         }
         churn.completed += 1;
         if churn.targets.as_slice().is_empty() {
-            // This measures only the churn slice; do not emit a tour end mark.
             log::info!(
                 "Offline benchmark dispatched {} chat switches",
                 churn.completed
             );
-            return Task::none();
+            let picker = BenchmarkPicker {
+                epoch: churn.epoch,
+                step: 0,
+            };
+            let task = wait_for_benchmark_picker(&picker);
+            self.benchmark_picker = Some(picker);
+            return task;
         }
         let task = wait_for_benchmark_churn(&churn);
         self.benchmark_churn = Some(churn);
         task
+    }
+
+    fn advance_benchmark_picker(&mut self, now: Instant) -> Task<Message> {
+        let Some(mut picker) = self.benchmark_picker.take() else {
+            return Task::none();
+        };
+        let elapsed = now.saturating_duration_since(picker.epoch);
+        let due = benchmark_picker_due(picker.step);
+        if elapsed < due {
+            let task = wait_for_benchmark_picker(&picker);
+            self.benchmark_picker = Some(picker);
+            return task;
+        }
+        if elapsed.saturating_sub(due) > BENCHMARK_CHURN_MAX_LATENESS {
+            log::error!("Offline benchmark picker cue was late: {due:?} vs {elapsed:?}");
+            return iced::exit();
+        }
+
+        let actions = BENCHMARK_PICKER_OFFSETS_MS.len() as u64;
+        let (message, expected_popup) = match picker.step % actions {
+            0 if self.popup == Popup::None => {
+                (Message::TogglePopup(Popup::EmojiPanel), Popup::EmojiPanel)
+            }
+            1 if self.popup == Popup::EmojiPanel && !self.library.stickers.is_empty() => (
+                Message::Compose(ComposeAction::ShowExpressions(ExpressionTab::Sticker)),
+                Popup::EmojiPanel,
+            ),
+            2 if self.popup == Popup::EmojiPanel => (Message::EscapePressed, Popup::None),
+            _ => {
+                log::error!("Offline benchmark picker was not ready for its next cue");
+                return iced::exit();
+            }
+        };
+        let action = self.handle_message(message);
+        if self.popup != expected_popup
+            || (picker.step % actions == 1 && self.expression_tab != ExpressionTab::Sticker)
+        {
+            log::error!("Offline benchmark picker did not reach the expected state");
+            return iced::exit();
+        }
+
+        picker.step += 1;
+        if picker.step == crate::benchmark::Plan::ZEUS.picker_rounds * actions {
+            // Dispatch alone does not verify frames or complete the tour.
+            log::info!("Offline benchmark dispatched {} picker cues", picker.step);
+            return action;
+        }
+        let next = wait_for_benchmark_picker(&picker);
+        self.benchmark_picker = Some(picker);
+        Task::batch([action, next])
     }
 
     fn init_demo_pairing(&mut self) {
@@ -1327,6 +1410,7 @@ impl AppState {
                 }
             }
             Message::BenchmarkChurnTick => return self.advance_benchmark_churn(Instant::now()),
+            Message::BenchmarkPickerTick => return self.advance_benchmark_picker(Instant::now()),
             Message::Calls(action) => self.handle_calls(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
@@ -3174,10 +3258,16 @@ mod tests {
             .complete_benchmark_first_redraw(Vec::new(), initial_chat)
             .unwrap();
 
-        let _ = state.update(Message::TogglePopup(Popup::EmojiPanel));
-        let _ = state.update(Message::Compose(ComposeAction::ShowExpressions(
-            ExpressionTab::Sticker,
-        )));
+        let epoch = Instant::now();
+        state.benchmark_picker = Some(BenchmarkPicker { epoch, step: 0 });
+        assert_eq!(benchmark_picker_due(0), Duration::from_millis(75_100));
+        assert_eq!(benchmark_picker_due(1), Duration::from_millis(76_000));
+        assert_eq!(benchmark_picker_due(23), Duration::from_millis(91_800));
+
+        let _ = state.advance_benchmark_picker(epoch + Duration::from_millis(75_099));
+        assert_eq!(state.popup, Popup::None);
+        let _ = state.advance_benchmark_picker(epoch + benchmark_picker_due(0));
+        let _ = state.advance_benchmark_picker(epoch + benchmark_picker_due(1));
         assert_eq!(state.popup, Popup::EmojiPanel);
         assert_eq!(state.expression_tab, ExpressionTab::Sticker);
         assert!(state.backend.is_none());
@@ -3194,7 +3284,11 @@ mod tests {
             );
         }
 
-        let _ = state.update(Message::EscapePressed);
+        for step in 2..24 {
+            let _ = state.advance_benchmark_picker(epoch + benchmark_picker_due(step));
+            assert_eq!(state.popup == Popup::None, step % 3 == 2);
+            assert_eq!(state.benchmark_picker.is_none(), step == 23);
+        }
         assert_eq!(state.popup, Popup::None);
     }
 
