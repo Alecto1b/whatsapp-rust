@@ -14,7 +14,7 @@ use wacore::time::Instant;
 pub const BENCHMARK_SCROLL_ANCHOR_ID: &str = "benchmark-scroll-anchor";
 const POSITION_TOLERANCE: f32 = 1.0;
 const DRIVE_TICK: Duration = Duration::from_millis(16);
-const MAX_STEP: Duration = Duration::from_millis(24);
+const TICK_GAP_DIAGNOSTIC_THRESHOLD: Duration = Duration::from_millis(24);
 const SETTLE_CHECK_LEAD_MS: u64 = 1_000;
 
 #[derive(Debug, Default)]
@@ -30,7 +30,7 @@ pub(super) struct ScrollDriver {
 #[derive(Debug, Default, Clone, Copy)]
 struct SweepDiagnostics {
     ticks: u64,
-    gaps_above_cap: u64,
+    gaps_above_24ms: u64,
     longest_gap: Duration,
     scroll_commands: u64,
     requested_points: f64,
@@ -42,7 +42,7 @@ impl SweepDiagnostics {
     fn observe_tick(&mut self, gap: Option<Duration>) {
         self.ticks += 1;
         if let Some(gap) = gap {
-            self.gaps_above_cap += u64::from(gap > MAX_STEP);
+            self.gaps_above_24ms += u64::from(gap > TICK_GAP_DIAGNOSTIC_THRESHOLD);
             self.longest_gap = self.longest_gap.max(gap);
         }
     }
@@ -93,15 +93,20 @@ fn drive_cue(driver: &mut ScrollDriver, elapsed: Duration, now: Instant) -> Driv
     if phase_ms >= plan.sweep_ms + plan.sweep_pause_ms / 2 {
         return DriveCue::Check { sweep };
     }
-    if phase_ms >= plan.sweep_ms {
+    let Some(last_tick) = last_tick else {
+        return DriveCue::Idle;
+    };
+    // The reference integrates only elapsed time overlapping this sweep.
+    // Do not shorten late in-phase ticks, or replay time from an earlier
+    // phase after the visibility check. Retain the pause to render the result.
+    let from = Duration::from_millis(start + phase_start);
+    let until = from + Duration::from_millis(plan.sweep_ms);
+    let previous = elapsed.saturating_sub(now.saturating_duration_since(last_tick));
+    let overlap = elapsed.min(until).saturating_sub(previous.max(from));
+    if overlap.is_zero() {
         return DriveCue::Idle;
     }
-
-    let seconds = last_tick
-        .map_or(DRIVE_TICK, |last| now.saturating_duration_since(last))
-        .min(MAX_STEP)
-        .as_secs_f32();
-    let distance = plan.scroll_points_per_second as f32 * seconds;
+    let distance = plan.scroll_points_per_second as f32 * overlap.as_secs_f32();
     DriveCue::Move {
         sweep,
         delta: if sweep.is_multiple_of(2) {
@@ -540,13 +545,13 @@ mod tests {
     fn diagnostic_totals_distinguish_timer_gaps_from_requested_scroll() {
         let mut stats = SweepDiagnostics::default();
         stats.observe_tick(None);
-        stats.observe_tick(Some(MAX_STEP));
+        stats.observe_tick(Some(TICK_GAP_DIAGNOSTIC_THRESHOLD));
         stats.observe_tick(Some(Duration::from_millis(75)));
         stats.observe_command(16.0);
         stats.observe_command(-4.0);
 
         assert_eq!(stats.ticks, 3);
-        assert_eq!(stats.gaps_above_cap, 1);
+        assert_eq!(stats.gaps_above_24ms, 1);
         assert_eq!(stats.longest_gap, Duration::from_millis(75));
         assert_eq!(stats.scroll_commands, 2);
         assert!((stats.requested_points - 20.0).abs() < f64::EPSILON);
@@ -555,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn adapted_driver_checks_four_alternating_sweeps_without_replaying_a_stall() {
+    fn adapted_driver_integrates_each_sweep_without_replaying_a_missed_check() {
         let epoch = Instant::now();
         let mut driver = ScrollDriver::default();
         let decide = |driver: &mut ScrollDriver, ms| {
@@ -568,16 +573,23 @@ mod tests {
 
         for sweep in 0..4 {
             let start = 10_000 + sweep * 8_500;
+            assert_eq!(decide(&mut driver, start), DriveCue::Idle);
             let DriveCue::Move {
                 sweep: observed,
                 delta,
-            } = decide(&mut driver, start)
+            } = decide(&mut driver, start + 100)
             else {
                 panic!("expected scroll step");
             };
             assert_eq!(observed, sweep);
             assert_eq!(delta.is_sign_positive(), sweep.is_multiple_of(2));
-            assert!(delta.abs() <= 21_600.0 * MAX_STEP.as_secs_f32());
+            assert!((delta.abs() - 2_160.0).abs() < 0.001);
+
+            let _ = decide(&mut driver, start + 7_925);
+            let DriveCue::Move { delta, .. } = decide(&mut driver, start + 8_075) else {
+                panic!("expected only the remainder of the active sweep");
+            };
+            assert!((delta.abs() - 1_620.0).abs() < 0.001);
             assert_eq!(decide(&mut driver, start + 8_249), DriveCue::Idle);
             assert_eq!(
                 decide(&mut driver, start + 8_250),
@@ -591,7 +603,28 @@ mod tests {
             settled: true,
             ..ScrollDriver::default()
         };
+        assert_eq!(decide(&mut stalled, 10_000), DriveCue::Idle);
         assert_eq!(decide(&mut stalled, 18_500), DriveCue::Missed);
+    }
+
+    #[test]
+    fn first_sweep_does_not_count_time_before_its_start() {
+        let epoch = Instant::now();
+        let mut driver = ScrollDriver {
+            settled: true,
+            ..ScrollDriver::default()
+        };
+        let elapsed = Duration::from_millis(9_900);
+        assert_eq!(
+            drive_cue(&mut driver, elapsed, epoch + elapsed),
+            DriveCue::Idle
+        );
+        let elapsed = Duration::from_millis(10_100);
+        let DriveCue::Move { sweep: 0, delta } = drive_cue(&mut driver, elapsed, epoch + elapsed)
+        else {
+            panic!("expected a clipped interval in the first sweep");
+        };
+        assert!((delta - 2_160.0).abs() < 0.001);
     }
 
     #[test]

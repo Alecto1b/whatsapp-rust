@@ -41,6 +41,13 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
 
 ## Scroll and search blockers
 
+- The timed scroll driver integrates the elapsed interval inside the current
+  sweep, like the pinned reference's `src/demo/tour.rs` input builder. A 24 ms
+  gap is reported for diagnosis, not used to truncate issued movement.
+  We still require the actual extreme row on screen by the scheduled check.
+  Iced scroll operations and bounded page restoration differ from the
+  reference's injected wheel events; commanded points are not presented frames.
+
 - The photo chat contains both transcript anchors (`bench-photo-000` and
   `bench-last`). Regular demo chat selection starts with 18 messages; only the
   first benchmark redraw opens a full newest window at the 120-message cap.
