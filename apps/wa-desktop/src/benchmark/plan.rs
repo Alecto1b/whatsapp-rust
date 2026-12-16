@@ -21,6 +21,27 @@ const RESTORE: u64 = MINIMIZE_START + 10_000;
 const SETTLE_AGAIN_START: u64 = RESTORE - 1_000;
 const END: u64 = (RESTORE + 40_000) / 1_000 * 1_000;
 
+const SETTLE_CHECK: &str = "settle: newest message shown";
+const SWEEP_CHECKS: [&str; 4] = [
+    "scroll 1: reached the oldest message",
+    "scroll 1: back at the newest message",
+    "scroll 2: reached the oldest message",
+    "scroll 2: back at the newest message",
+];
+const SEARCH_CHECK: &str = "search: results listed";
+const MINIMIZED_CHECK: &str = "minimized: window reports minimized";
+
+#[cfg(target_os = "linux")]
+pub(super) const EXPECTED_CHECKS: [(&str, usize); 7] = [
+    (SETTLE_CHECK, 1),
+    (SWEEP_CHECKS[0], 1),
+    (SWEEP_CHECKS[1], 1),
+    (SWEEP_CHECKS[2], 1),
+    (SWEEP_CHECKS[3], 1),
+    (SEARCH_CHECK, SEARCH_QUERIES.len()),
+    (MINIMIZED_CHECK, 1),
+];
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Phase {
     pub name: &'static str,
@@ -63,6 +84,126 @@ pub struct Plan {
     pub search_queries: [&'static str; 3],
     pub search_step_ms: u64,
     pub core_includes_video_playback: bool,
+}
+
+/// Nominal reference cues, never measurements. The eventual desktop driver
+/// records observed action and phase times separately from this schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct Cue {
+    at_ms: u64,
+    #[serde(flatten)]
+    action: CueAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum CueAction {
+    Phase { name: &'static str },
+    CheckNewest { name: &'static str },
+    CheckOldest { name: &'static str },
+    TranscriptScroll {
+        until_ms: u64,
+        points_per_second: i32,
+    },
+    NextChat,
+    MoveToPicker,
+    OpenPicker,
+    MoveToStickers,
+    OpenStickers,
+    DismissPicker,
+    FocusSearch,
+    SearchCharacter { character: char },
+    CheckSearchHits { name: &'static str },
+    MoveToSearchResults,
+    SearchWheel { points: i32 },
+    SelectSearchText,
+    ClearSearchText,
+    DismissSearch,
+    Minimize,
+    CheckMinimized { name: &'static str },
+    Restore,
+    End,
+}
+
+#[derive(Serialize)]
+pub struct PlanExport {
+    #[serde(flatten)]
+    plan: Plan,
+    nominal_cues: Vec<Cue>,
+}
+
+impl Plan {
+    pub fn export(self) -> PlanExport {
+        use CueAction::*;
+        let mut nominal_cues = Vec::new();
+        let mut add = |at_ms, action| nominal_cues.push(Cue { at_ms, action });
+        for phase in self.phases {
+            add(phase.from_ms, Phase { name: phase.name });
+        }
+        add(SCROLL_START - 1_000, CheckNewest { name: SETTLE_CHECK });
+        for (sweep, name) in SWEEP_CHECKS.into_iter().enumerate() {
+            let at = SCROLL_START + sweep as u64 * (self.sweep_ms + self.sweep_pause_ms);
+            let until_ms = at + self.sweep_ms;
+            let up = sweep % 2 == 0;
+            let speed = self.scroll_points_per_second as i32;
+            add(
+                at,
+                TranscriptScroll {
+                    until_ms,
+                    points_per_second: if up { speed } else { -speed },
+                },
+            );
+            add(
+                until_ms + self.sweep_pause_ms / 2,
+                if up { CheckOldest { name } } else { CheckNewest { name } },
+            );
+        }
+        for step in 1..=self.chat_switches {
+            add(CHURN_START + step * self.chat_switch_step_ms, NextChat);
+        }
+        for round in 0..self.picker_rounds {
+            let at = PICKER_START + round * self.picker_step_ms;
+            add(at + 100, MoveToPicker);
+            add(at + 500, OpenPicker);
+            add(at + 1_000, MoveToStickers);
+            add(at + 1_400, OpenStickers);
+            add(at + 1_800, DismissPicker);
+        }
+        for (round, query) in self.search_queries.iter().enumerate() {
+            let at = SEARCH_START + round as u64 * self.search_step_ms;
+            add(at + 100, FocusSearch);
+            for (index, character) in query.chars().enumerate() {
+                add(at + 400 + index as u64 * 120, SearchCharacter { character });
+            }
+            add(at + 1_600, CheckSearchHits { name: SEARCH_CHECK });
+            add(at + 1_700, MoveToSearchResults);
+            // 125 events per direction at 16ms, normalized to the reference's
+            // 1500 effective points/second (before adapter-specific scaling).
+            for (start, points) in [(2_100, -24), (4_200, 24)] {
+                for step in 0..125 {
+                    add(at + start + step * 16, SearchWheel { points });
+                }
+            }
+            add(at + 6_000, SelectSearchText);
+            add(at + 6_050, ClearSearchText);
+            add(at + 6_200, DismissSearch);
+        }
+        add(self.window_minimize_ms, Minimize);
+        add(
+            MINIMIZE_START + 1_500,
+            CheckMinimized {
+                name: MINIMIZED_CHECK,
+            },
+        );
+        add(self.window_restore_ms, Restore);
+        add(self.duration_ms, End);
+        // Stable sort preserves the phase marker before a same-time action.
+        nominal_cues.sort_by_key(|cue| cue.at_ms);
+        PlanExport {
+            plan: self,
+            nominal_cues,
+        }
+    }
 }
 
 const fn phase(name: &'static str, from_ms: u64, until_ms: u64, record_frames: bool) -> Phase {
@@ -118,7 +259,7 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::Plan;
+    use super::{CueAction, MINIMIZED_CHECK, Plan, SEARCH_CHECK, SWEEP_CHECKS};
 
     #[test]
     fn phase_boundaries_match_pinned_tour() {
@@ -142,11 +283,57 @@ mod tests {
 
     #[test]
     fn exported_plan_does_not_present_configuration_as_measurements() {
-        let result = serde_json::to_value(Plan::ZEUS).unwrap();
+        let result = serde_json::to_value(Plan::ZEUS.export()).unwrap();
         assert_eq!(result["dataset"]["photo_chat_rows"], 445);
         assert_eq!(result["dataset"]["distinct_jpeg_paths"], 480);
         assert_eq!(result["sample_interval_ms"], 2_000);
         assert_eq!(result["core_includes_video_playback"], false);
         assert!(result.get("peak_mb").is_none());
+        assert_eq!(result["nominal_cues"][0]["action"], "phase");
+    }
+
+    #[test]
+    fn nominal_cues_preserve_reference_workload_order_and_counts() {
+        let cues = Plan::ZEUS.export().nominal_cues;
+        let at = |action| {
+            cues.iter()
+                .filter(|cue| cue.action == action)
+                .map(|cue| cue.at_ms)
+                .collect::<Vec<_>>()
+        };
+        assert!(cues.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
+        let churn = at(CueAction::NextChat);
+        assert_eq!(churn.len(), 50);
+        assert_eq!((churn[0], churn[49]), (44_600, 74_000));
+        assert_eq!(at(CueAction::OpenStickers).len(), 8);
+        assert_eq!(
+            at(CueAction::CheckOldest {
+                name: SWEEP_CHECKS[0],
+            }),
+            [18_250]
+        );
+        assert_eq!(
+            at(CueAction::CheckOldest {
+                name: SWEEP_CHECKS[2],
+            }),
+            [35_250]
+        );
+        assert_eq!(
+            at(CueAction::CheckSearchHits { name: SEARCH_CHECK }),
+            [93_800, 100_300, 106_800]
+        );
+        let down = at(CueAction::SearchWheel { points: -24 });
+        let up = at(CueAction::SearchWheel { points: 24 });
+        assert_eq!((down.len(), up.len()), (375, 375));
+        assert_eq!((down[0], up[0]), (94_300, 96_400));
+        assert_eq!(at(CueAction::Minimize), [111_800]);
+        assert_eq!(
+            at(CueAction::CheckMinimized {
+                name: MINIMIZED_CHECK,
+            }),
+            [113_200]
+        );
+        assert_eq!(at(CueAction::Restore), [121_700]);
+        assert_eq!(at(CueAction::End), [161_000]);
     }
 }

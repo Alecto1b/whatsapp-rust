@@ -1,24 +1,14 @@
 //! Zeus schema 2-compatible Linux process report. An app-specific driver
 //! supplies *observed* phase transitions, frame marks, and functional checks.
 
-use super::{Plan, probe::Sample};
+use super::{Plan, plan::EXPECTED_CHECKS, probe::Sample};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::time::Duration;
 
-const CHECKS: [(&str, usize); 7] = [
-    ("settle: newest message shown", 1),
-    ("scroll 1: reached the oldest message", 1),
-    ("scroll 1: back at the newest message", 1),
-    ("scroll 2: reached the oldest message", 1),
-    ("scroll 2: back at the newest message", 1),
-    ("search: results listed", 3),
-    ("minimized: window reports minimized", 1),
-];
-
 fn passed_checks(checks: &[Value]) -> bool {
     checks.iter().all(|c| c["ok"] == true)
-        && CHECKS
+        && EXPECTED_CHECKS
             .into_iter()
             .all(|(name, count)| checks.iter().filter(|c| c["name"] == name).count() == count)
 }
@@ -326,7 +316,7 @@ mod tests {
             app: json!({"window":[1280.0,800.0]}),
             ..Recorder::default()
         };
-        for (name, count) in CHECKS {
+        for (name, count) in EXPECTED_CHECKS {
             for _ in 0..count {
                 recorder.checks.push(json!({"name": name, "ok": true}));
             }

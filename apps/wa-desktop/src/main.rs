@@ -86,7 +86,8 @@ const DEFAULT_LOG_FILTER: &str = "info,zbus=warn,tracing::span=warn,iced_winit=w
 
 fn write_benchmark_plan() -> io::Result<()> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut out, &benchmark::Plan::ZEUS).map_err(io::Error::other)?;
+    serde_json::to_writer_pretty(&mut out, &benchmark::Plan::ZEUS.export())
+        .map_err(io::Error::other)?;
     writeln!(out)
 }
 
