@@ -198,6 +198,43 @@ fn wait_for_benchmark_churn(churn: &BenchmarkChurn) -> Task<Message> {
     })
 }
 
+// Use the disposable fixture's own files and the regular sticker shelf. Iced
+// currently previews these as static images; this does not simulate animation.
+fn benchmark_picker_stickers(cache: &std::path::Path, now: i64) -> Vec<StickerItem> {
+    use crate::model::{MediaAttachment, MediaKind};
+
+    let [width, height] = crate::benchmark::fixture::STOCK_ANIMATED.pixels;
+    (0..crate::benchmark::Plan::ZEUS.dataset.picker_animated_stickers)
+        .map(|index| {
+            let id = format!("picker-animated-{index}");
+            StickerItem {
+                attachment: MediaAttachment {
+                    kind: MediaKind::Sticker,
+                    mime_type: "image/webp".to_owned(),
+                    file_name: None,
+                    file_size_bytes: None,
+                    duration_secs: None,
+                    width: Some(width),
+                    height: Some(height),
+                    waveform: Vec::new(),
+                    local_path: Some(cache.join(format!("{id}.webp"))),
+                    thumb_path: None,
+                    thumbnail: None,
+                    download_state: MediaDownloadState::Ready,
+                    direct_path: None,
+                    media_key: None,
+                    file_sha256: None,
+                    file_enc_sha256: None,
+                },
+                id: Arc::from(id),
+                is_animated: true,
+                is_favorite: false,
+                last_used_ts: now,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     BackendEvent(Box<BackendEvent>),
@@ -497,13 +534,17 @@ impl AppState {
     ) -> std::io::Result<Self> {
         let dataset = demo_seed::build_core_benchmark_dataset(reference_demo, cache, now)?;
         let initial_chat = dataset.initial_active_chat.clone();
-        let mut state = Self::boot_benchmark_dataset(cache, dataset);
+        let mut state = Self::boot_benchmark_dataset(cache, dataset, now);
         let marks = std::fs::File::create_new(cache.join("desktop-benchmark-marks.jsonl"))?;
         state.benchmark_first_redraw = Some((marks, initial_chat));
         Ok(state)
     }
 
-    fn boot_benchmark_dataset(cache: &std::path::Path, dataset: demo_seed::DemoDataset) -> Self {
+    fn boot_benchmark_dataset(
+        cache: &std::path::Path,
+        dataset: demo_seed::DemoDataset,
+        now: i64,
+    ) -> Self {
         let config = AppConfig {
             data_dir: cache.join("profile"),
             cache_dir: cache.to_path_buf(),
@@ -512,6 +553,7 @@ impl AppState {
             phone_pair: None,
         };
         let (mut state, _) = Self::boot_with_dataset(config, Some(ThemeMode::Dark), Some(dataset));
+        state.library.stickers = benchmark_picker_stickers(cache, now);
         let [width, height] = crate::benchmark::Plan::ZEUS.window_logical;
         state.window_width = width as f32;
         state.window_height = height as f32;
@@ -3101,7 +3143,7 @@ mod tests {
         let initial_chat = dataset.initial_active_chat.clone();
         let cache = std::path::Path::new("disposable-benchmark-cache");
 
-        let mut state = AppState::boot_benchmark_dataset(cache, dataset);
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
 
         assert_eq!(state.profile_name_draft, "Synthetic benchmark profile");
         assert!(state.active_chat_id.is_none());
@@ -3120,6 +3162,40 @@ mod tests {
         assert_eq!(state.config.cache_dir, cache);
         assert_eq!(state.config.data_dir, cache.join("profile"));
         assert_eq!((state.window_width, state.window_height), (1280.0, 800.0));
+    }
+
+    #[test]
+    fn benchmark_picker_uses_local_fixture_stickers_without_a_session() {
+        let dataset = demo_seed::build_demo_dataset();
+        let initial_chat = dataset.initial_active_chat.clone();
+        let cache = std::path::Path::new("disposable-benchmark-cache");
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 123);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), initial_chat)
+            .unwrap();
+
+        let _ = state.update(Message::TogglePopup(Popup::EmojiPanel));
+        let _ = state.update(Message::Compose(ComposeAction::ShowExpressions(
+            ExpressionTab::Sticker,
+        )));
+        assert_eq!(state.popup, Popup::EmojiPanel);
+        assert_eq!(state.expression_tab, ExpressionTab::Sticker);
+        assert!(state.backend.is_none());
+        assert_eq!(state.library.stickers.len(), 12);
+        for (index, sticker) in state.library.stickers.iter().enumerate() {
+            let id = format!("picker-animated-{index}");
+            assert_eq!(sticker.id.as_ref(), id.as_str());
+            assert!(sticker.is_animated);
+            assert_eq!(sticker.last_used_ts, 123);
+            assert_eq!(sticker.attachment.download_state, MediaDownloadState::Ready);
+            assert_eq!(
+                sticker.attachment.local_path,
+                Some(cache.join(format!("{id}.webp")))
+            );
+        }
+
+        let _ = state.update(Message::EscapePressed);
+        assert_eq!(state.popup, Popup::None);
     }
 
     #[test]
