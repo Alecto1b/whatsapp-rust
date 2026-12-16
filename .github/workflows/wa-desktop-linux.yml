@@ -60,20 +60,35 @@ jobs:
             curl --proto '=https' --fail --silent --show-error --max-time 30 \
               "$source/$asset" --output "$fixture/$asset"
           done
-          # Compare against the prior tiny-skia smoke without changing tour deadlines.
-          # Lavapipe implements Vulkan on the CPU; this is not a hardware GPU benchmark.
+          # Same build, fixture, resolution and timing in every fresh display/profile.
+          # Lavapipe is CPU Vulkan, not a hardware GPU benchmark.
           cpu_icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
           test -n "$cpu_icd" && test -r "$cpu_icd"
           cargo build --locked --release -p wa-desktop
-          ICED_BACKEND=wgpu WGPU_BACKEND=vulkan VK_DRIVER_FILES="$cpu_icd" \
+
+          run_tour() {
+            local name="$1" mode="$2"
+            printf '\nOffline benchmark run: %s (%s)\n' "$name" "$mode"
             xvfb-run -a -s '-screen 0 1440x1000x24' bash -euo pipefail -c '
-              openbox --sm-disable > "$RUNNER_TEMP/wa-benchmark-openbox.log" 2>&1 &
+              openbox --sm-disable > "$RUNNER_TEMP/wa-benchmark-openbox-$2.log" 2>&1 &
               wm=$!
               trap "kill $wm 2>/dev/null || true" EXIT
+              case "$3" in
+                cpu-vulkan)
+                  export ICED_BACKEND=wgpu WGPU_BACKEND=vulkan VK_DRIVER_FILES="$4"
+                  flags=(--expect-cpu-vulkan)
+                  ;;
+                tiny-skia)
+                  unset WGPU_BACKEND VK_DRIVER_FILES
+                  export ICED_BACKEND=tiny-skia
+                  flags=()
+                  ;;
+                *) exit 2 ;;
+              esac
               for attempt in $(seq 1 50); do
-                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-fA-F]"; then
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-fA-F][0-9a-fA-F]*"; then
                   python3 apps/wa-desktop/scripts/check_native_benchmark.py \
-                    target/release/wa-desktop "$1" --output-root "$RUNNER_TEMP" --expect-cpu-vulkan
+                    target/release/wa-desktop "$1" --output-root "$RUNNER_TEMP" "${flags[@]}"
                   exit 0
                 fi
                 kill -0 "$wm"
@@ -81,7 +96,14 @@ jobs:
               done
               echo "Openbox did not establish a window manager" >&2
               exit 1
-            ' _ "$fixture"
+            ' _ "$fixture" "$name" "$mode" "$cpu_icd"
+          }
+
+          run_tour lavapipe-1 cpu-vulkan
+          run_tour lavapipe-2 cpu-vulkan
+          if ! run_tour tiny-skia-control tiny-skia; then
+            echo "::warning::Tiny-skia control did not complete the same tour; no renderer comparison can be drawn."
+          fi
 
   linux-release:
     name: Build optimized desktop
