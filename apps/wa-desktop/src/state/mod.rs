@@ -295,7 +295,7 @@ pub struct AppState {
     pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
-    benchmark_first_redraw: Option<std::fs::File>,
+    benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -473,9 +473,10 @@ impl AppState {
         now: i64,
     ) -> std::io::Result<Self> {
         let dataset = demo_seed::build_core_benchmark_dataset(reference_demo, cache, now)?;
+        let initial_chat = dataset.initial_active_chat.clone();
         let mut state = Self::boot_benchmark_dataset(cache, dataset);
         let marks = std::fs::File::create_new(cache.join("desktop-benchmark-marks.jsonl"))?;
-        state.benchmark_first_redraw = Some(marks);
+        state.benchmark_first_redraw = Some((marks, initial_chat));
         Ok(state)
     }
 
@@ -647,7 +648,7 @@ impl AppState {
         match state.config.demo_mode {
             DemoMode::DemoChats => {
                 let dataset = demo_dataset.unwrap_or_else(demo_seed::build_demo_dataset);
-                state.install_demo_dataset(dataset);
+                state.install_demo_dataset(dataset, !offline_benchmark);
             }
             DemoMode::DemoPairing => state.init_demo_pairing(),
             DemoMode::Live => {}
@@ -668,7 +669,7 @@ impl AppState {
         )
     }
 
-    fn install_demo_dataset(&mut self, dataset: demo_seed::DemoDataset) {
+    fn install_demo_dataset(&mut self, dataset: demo_seed::DemoDataset, open_initial_chat: bool) {
         if let AuthState::Connected {
             self_name,
             self_about,
@@ -686,9 +687,12 @@ impl AppState {
         self.channels = dataset.channels;
         self.communities = dataset.communities;
         self.starred_messages = dataset.starred_messages;
-        self.active_details = dataset.initial_details;
         self.demo_store = Some(dataset.store);
+        if !open_initial_chat {
+            return;
+        }
 
+        self.active_details = dataset.initial_details;
         let initial_chat = dataset.initial_active_chat;
         let initial_messages = dataset.initial_messages;
         let initial_has_more = dataset.initial_has_more;
@@ -696,6 +700,23 @@ impl AppState {
             win.switch_chat(Some(initial_chat.clone()));
             win.load_page(&initial_chat, initial_messages, initial_has_more, false);
         });
+    }
+
+    fn complete_benchmark_first_redraw(
+        &mut self,
+        marks: impl std::io::Write,
+        initial_chat: ChatId,
+    ) -> std::io::Result<()> {
+        if !self.chats.iter().any(|chat| chat.id == initial_chat) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "benchmark fixture does not contain its initial chat",
+            ));
+        }
+        crate::benchmark::write_start_mark(marks, [self.window_width, self.window_height])?;
+        // Use the normal chat-selection path after the first observed redraw.
+        self.handle_select_chat(initial_chat);
+        Ok(())
     }
 
     fn init_demo_pairing(&mut self) {
@@ -1164,13 +1185,10 @@ impl AppState {
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::BenchmarkFirstRedraw => {
-                if let Some(mut marks) = self.benchmark_first_redraw.take()
-                    && let Err(error) = crate::benchmark::write_start_mark(
-                        &mut marks,
-                        [self.window_width, self.window_height],
-                    )
+                if let Some((marks, initial_chat)) = self.benchmark_first_redraw.take()
+                    && let Err(error) = self.complete_benchmark_first_redraw(marks, initial_chat)
                 {
-                    log::error!("Could not write the first benchmark redraw mark: {error}");
+                    log::error!("Could not start the offline benchmark tour: {error}");
                     return iced::exit();
                 }
             }
@@ -2955,9 +2973,18 @@ mod tests {
         let initial_chat = dataset.initial_active_chat.clone();
         let cache = std::path::Path::new("disposable-benchmark-cache");
 
-        let state = AppState::boot_benchmark_dataset(cache, dataset);
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset);
 
         assert_eq!(state.profile_name_draft, "Synthetic benchmark profile");
+        assert!(state.active_chat_id.is_none());
+        assert!(state.messages.is_empty());
+        assert!(state.active_details.is_none());
+
+        let mut marks = Vec::new();
+        state
+            .complete_benchmark_first_redraw(&mut marks, initial_chat.clone())
+            .unwrap();
+        assert!(!marks.is_empty());
         assert_eq!(state.active_chat_id.as_ref(), Some(&initial_chat));
         assert!(!state.messages.is_empty());
         assert!(state.backend.is_none());
