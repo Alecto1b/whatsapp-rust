@@ -1688,7 +1688,7 @@ impl UiCacheStore {
         message_id: &str,
         local_path: &Path,
         thumb_path: Option<&Path>,
-    ) -> Result<(), crate::model::AppError> {
+    ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let row: Option<MessageRow> = sql_query(
@@ -1702,7 +1702,7 @@ impl UiCacheStore {
             .get_result(conn)
             .optional()?;
             let Some(row) = row else {
-                return Ok(());
+                return Ok(false);
             };
             let mut content = decode_message_content(
                 &row.content_kind,
@@ -1713,10 +1713,20 @@ impl UiCacheStore {
                 ref mut attachment, ..
             } = content
             {
-                attachment.local_path = Some(local_path.to_path_buf());
-                if let Some(tp) = thumb_path {
-                    attachment.thumb_path = Some(tp.to_path_buf());
+                let Some(hash) = attachment.file_sha256.as_deref().filter(|h| h.len() == 32) else {
+                    return Ok(false);
+                };
+                let stem = crate::backend::media_cache::attachment_stem(
+                    chat_id,
+                    message_id,
+                    attachment.kind,
+                    hash,
+                );
+                if local_path.file_stem().and_then(|s| s.to_str()) != Some(stem.as_str()) {
+                    return Ok(false);
                 }
+                attachment.local_path = Some(local_path.to_path_buf());
+                attachment.thumb_path = thumb_path.map(Path::to_path_buf);
                 attachment.download_state = MediaDownloadState::Ready;
                 let (kind, body, json) = encode_message_content(&content);
                 sql_query(
@@ -1729,8 +1739,9 @@ impl UiCacheStore {
                 .bind::<Nullable<Text>, _>(body.as_deref())
                 .bind::<Nullable<Text>, _>(json.as_deref())
                 .execute(conn)?;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         })
         .map_err(|e| crate::model::AppError::Database(format!("update_message_media_paths: {e}")))
     }
@@ -3368,7 +3379,16 @@ mod tests {
         message.content = extract_content_and_context(&proto).0.unwrap();
 
         store.upsert_message(&message, true).unwrap();
-        let local = dir.join("image.png");
+        let path_for = |hash: u8| {
+            let stem = crate::backend::media_cache::attachment_stem(
+                &message.chat_id,
+                &message.id,
+                MediaKind::Image,
+                &[hash; 32],
+            );
+            dir.join(format!("{stem}.png"))
+        };
+        let local = path_for(7);
         let thumb = dir.join("image_thumb.png");
         std::fs::write(&local, b"existing cached image").unwrap();
         std::fs::write(&thumb, b"existing cached thumbnail").unwrap();
@@ -3433,9 +3453,32 @@ mod tests {
         assert!(changed.local_path.is_none());
         assert_eq!(changed.download_state, MediaDownloadState::RemoteAvailable);
 
-        store
-            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+        // The first transfer can finish after a replacement with the same ID.
+        // Neither its file nor its thumbnail belongs to the new row.
+        assert!(
+            !store
+                .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+                .unwrap()
+        );
+        let replacement = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
             .unwrap();
+        assert!(replacement.local_path.is_none());
+        assert!(replacement.thumb_path.is_none());
+        assert_eq!(
+            replacement.download_state,
+            MediaDownloadState::RemoteAvailable
+        );
+
+        let new_local = path_for(8);
+        assert_ne!(new_local, local);
+        std::fs::write(&new_local, b"replacement").unwrap();
+        assert!(
+            store
+                .update_message_media_paths(&message.chat_id, &message.id, &new_local, None)
+                .unwrap()
+        );
         proto.image_message.as_option_mut().unwrap().view_once = Some(true);
         let (_, published) = store
             .upsert_message_with_cached_media(&message, false, Some(&proto))
