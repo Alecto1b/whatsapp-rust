@@ -13,6 +13,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("binary", type=Path)
 p.add_argument("reference_demo", type=Path)
 p.add_argument("--expect-cpu-vulkan", action="store_true")
+p.add_argument("--attribute-pss", action="store_true", help="separate, intrusive Linux mapping diagnostics")
 p.add_argument("--timeout", type=float, default=185.0)
 p.add_argument("--output-root", type=Path, default=Path.cwd())
 args = p.parse_args()
@@ -130,6 +131,10 @@ with logfile.open("wb") as log:
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
         start_new_session=True,
     )
+    observer = None
+    if args.attribute_pss:
+        from benchmark_mapping_pss import Attribution
+        observer = Attribution(child.pid, binary)
     try:
         status = child.wait(timeout=args.timeout)
     except subprocess.TimeoutExpired:
@@ -140,6 +145,9 @@ with logfile.open("wb") as log:
             pass
         child.wait()
         raise SystemExit(f"Native measurement timed out.\n{logfile.read_text(errors='replace')[-6000:]}")
+    finally:
+        attribution = observer.finish() if observer is not None else []
+
 
 raw_log = logfile.read_text(errors="replace")
 adapter = selected_vulkan_cpu(raw_log) if args.expect_cpu_vulkan else None
@@ -267,3 +275,15 @@ if args.expect_cpu_vulkan:
 print("Native first redraw, adapted scroll, visible search, native window and restore-redraw gates passed; 50 chats and 24 picker cues dispatched.")
 report = json.loads((measurement / "diagnostic.json").read_text())
 verify_diagnostic(report, expected_phases, expected_checks)
+
+if args.attribute_pss:
+    print("Intrusive mapping diagnostic only; times are relative to observer start.")
+    valid = 0
+    for elapsed, cost, buckets in attribution:
+        if buckets is None:
+            print(f"Mapping PSS at {elapsed:.2f}s unavailable.")
+            continue
+        valid += 1
+        values = ", ".join(f"{k}={v / 1024:.2f} MiB" for k, v in sorted(buckets.items()))
+        print(f"Mapping PSS at {elapsed:.2f}s (scan {cost * 1000:.0f}ms): {values}")
+    print(f"Mapping attribution: {valid}/{len(attribution)} snapshots parsed; names are hints only.")

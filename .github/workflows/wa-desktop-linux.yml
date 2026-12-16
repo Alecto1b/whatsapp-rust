@@ -94,6 +94,9 @@ jobs:
                   ;;
                 *) exit 2 ;;
               esac
+              if [[ "$3" == cpu-vulkan-no-mit-shm ]]; then
+                flags+=(--attribute-pss)
+              fi
               for attempt in $(seq 1 50); do
                 if xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-fA-F][0-9a-fA-F]*"; then
                   python3 apps/wa-desktop/scripts/check_native_benchmark.py \
@@ -110,10 +113,10 @@ jobs:
 
           run_tour lavapipe-1 cpu-vulkan
           run_tour lavapipe-2 cpu-vulkan
-          # Same adapter and tour, changing only the server's MIT-SHM extension.
-          # This does not disable every possible shared-memory mechanism.
-          if ! run_tour lavapipe-no-mit-shm cpu-vulkan-no-mit-shm; then
-            echo "::warning::MIT-SHM control did not complete the same tour; no memory comparison can be drawn."
+          # Same adapter and tour with MIT-SHM disabled for the instrumented run.
+          # Intrusive mapping snapshots are not used for performance comparisons.
+          if ! run_tour lavapipe-mapping-diagnostic cpu-vulkan-no-mit-shm; then
+            echo "::warning::Mapping diagnostic did not complete the same tour; do not interpret partial data."
           fi
 
   linux-release:
