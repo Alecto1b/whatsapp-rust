@@ -20,6 +20,8 @@ pub struct PlaybackState {
 pub struct NotePlayback<'a> {
     pub active: Option<&'a PlaybackState>,
     pub played: bool,
+    /// Where the next Play of a note that is not `active` starts.
+    pub resume_ms: u64,
 }
 
 pub fn played_bars(position_ms: u64, duration_ms: u64, bar_count: usize) -> usize {
@@ -29,6 +31,20 @@ pub fn played_bars(position_ms: u64, duration_ms: u64, bar_count: usize) -> usiz
     let played =
         u128::from(position_ms.min(duration_ms)) * bar_count as u128 / u128::from(duration_ms);
     usize::try_from(played).unwrap_or(bar_count)
+}
+
+fn seek_position(duration_ms: u64, fraction: f32) -> u64 {
+    let fraction = f64::from(fraction.clamp(0.0, 1.0));
+    (duration_ms as f64 * fraction).round() as u64
+}
+
+/// Where Play starts after a seek made while not playing. A seek to the very end
+/// rewinds, as in WA Web, so that Play is never silent.
+fn resume_position(duration_ms: u64, fraction: f32) -> u64 {
+    match seek_position(duration_ms, fraction) {
+        end if end >= duration_ms => 0,
+        position_ms => position_ms,
+    }
 }
 
 impl AppState {
@@ -47,12 +63,23 @@ impl AppState {
         NotePlayback {
             active,
             played: self.played_notes.contains(message_id),
+            resume_ms: self.resume_positions.get(message_id).copied().unwrap_or(0),
         }
     }
 
     pub(super) fn stop_playback(&mut self) {
         self.playback_engine.stop();
-        self.playback = None;
+        self.release_playback();
+    }
+
+    /// Empties the playback slot, keeping where its note was.
+    fn release_playback(&mut self) {
+        if let Some(outgoing) = self.playback.take()
+            && outgoing.position_ms > 0
+        {
+            self.resume_positions
+                .insert(outgoing.message_id, outgoing.position_ms);
+        }
     }
 
     pub(super) fn handle_toggle_playback(&mut self, message_id: Arc<str>) {
@@ -91,17 +118,42 @@ impl AppState {
             .playback
             .as_ref()
             .map_or(PlaybackSpeed::X1, |playback| playback.speed);
+        self.release_playback();
+        let position_ms = self.resume_positions.remove(&message_id).unwrap_or(0);
         self.playback = Some(PlaybackState {
             message_id,
             chat_id,
             from_me,
             path: path.clone(),
-            position_ms: 0,
+            position_ms,
             duration_ms: u64::from(duration_secs.unwrap_or(0)) * 1_000,
             speed,
             playing: false,
         });
-        self.start_playback(&path, 0, speed);
+        self.start_playback(&path, position_ms, speed);
+    }
+
+    /// Seeks a downloaded note without starting or stopping anything.
+    pub(super) fn seek_voice_note(&mut self, message_id: Arc<str>, fraction: f32) {
+        if self.playback_of(&message_id).is_some() {
+            self.seek_playback(&message_id, fraction);
+            return;
+        }
+        let duration_ms = self
+            .messages
+            .iter()
+            .find(|m| m.id == message_id)
+            .and_then(|m| match &m.content {
+                MessageContent::Media { attachment, .. } if attachment.local_path.is_some() => {
+                    attachment.duration_secs
+                }
+                _ => None,
+            })
+            .map_or(0, |secs| u64::from(secs) * 1_000);
+        match resume_position(duration_ms, fraction) {
+            0 => self.resume_positions.remove(&message_id),
+            position_ms => self.resume_positions.insert(message_id, position_ms),
+        };
     }
 
     fn start_playback(&mut self, path: &std::path::Path, position_ms: u64, speed: PlaybackSpeed) {
@@ -126,6 +178,23 @@ impl AppState {
         if !playback.playing {
             return;
         }
+        let (path, position_ms, speed) =
+            (playback.path.clone(), playback.position_ms, playback.speed);
+        self.start_playback(&path, position_ms, speed);
+    }
+
+    pub(super) fn seek_playback(&mut self, message_id: &str, fraction: f32) {
+        let Some(playback) = self.playback.as_mut().filter(|playback| {
+            playback.message_id.as_ref() == message_id && playback.duration_ms > 0
+        }) else {
+            return;
+        };
+        if !playback.playing {
+            playback.position_ms = resume_position(playback.duration_ms, fraction);
+            self.playback_engine.retire_session();
+            return;
+        }
+        playback.position_ms = seek_position(playback.duration_ms, fraction);
         let (path, position_ms, speed) =
             (playback.path.clone(), playback.position_ms, playback.speed);
         self.start_playback(&path, position_ms, speed);
@@ -252,6 +321,14 @@ mod tests {
     }
 
     #[test]
+    fn a_seek_position_is_the_fraction_of_the_duration_clamped_to_it() {
+        assert_eq!(seek_position(10_000, 0.25), 2_500);
+        assert_eq!(seek_position(10_000, -0.5), 0);
+        assert_eq!(seek_position(10_000, 1.5), 10_000);
+        assert_eq!(seek_position(0, 0.5), 0);
+    }
+
+    #[test]
     fn playing_a_second_note_stops_the_first() {
         let (mut state, decoder) = with_fake_engine("playback_second");
         playing_note(&mut state, &decoder);
@@ -281,6 +358,47 @@ mod tests {
         assert!(state.playback.as_ref().expect("playback").playing);
         assert!(wait_until(|| decoder.opened().len() == 2));
         assert_eq!(decoder.opened()[1], (path, 7_500, PlaybackSpeed::X1));
+    }
+
+    /// The engine answers a pause on its own thread, so its last report can arrive late.
+    fn paused_with_a_late_report(
+        label: &str,
+        seek_to: Option<f32>,
+        late_position_ms: u64,
+    ) -> (u64, u64) {
+        let (mut state, decoder) = with_fake_engine(label);
+        playing_note(&mut state, &decoder);
+        progress(&mut state, 3_000);
+        let session = state.playback_engine.session();
+        toggle(&mut state, RUST_CORE_VOICE);
+        let duration_ms = state.playback.as_ref().expect("playback").duration_ms;
+        if let Some(fraction) = seek_to {
+            state.seek_playback(RUST_CORE_VOICE, fraction);
+        }
+
+        let _ = state.update(Message::PlaybackProgress {
+            session,
+            position_ms: late_position_ms,
+        });
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        (decoder.opened()[1].1, duration_ms)
+    }
+
+    #[test]
+    fn a_late_report_from_the_paused_playback_does_not_undo_a_seek() {
+        let (resumed_at, duration_ms) =
+            paused_with_a_late_report("playback_seek_late", Some(0.5), 3_100);
+
+        assert_eq!(resumed_at, duration_ms / 2);
+    }
+
+    #[test]
+    fn the_final_report_of_a_pause_is_kept_when_nothing_was_sought() {
+        let (resumed_at, _) = paused_with_a_late_report("playback_pause_late", None, 3_100);
+
+        assert_eq!(resumed_at, 3_100);
     }
 
     #[test]
@@ -538,6 +656,140 @@ mod tests {
             })
             .collect();
         assert_eq!(downloads, [(chat, Arc::from(RUST_CORE_VOICE))]);
+    }
+
+    fn seek(state: &mut AppState, message_id: &str, fraction: f32) {
+        let _ = state.update(Message::SeekVoiceNote(Arc::from(message_id), fraction));
+    }
+
+    fn started_at(decoder: &FakeDecoder, count: usize) -> u64 {
+        assert!(wait_until(|| decoder.opened().len() == count));
+        decoder.opened()[count - 1].1
+    }
+
+    #[test]
+    fn seeking_the_playing_note_keeps_it_playing_from_there() {
+        let (mut state, decoder) = with_fake_engine("seek_playing");
+        playing_note(&mut state, &decoder);
+        progress(&mut state, 3_000);
+
+        seek(&mut state, RUST_CORE_VOICE, 0.5);
+
+        assert!(state.playback.as_ref().expect("playback").playing);
+        assert_eq!(started_at(&decoder, 2), 21_000);
+    }
+
+    #[test]
+    fn seeking_a_paused_note_stays_paused_and_play_starts_there() {
+        let (mut state, decoder) = with_fake_engine("seek_paused");
+        playing_note(&mut state, &decoder);
+        progress(&mut state, 3_000);
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        seek(&mut state, RUST_CORE_VOICE, 0.5);
+
+        let playback = state.playback.as_ref().expect("playback");
+        assert!(!playback.playing);
+        assert_eq!(playback.position_ms, 21_000);
+
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert_eq!(started_at(&decoder, 2), 21_000);
+    }
+
+    #[test]
+    fn seeking_a_note_that_never_played_makes_its_first_play_start_there() {
+        let (mut state, decoder) = with_fake_engine("seek_idle");
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+
+        seek(&mut state, RUST_CORE_VOICE, 0.5);
+        assert!(state.playback.is_none());
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        assert_eq!(started_at(&decoder, 1), 21_000);
+    }
+
+    #[test]
+    fn seeking_another_note_does_not_interrupt_the_one_playing() {
+        let (mut state, decoder) = with_fake_engine("seek_other");
+        let first = playing_note(&mut state, &decoder);
+        open(&mut state, CHAT_OWEN);
+        give_file(&mut state, OWEN_VOICE);
+
+        seek(&mut state, OWEN_VOICE, 0.5);
+
+        assert_eq!(decoder.live_paths(), [first]);
+        assert!(state.playback_of(RUST_CORE_VOICE).expect("first").playing);
+        toggle(&mut state, OWEN_VOICE);
+        assert_eq!(started_at(&decoder, 2), 18_500);
+    }
+
+    #[test]
+    fn a_note_keeps_its_position_while_another_one_plays() {
+        let (mut state, decoder) = with_fake_engine("seek_kept");
+        playing_note(&mut state, &decoder);
+        toggle(&mut state, RUST_CORE_VOICE);
+        seek(&mut state, RUST_CORE_VOICE, 0.5);
+
+        open(&mut state, CHAT_OWEN);
+        give_file(&mut state, OWEN_VOICE);
+        toggle(&mut state, OWEN_VOICE);
+        assert_eq!(started_at(&decoder, 2), 0);
+        assert_eq!(state.note_playback(RUST_CORE_VOICE).resume_ms, 21_000);
+
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert_eq!(started_at(&decoder, 3), 21_000);
+    }
+
+    #[test]
+    fn a_note_that_is_not_downloaded_ignores_the_seek() {
+        let (mut state, decoder) = with_fake_engine("seek_remote");
+        open(&mut state, CHAT_RUST_CORE);
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir("seek_remote")).expect("backend");
+        state.demo_store = None;
+        state.backend = Some(backend);
+
+        seek(&mut state, RUST_CORE_VOICE, 0.5);
+
+        assert!(commands.try_recv().is_err());
+        give_file(&mut state, RUST_CORE_VOICE);
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert_eq!(started_at(&decoder, 1), 0);
+    }
+
+    #[test]
+    fn seeking_to_the_very_end_of_an_idle_note_rewinds_it() {
+        let (mut state, decoder) = with_fake_engine("seek_end");
+        playing_note(&mut state, &decoder);
+        progress(&mut state, 3_000);
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        seek(&mut state, RUST_CORE_VOICE, 1.0);
+        toggle(&mut state, RUST_CORE_VOICE);
+
+        assert_eq!(started_at(&decoder, 2), 0);
+    }
+
+    #[test]
+    fn seeking_a_note_of_unknown_duration_does_not_restart_it() {
+        let (mut state, decoder) = with_fake_engine("seek_unknown_duration");
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        attachment_of(&mut state, RUST_CORE_VOICE).duration_secs = None;
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(wait_until(|| decoder.opened().len() == 1));
+        progress(&mut state, 7_000);
+
+        seek(&mut state, RUST_CORE_VOICE, 0.5);
+
+        let playback = state.playback.as_ref().expect("playback");
+        assert_eq!(playback.position_ms, 7_000);
+        toggle(&mut state, RUST_CORE_VOICE);
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert_eq!(started_at(&decoder, 2), 7_000);
     }
 
     #[test]
