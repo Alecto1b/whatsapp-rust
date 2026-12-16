@@ -11,7 +11,11 @@ fn passed_checks(checks: &[Value]) -> bool {
     // Consume the expected names in order and reject extra observations.
     let mut actual = checks.iter();
     EXPECTED_CHECKS.into_iter().all(|(name, count)| {
-        (0..count).all(|_| actual.next().is_some_and(|c| c["name"] == name && c["ok"] == true))
+        (0..count).all(|_| {
+            actual
+                .next()
+                .is_some_and(|c| c["name"] == name && c["ok"] == true)
+        })
     }) && actual.next().is_none()
 }
 
