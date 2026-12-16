@@ -392,6 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn core_fixture_contains_both_scroll_anchors_and_query_messages() {
+        let chats = core_chats();
+        let rows = &chats[0].rows;
+        assert_eq!(rows.first().unwrap().id, "bench-photo-000");
+        assert_eq!(rows.last().unwrap().id, "bench-last");
+
+        // Fixture coverage only: these are not counts returned by either app's
+        // search UI. Stock chats, result limits, and indexing are separate.
+        let counts = super::super::Plan::ZEUS.search_queries.map(|query| {
+            chats
+                .iter()
+                .flat_map(|chat| &chat.rows)
+                .filter(|row| match row.content {
+                    Content::Text(body) => body.to_ascii_lowercase().contains(query),
+                    _ => false,
+                })
+                .count()
+        });
+        assert_eq!(counts, [181, 120, 60]);
+    }
+
+    #[test]
     fn core_fixture_matches_plan_and_keeps_separate_textures() {
         let plan = super::super::Plan::ZEUS.dataset;
         let chats = core_chats();

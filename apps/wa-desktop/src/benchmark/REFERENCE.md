@@ -39,6 +39,28 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   GPU result. Collect the same startup, frame, open-chat and playback
   timings on all builds or mark the unmatched metrics unavailable.
 
+## Scroll and search blockers
+
+- The photo chat contains both transcript anchors (`bench-photo-000` and
+  `bench-last`). WA initially renders a bounded 120-message window. Its
+  ordinary transcript scroll does not activate the separate **Load older
+  messages** button. Reaching the top of the local page is not reaching the
+  oldest fixture message, and loading older pages can evict the newest row.
+  Preserve the cap: verify a visible message ID at each reversal and explicitly
+  label any paginated or benchmark-only transport as an adapted workload.
+- The upstream search stage checks nonempty cross-chat **message** results
+  after typing each query in the sidebar. WA's current sidebar search filters
+  chat names and last-message previews, not historical message bodies. The
+  generated friends have video previews, while the matched text is earlier in
+  the transcript. The fixture has 181/120/60 generated text rows containing
+  `the`/`you`/`are` respectively (case-insensitive substring counts, not
+  expected UI result counts). Do not substitute matching chats, in-chat search,
+  or an internal store hit for visible global message results.
+- Leave the benchmark incomplete while these checks cannot be observed in the
+  running UI; do not emit a successful end or compare current phase timings as
+  equivalent. Record the engine and input differences for any separately
+  labelled exploratory run.
+
 ## Media migration gates
 
 - Zeus pins its MP4 reader at `35560e94f5e871a2b2d88bfe964013b39af131e8`
