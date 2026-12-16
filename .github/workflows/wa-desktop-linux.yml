@@ -68,20 +68,29 @@ jobs:
 
           run_tour() {
             local name="$1" mode="$2"
+            local screen='-screen 0 1440x1000x24'
+            if [[ "$mode" == cpu-vulkan-no-mit-shm ]]; then
+              screen+=' -extension MIT-SHM'
+            fi
             printf '\nOffline benchmark run: %s (%s)\n' "$name" "$mode"
-            xvfb-run -a -s '-screen 0 1440x1000x24' bash -euo pipefail -c '
+            xvfb-run -a -s "$screen" bash -euo pipefail -c '
+              query="$(xdpyinfo -queryExtensions)"
+              shm=absent
+              if grep -Eq "^[[:space:]]+MIT-SHM([[:space:]]|$)" <<< "$query"; then
+                shm=present
+              fi
+              printf "X11 MIT-SHM: %s\n" "$shm"
+              case "$3:$shm" in
+                cpu-vulkan:present|cpu-vulkan-no-mit-shm:absent) ;;
+                *) echo "Unexpected X11 extension state" >&2; exit 2 ;;
+              esac
               openbox --sm-disable > "$RUNNER_TEMP/wa-benchmark-openbox-$2.log" 2>&1 &
               wm=$!
               trap "kill $wm 2>/dev/null || true" EXIT
               case "$3" in
-                cpu-vulkan)
+                cpu-vulkan|cpu-vulkan-no-mit-shm)
                   export ICED_BACKEND=wgpu WGPU_BACKEND=vulkan VK_DRIVER_FILES="$4"
                   flags=(--expect-cpu-vulkan)
-                  ;;
-                tiny-skia)
-                  unset WGPU_BACKEND VK_DRIVER_FILES
-                  export ICED_BACKEND=tiny-skia
-                  flags=()
                   ;;
                 *) exit 2 ;;
               esac
@@ -101,8 +110,10 @@ jobs:
 
           run_tour lavapipe-1 cpu-vulkan
           run_tour lavapipe-2 cpu-vulkan
-          if ! run_tour tiny-skia-control tiny-skia; then
-            echo "::warning::Tiny-skia control did not complete the same tour; no renderer comparison can be drawn."
+          # Same adapter and tour, changing only the server's MIT-SHM extension.
+          # This does not disable every possible shared-memory mechanism.
+          if ! run_tour lavapipe-no-mit-shm cpu-vulkan-no-mit-shm; then
+            echo "::warning::MIT-SHM control did not complete the same tour; no memory comparison can be drawn."
           fi
 
   linux-release:
