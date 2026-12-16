@@ -1,6 +1,6 @@
 //! Adapted benchmark search phase. Widget operations verify layout, not presentation.
 use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message};
-use crate::benchmark::Plan;
+use crate::benchmark::{Plan, SEARCH_CHECK};
 use crate::views::chat_list::{BENCHMARK_SEARCH_FIRST_ID, BENCHMARK_SEARCH_RESULTS_ID};
 use iced::Task;
 use iced::widget::{Id, operation, selector};
@@ -251,8 +251,12 @@ impl AppState {
             return iced::exit();
         }
         search.observed = true;
+        let wait = search.wait();
+        if !self.record_benchmark_check(SEARCH_CHECK, Instant::now()) {
+            return iced::exit();
+        }
         log::info!("Offline benchmark visible search results: {query}, {total} matches");
-        search.wait()
+        wait
     }
 }
 

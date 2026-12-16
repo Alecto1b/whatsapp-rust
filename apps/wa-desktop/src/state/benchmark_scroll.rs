@@ -3,6 +3,7 @@
 //! a newer turn.
 
 use super::{AppState, Message, TIMELINE_ID};
+use crate::benchmark::{SETTLE_CHECK, SWEEP_CHECKS};
 use crate::model::ChatId;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{Id, selector};
@@ -298,6 +299,14 @@ impl AppState {
                         DriveCue::Settle => driver.settled = true,
                         DriveCue::Check { .. } => driver.checked_sweeps += 1,
                         _ => unreachable!(),
+                    }
+                    let name = match cue {
+                        DriveCue::Settle => SETTLE_CHECK,
+                        DriveCue::Check { sweep } => SWEEP_CHECKS[sweep as usize],
+                        _ => unreachable!(),
+                    };
+                    if !self.record_benchmark_check(name, now) {
+                        return iced::exit();
                     }
                 }
                 Task::none()

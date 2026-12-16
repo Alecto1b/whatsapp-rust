@@ -2,6 +2,7 @@
 //! The source SHA pins the workload, rather than the upstream README.
 mod plan;
 pub use plan::Plan;
+pub(crate) use plan::{EXPECTED_CHECKS, MINIMIZED_CHECK, SEARCH_CHECK, SETTLE_CHECK, SWEEP_CHECKS};
 
 #[cfg(target_os = "linux")]
 pub mod probe;

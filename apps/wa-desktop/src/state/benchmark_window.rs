@@ -1,6 +1,6 @@
 //! Offline window lifecycle. Only the native window manager can verify minimized state.
 use super::{AppState, CHAT_SEARCH_ID, Message};
-use crate::benchmark::Plan;
+use crate::benchmark::{MINIMIZED_CHECK, Plan};
 use iced::widget::{Id, selector};
 use iced::{Task, window};
 use std::time::Duration;
@@ -136,13 +136,16 @@ impl AppState {
             "Offline benchmark native window state: minimized={expected}, elapsed_ms={}",
             elapsed.as_millis()
         );
-        if expected {
-            driver.stage = Stage::RequestRestore;
-            driver.wait()
+        driver.stage = if expected {
+            Stage::RequestRestore
         } else {
-            driver.stage = Stage::AwaitRedraw;
-            driver.wait()
+            Stage::AwaitRedraw
+        };
+        let wait = driver.wait();
+        if expected && !self.record_benchmark_check(MINIMIZED_CHECK, now) {
+            return iced::exit();
         }
+        wait
     }
 
     pub(super) fn observe_benchmark_restore_redraw(&mut self, now: Instant) -> Task<Message> {
@@ -189,7 +192,10 @@ impl AppState {
             log::error!("Offline benchmark did not remain visible with a cleared search at settle");
             return iced::exit();
         }
-        // Smoke evidence only: the process sampler still needs all phase marks.
+        // A completed workload is not proof of frame presentation or parity.
+        if !self.finish_benchmark_marks(now) {
+            return iced::exit();
+        }
         log::info!(
             "Offline benchmark restored window settled: elapsed_ms={}",
             elapsed.as_millis()

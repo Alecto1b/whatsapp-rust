@@ -145,9 +145,22 @@ with logfile.open("wb") as log:
                     ("picker", 74_600), ("search", 92_200),
                     ("minimized", 111_700), ("settle-again", 120_700),
                 ]
-                if len(records) != 8 or records[0] != expected:
+                checks_by_phase = {
+                    "settle": ["settle: newest message shown"],
+                    "scroll": [
+                        "scroll 1: reached the oldest message",
+                        "scroll 1: back at the newest message",
+                        "scroll 2: reached the oldest message",
+                        "scroll 2: back at the newest message",
+                    ],
+                    "search": ["search: results listed"] * 3,
+                    "minimized": ["minimized: window reports minimized"],
+                }
+                if len(records) != 18 or records[0] != expected:
                     raise SystemExit(f"Unexpected diagnostic phase stream: {records!r}")
-                for mark, (name, due) in zip(records[1:], expected_phases, strict=True):
+                seen = iter(records[1:])
+                for i, (name, due) in enumerate(expected_phases):
+                    mark = next(seen)
                     at = mark.get("elapsed_ms")
                     if (
                         mark != {"event": "phase", "phase": name, "elapsed_ms": at}
@@ -155,6 +168,20 @@ with logfile.open("wb") as log:
                     ):
                         raise SystemExit(f"Unexpected diagnostic phase observation: {mark!r}")
                     print(f"Diagnostic phase: {name}, elapsed_ms={at}")
+                    until = expected_phases[i + 1][1] if i + 1 < len(expected_phases) else 161_000
+                    for check_name in checks_by_phase.get(name, []):
+                        check = next(seen)
+                        checked_at = check.get("elapsed_ms")
+                        if (
+                            check != {"event": "check", "name": check_name, "ok": True, "elapsed_ms": checked_at}
+                            or check.get("ok") is not True
+                            or type(checked_at) is not int or not at <= checked_at < until
+                        ):
+                            raise SystemExit(f"Unexpected diagnostic UI check: {check!r}")
+                        at = checked_at
+                end = next(seen)
+                if end != {"event": "end", "elapsed_ms": int(settled[0][1])}:
+                    raise SystemExit(f"Unexpected diagnostic end observation: {end!r}")
                 phases = observed_scroll_phases(raw_log)
                 observed = [phase.groups() for phase in phases]
                 if observed != EXPECTED_SCROLL_PHASES or phases[-1].end() > switch:

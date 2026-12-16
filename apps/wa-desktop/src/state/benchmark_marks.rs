@@ -1,7 +1,7 @@
 //! Ordered phase observations for the diagnostic process sampler.
 //! A phase boundary is not evidence that its actions or checks passed.
 use super::{AppState, Message};
-use crate::benchmark::Plan;
+use crate::benchmark::{EXPECTED_CHECKS, Plan};
 use iced::Task;
 use std::fs::File;
 use std::io::{self, Write};
@@ -42,16 +42,20 @@ impl PhaseClock {
     }
 }
 
-pub(super) struct Marks {
-    trace: File,
+pub(super) struct Marks<W = File> {
+    trace: W,
     clock: PhaseClock,
+    checks: usize,
+    ended: bool,
 }
 
-impl Marks {
-    pub(super) fn start(trace: File, epoch: Instant) -> io::Result<(Self, Task<Message>)> {
+impl<W: Write> Marks<W> {
+    pub(super) fn start(trace: W, epoch: Instant) -> io::Result<(Self, Task<Message>)> {
         let mut marks = Self {
             trace,
             clock: PhaseClock { epoch, next: 0 },
+            checks: 0,
+            ended: false,
         };
         marks.record_due(Duration::ZERO)?;
         let task = marks.wait();
@@ -62,6 +66,65 @@ impl Marks {
         if let Some(name) = self.clock.accept(elapsed)? {
             write_phase(&mut self.trace, name, elapsed)?;
         }
+        Ok(())
+    }
+
+    fn expected_check(&self) -> Option<(&'static str, &'static str)> {
+        EXPECTED_CHECKS
+            .into_iter()
+            .flat_map(|(phase, name, count)| std::iter::repeat_n((phase, name), count))
+            .nth(self.checks)
+    }
+
+    fn record_check(&mut self, name: &'static str, elapsed: Duration) -> io::Result<()> {
+        let active = self
+            .clock
+            .next
+            .checked_sub(1)
+            .and_then(|idx| Plan::ZEUS.phases.get(idx));
+        let valid = active.is_some_and(|phase| {
+            self.expected_check() == Some((phase.name, name))
+                && (u128::from(phase.from_ms)..u128::from(phase.until_ms))
+                    .contains(&elapsed.as_millis())
+        });
+        if self.ended || !valid {
+            return Err(io::Error::other(format!(
+                "unexpected or mistimed check: {name}"
+            )));
+        }
+        write_mark(
+            &mut self.trace,
+            &serde_json::json!({
+                "event": "check",
+                "name": name,
+                "ok": true,
+                "elapsed_ms": elapsed.as_millis(),
+            }),
+        )?;
+        self.checks += 1;
+        Ok(())
+    }
+
+    fn end(&mut self, elapsed: Duration) -> io::Result<()> {
+        let due = Duration::from_millis(Plan::ZEUS.duration_ms);
+        if self.ended
+            || self.clock.due().is_some()
+            || self.expected_check().is_some()
+            || elapsed < due
+            || elapsed - due >= Duration::from_secs(1)
+        {
+            return Err(io::Error::other(
+                "end requires all verified checks and the final settle",
+            ));
+        }
+        write_mark(
+            &mut self.trace,
+            &serde_json::json!({
+                "event": "end",
+                "elapsed_ms": elapsed.as_millis(),
+            }),
+        )?;
+        self.ended = true;
         Ok(())
     }
 
@@ -76,18 +139,48 @@ impl Marks {
     }
 }
 
-fn write_phase(mut trace: impl Write, phase: &str, elapsed: Duration) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(&serde_json::json!({
-        "event": "phase",
-        "phase": phase,
-        "elapsed_ms": elapsed.as_millis(),
-    }))
-    .map_err(io::Error::other)?;
+fn write_phase(trace: impl Write, phase: &str, elapsed: Duration) -> io::Result<()> {
+    write_mark(
+        trace,
+        &serde_json::json!({
+            "event": "phase",
+            "phase": phase,
+            "elapsed_ms": elapsed.as_millis(),
+        }),
+    )
+}
+
+fn write_mark(mut trace: impl Write, mark: &serde_json::Value) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(mark).map_err(io::Error::other)?;
     bytes.push(b'\n');
     trace.write_all(&bytes)
 }
 
 impl AppState {
+    pub(super) fn record_benchmark_check(&mut self, name: &'static str, now: Instant) -> bool {
+        let Some(marks) = self.benchmark_marks.as_mut() else {
+            return true;
+        };
+        let elapsed = now.saturating_duration_since(marks.clock.epoch);
+        if let Err(error) = marks.record_check(name, elapsed) {
+            log::error!("Offline benchmark check telemetry failed: {error}; elapsed={elapsed:?}");
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn finish_benchmark_marks(&mut self, now: Instant) -> bool {
+        let Some(marks) = self.benchmark_marks.as_mut() else {
+            return true;
+        };
+        let elapsed = now.saturating_duration_since(marks.clock.epoch);
+        if let Err(error) = marks.end(elapsed) {
+            log::error!("Offline benchmark end telemetry failed: {error}; elapsed={elapsed:?}");
+            return false;
+        }
+        true
+    }
+
     pub(super) fn advance_benchmark_phase(&mut self, now: Instant) -> Task<Message> {
         let Some(marks) = self.benchmark_marks.as_mut() else {
             return Task::none();
@@ -104,7 +197,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Instant, PhaseClock, write_phase};
+    use super::{Duration, Instant, Marks, PhaseClock, write_phase};
 
     #[test]
     fn phase_clock_ignores_early_ticks_and_never_backdates_late_ones() {
@@ -116,6 +209,65 @@ mod tests {
         assert_eq!(clock.accept(Duration::from_millis(9_999)).unwrap(), None);
         assert!(clock.accept(Duration::from_millis(10_501)).is_err());
         assert_eq!(clock.next, 1);
+    }
+
+    #[test]
+    fn diagnostic_end_requires_all_observed_checks_in_order_and_in_phase() {
+        let epoch = Instant::now();
+        let (mut marks, _wait) = Marks::start(Vec::new(), epoch).unwrap();
+        let ms = Duration::from_millis;
+        assert!(
+            marks
+                .record_check(crate::benchmark::SEARCH_CHECK, ms(9_000))
+                .is_err()
+        );
+        marks
+            .record_check(crate::benchmark::SETTLE_CHECK, ms(9_000))
+            .unwrap();
+        assert!(
+            marks
+                .record_check(crate::benchmark::SETTLE_CHECK, ms(9_001))
+                .is_err()
+        );
+        for (index, (phase_at, checks)) in [
+            (10_000, &crate::benchmark::SWEEP_CHECKS[..]),
+            (44_000, &[][..]),
+            (74_600, &[][..]),
+            (92_200, &[crate::benchmark::SEARCH_CHECK; 3][..]),
+            (111_700, &[crate::benchmark::MINIMIZED_CHECK][..]),
+            (120_700, &[][..]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            marks.record_due(ms(phase_at)).unwrap();
+            for (offset, name) in checks.iter().enumerate() {
+                assert!(marks.record_check(name, ms(phase_at - 1)).is_err());
+                marks
+                    .record_check(name, ms(phase_at + 50 + offset as u64))
+                    .unwrap();
+            }
+            if index < 5 {
+                assert!(marks.end(ms(161_000)).is_err());
+            }
+        }
+        assert!(marks.end(ms(160_999)).is_err());
+        marks.end(ms(161_001)).unwrap();
+        assert!(marks.end(ms(161_002)).is_err());
+        let marks = String::from_utf8(marks.trace).unwrap();
+        let events: Vec<serde_json::Value> = marks
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["event"] == "check")
+                .count(),
+            9
+        );
+        assert_eq!(events.last().unwrap()["event"], "end");
+        assert!(!events.iter().any(|event| event["event"] == "frames"));
     }
 
     #[test]

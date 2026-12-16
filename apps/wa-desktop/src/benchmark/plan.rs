@@ -21,18 +21,17 @@ const RESTORE: u64 = MINIMIZE_START + 10_000;
 const SETTLE_AGAIN_START: u64 = RESTORE - 1_000;
 const END: u64 = (RESTORE + 40_000) / 1_000 * 1_000;
 
-const SETTLE_CHECK: &str = "settle: newest message shown";
-const SWEEP_CHECKS: [&str; 4] = [
+pub(crate) const SETTLE_CHECK: &str = "settle: newest message shown";
+pub(crate) const SWEEP_CHECKS: [&str; 4] = [
     "scroll 1: reached the oldest message",
     "scroll 1: back at the newest message",
     "scroll 2: reached the oldest message",
     "scroll 2: back at the newest message",
 ];
-const SEARCH_CHECK: &str = "search: results listed";
-const MINIMIZED_CHECK: &str = "minimized: window reports minimized";
+pub(crate) const SEARCH_CHECK: &str = "search: results listed";
+pub(crate) const MINIMIZED_CHECK: &str = "minimized: window reports minimized";
 
-#[cfg(target_os = "linux")]
-pub(super) const EXPECTED_CHECKS: [(&str, &str, usize); 7] = [
+pub(crate) const EXPECTED_CHECKS: [(&str, &str, usize); 7] = [
     ("settle", SETTLE_CHECK, 1),
     ("scroll", SWEEP_CHECKS[0], 1),
     ("scroll", SWEEP_CHECKS[1], 1),
