@@ -10,11 +10,11 @@ fn passed_checks(checks: &[Value]) -> bool {
     // A passing check in the wrong phase cannot validate the intended tour.
     // Consume the expected names in order and reject extra observations.
     let mut actual = checks.iter();
-    EXPECTED_CHECKS.into_iter().all(|(name, count)| {
+    EXPECTED_CHECKS.into_iter().all(|(phase, name, count)| {
         (0..count).all(|_| {
             actual
                 .next()
-                .is_some_and(|c| c["name"] == name && c["ok"] == true)
+                .is_some_and(|c| c["phase"] == phase && c["name"] == name && c["ok"] == true)
         })
     }) && actual.next().is_none()
 }
@@ -322,9 +322,11 @@ mod tests {
             app: json!({"window":[1280.0,800.0]}),
             ..Recorder::default()
         };
-        for (name, count) in EXPECTED_CHECKS {
+        for (phase, name, count) in EXPECTED_CHECKS {
             for _ in 0..count {
-                recorder.checks.push(json!({"name": name, "ok": true}));
+                recorder
+                    .checks
+                    .push(json!({"phase": phase, "name": name, "ok": true}));
             }
         }
         for phase in Plan::ZEUS.phases {
@@ -349,14 +351,18 @@ mod tests {
     }
 
     #[test]
-    fn reordered_or_extra_checks_cannot_be_compared() {
+    fn checks_in_the_wrong_order_or_phase_cannot_be_compared() {
         let mut reordered = complete_recorder();
         reordered.checks.swap(0, 1);
         let mut extra = complete_recorder();
         extra
             .checks
             .push(json!({"name": "not in tour", "ok": true}));
-        for recorder in [reordered, extra] {
+        let mut wrong_phase = complete_recorder();
+        wrong_phase.checks[1]["phase"] = json!("churn");
+        let mut missing_phase = complete_recorder();
+        missing_phase.checks[1]["phase"] = Value::Null;
+        for recorder in [reordered, extra, wrong_phase, missing_phase] {
             let report = recorder.finish(meta());
             assert_eq!(report.status, "invalid");
             assert_eq!(

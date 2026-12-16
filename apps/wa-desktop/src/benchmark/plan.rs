@@ -32,14 +32,14 @@ const SEARCH_CHECK: &str = "search: results listed";
 const MINIMIZED_CHECK: &str = "minimized: window reports minimized";
 
 #[cfg(target_os = "linux")]
-pub(super) const EXPECTED_CHECKS: [(&str, usize); 7] = [
-    (SETTLE_CHECK, 1),
-    (SWEEP_CHECKS[0], 1),
-    (SWEEP_CHECKS[1], 1),
-    (SWEEP_CHECKS[2], 1),
-    (SWEEP_CHECKS[3], 1),
-    (SEARCH_CHECK, SEARCH_QUERIES.len()),
-    (MINIMIZED_CHECK, 1),
+pub(super) const EXPECTED_CHECKS: [(&str, &str, usize); 7] = [
+    ("settle", SETTLE_CHECK, 1),
+    ("scroll", SWEEP_CHECKS[0], 1),
+    ("scroll", SWEEP_CHECKS[1], 1),
+    ("scroll", SWEEP_CHECKS[2], 1),
+    ("scroll", SWEEP_CHECKS[3], 1),
+    ("search", SEARCH_CHECK, SEARCH_QUERIES.len()),
+    ("minimized", MINIMIZED_CHECK, 1),
 ];
 
 #[derive(Debug, Clone, Copy, Serialize)]

@@ -148,7 +148,14 @@ pub fn measure(
                     phase = Some(next);
                     next_sample = now + batch;
                 }
-                Some("check") => recorder.checks.push(mark),
+                Some("check") => {
+                    let active = phase.ok_or_else(|| invalid("check arrived before a phase"))?;
+                    let mut observed = mark;
+                    // Do not trust a phase name supplied by the child. Attribute
+                    // the check to the phase actually open in the mark stream.
+                    observed["phase"] = Value::from(Plan::ZEUS.phases[active].name);
+                    recorder.checks.push(observed);
+                }
                 Some("frames") => {
                     let active = phase.ok_or_else(|| invalid("frames arrived before a phase"))?;
                     let expected = Plan::ZEUS.phases[active];
