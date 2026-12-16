@@ -57,7 +57,9 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   during page turns, caps delayed timer steps instead of catching up, and
   requires the actual oldest/newest fixture row on screen at each reversal.
   These are adapted checks, not reference-equivalent measurements; they do not
-  produce the reference runner's success marks.
+  produce the reference runner's success marks. A headless layout test separately
+  exercises the actual Iced sensors, selectors and scroll operations on
+  both page directions, without loading media or measuring renderer throughput.
 - The upstream search stage checks nonempty cross-chat **message** results
   after typing each query in the sidebar. WA's current sidebar search filters
   chat names and last-message previews, not historical message bodies. The

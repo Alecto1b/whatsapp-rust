@@ -551,6 +551,154 @@ mod tests {
         assert!(!state.benchmark_scroll_driver_complete());
     }
 
+    fn run_layout_operations(
+        state: &AppState,
+        renderer: &mut iced::Renderer,
+        cache: iced_test::runtime::user_interface::Cache,
+        task: Task<Message>,
+        redraws: Option<iced::time::Instant>,
+    ) -> (iced_test::runtime::user_interface::Cache, Vec<Message>) {
+        use futures::StreamExt;
+        use iced::advanced::widget::operation::Outcome;
+        use iced_test::runtime::{Action, UserInterface, task};
+
+        let mut ui = UserInterface::build(
+            crate::views::conversation::view(state),
+            iced::Size::new(1280.0, 800.0),
+            cache,
+            renderer,
+        );
+        let mut messages = Vec::new();
+        if let Some(mut actions) = task::into_stream(task) {
+            futures::executor::block_on(async {
+                while let Some(action) = actions.next().await {
+                    match action {
+                        Action::Widget(mut operation) => loop {
+                            ui.operate(renderer, &mut operation);
+                            match operation.finish() {
+                                Outcome::Chain(next) => operation = next,
+                                Outcome::None | Outcome::Some(()) => break,
+                            }
+                        },
+                        Action::Output(message) => messages.push(message),
+                        _ => panic!("unexpected action in offline layout test"),
+                    }
+                }
+            });
+        }
+        if let Some(at) = redraws {
+            let _ = ui.update(
+                &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                    at,
+                ))],
+                iced::mouse::Cursor::Unavailable,
+                renderer,
+                &mut iced_test::core::clipboard::Null,
+                &mut messages,
+            );
+        }
+        (ui.into_cache(), messages)
+    }
+
+    #[test]
+    fn headless_timeline_sensor_and_selectors_restore_a_real_row_in_both_directions() {
+        use super::super::BenchmarkChurn;
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::demo_seed;
+        use crate::state::floating_date::{TimelineAction, TimelineRow};
+        use iced::advanced::renderer::Headless;
+        use iced::widget::operation::RelativeOffset;
+        use iced_test::runtime::user_interface::Cache;
+
+        let path = std::path::Path::new("layout-only-benchmark-fixture");
+        // The layout keeps synthetic row and attachment dimensions, but no
+        // media is fetched or decoded in this widget test.
+        let dataset = demo_seed::core_benchmark_dataset(path, 1_704_067_200_000, &[]);
+        let chat_id = dataset.initial_active_chat.clone();
+        let mut state = AppState::boot_benchmark_dataset(path, dataset, 0);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
+            .unwrap();
+        let initial_first = state.messages.first().unwrap().id.clone();
+        let epoch = Instant::now();
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: chat_id,
+            initial_anchor: Arc::from("bench-last"),
+            targets: Vec::new().into_iter(),
+            completed: 0,
+        });
+
+        let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::theme::UI_FONT,
+            iced::Pixels(16.0),
+            None,
+        ))
+        .expect("headless renderer");
+        let mut cache = Cache::default();
+
+        for (toward_oldest, ms, snap) in [
+            (true, 10_000, RelativeOffset::END),
+            (false, 18_500, RelativeOffset::START),
+        ] {
+            let now = epoch + Duration::from_millis(ms);
+            let prior_first = state.messages.first().unwrap().id.clone();
+            let edge = if toward_oldest {
+                state.messages.first().unwrap().id.clone()
+            } else {
+                state.messages.last().unwrap().id.clone()
+            };
+            let (next_cache, events) = run_layout_operations(
+                &state,
+                &mut renderer,
+                cache,
+                operation::snap_to(TIMELINE_ID, snap),
+                Some(iced::time::Instant::now()),
+            );
+            cache = next_cache;
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    Message::Timeline(TimelineAction::Shown(TimelineRow::Message(id)))
+                        if *id == edge
+                )),
+                "Iced did not observe the expected page edge {edge}"
+            );
+            for event in events {
+                if let Message::Timeline(action) = event {
+                    state.observe_benchmark_scroll_edge(action, now);
+                }
+            }
+            assert!(state.benchmark_page_anchor(&edge));
+            // Run pre-layout measurement, post-layout measurement, scroll
+            // action, and fresh post-scroll verification without mocks.
+            let mut next = state.take_benchmark_page_measure().unwrap();
+            for _ in 0..4 {
+                let (next_cache, messages) =
+                    run_layout_operations(&state, &mut renderer, cache, next, None);
+                cache = next_cache;
+                let [message] = <[Message; 1]>::try_from(messages)
+                    .expect("expected exactly one benchmark layout response");
+                let Message::BenchmarkScroll(action) = message else {
+                    panic!("unexpected benchmark layout response");
+                };
+                let task = state.benchmark_scroll_action(action, now);
+                next = task.chain(
+                    state
+                        .take_benchmark_page_measure()
+                        .unwrap_or_else(Task::none),
+                );
+            }
+
+            assert!(state.benchmark_page_turn.is_none());
+            assert!(!state.benchmark_scroll_unverified);
+            assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+            assert_ne!(state.messages.first().unwrap().id, prior_first);
+        }
+        assert_eq!(state.messages.first().unwrap().id, initial_first);
+        assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");
+    }
+
     #[test]
     fn restoring_keeps_the_rows_viewport_offset_and_rejects_clamping() {
         let layout = AnchorLayout {

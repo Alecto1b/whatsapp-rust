@@ -1160,7 +1160,7 @@ fn prepare_benchmark_thumbnails(cache: &std::path::Path) -> std::io::Result<Vec<
         .collect()
 }
 
-fn core_benchmark_dataset(
+pub(super) fn core_benchmark_dataset(
     cache: &std::path::Path,
     now: i64,
     thumbnails: &[InlineThumbnail],
