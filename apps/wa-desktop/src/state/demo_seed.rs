@@ -81,6 +81,46 @@ impl DemoStore {
         Some((rows.to_vec(), has_older))
     }
 
+    pub(super) fn benchmark_adjacent_page(
+        &self,
+        chat_id: &ChatId,
+        current: &[UiMessage],
+        observed_edge: &str,
+        toward_oldest: bool,
+    ) -> Option<(Vec<UiMessage>, bool)> {
+        const OVERLAP: usize = 40;
+        let limit = crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        let rows = self.messages_by_chat.get(chat_id)?;
+        let edge = if toward_oldest {
+            current.first()?
+        } else {
+            current.last()?
+        };
+        if current.len() != limit || edge.id.as_ref() != observed_edge {
+            return None;
+        }
+        let start = rows.iter().position(|row| row.id == current[0].id)?;
+        let stored = rows.get(start..start + limit)?;
+        if !current
+            .iter()
+            .zip(stored)
+            .all(|(active, stored)| active.chat_id == *chat_id && active.id == stored.id)
+        {
+            return None;
+        }
+
+        let stride = limit - OVERLAP;
+        let next = if toward_oldest {
+            start.saturating_sub(stride)
+        } else {
+            (start + stride).min(rows.len() - limit)
+        };
+        if next == start {
+            return None;
+        }
+        self.bounded_page(chat_id, next..next + limit)
+    }
+
     pub fn older_page(
         &self,
         chat_id: &ChatId,
@@ -2548,6 +2588,63 @@ mod benchmark_dataset_tests {
         // An ordinary selection still uses the normal demo page size.
         state.handle_select_chat(chat_id);
         assert_eq!(state.messages.len(), DEMO_INITIAL_PAGE_SIZE);
+    }
+
+    #[test]
+    fn benchmark_paging_uses_fresh_edge_events_in_both_directions() {
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::floating_date::{TimelineAction, TimelineRow};
+        use crate::state::{AppState, BenchmarkChurn};
+        use std::time::Duration;
+        use wacore::time::Instant;
+
+        let cache = Path::new("test-benchmark-cache");
+        let dataset = core_benchmark_dataset(cache, 0, &[]);
+        let chat_id = dataset.initial_active_chat.clone();
+        let all = &dataset.store.messages_by_chat[&chat_id];
+        let newest_start = all.len() - ACTIVE_MESSAGE_WINDOW_LIMIT;
+        let expected_first = all[newest_start].id.clone();
+        let older_start = newest_start.saturating_sub(ACTIVE_MESSAGE_WINDOW_LIMIT - 40);
+        let older_first = all[older_start].id.clone();
+        let older_last = all[older_start + ACTIVE_MESSAGE_WINDOW_LIMIT - 1].id.clone();
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
+            .unwrap();
+        let epoch = Instant::now();
+        let oldest = TimelineRow::Message(expected_first.clone());
+        let show = |state: &mut AppState, row: TimelineRow, ms| {
+            state.observe_benchmark_scroll_edge(
+                TimelineAction::Shown(row),
+                epoch + Duration::from_millis(ms),
+            );
+        };
+        show(&mut state, oldest.clone(), 10_000);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: chat_id,
+            initial_anchor: Arc::from("bench-last"),
+            targets: Vec::new().into_iter(),
+            completed: 0,
+        });
+        show(&mut state, oldest.clone(), 9_999);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        show(&mut state, oldest.clone(), 10_000);
+        assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        assert_eq!(state.messages.last().unwrap().id, older_last);
+
+        show(&mut state, oldest, 10_001);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        let newest = TimelineRow::Message(older_last);
+        show(&mut state, newest.clone(), 18_001);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        show(&mut state, newest, 18_500);
+        assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");
     }
 
     #[test]

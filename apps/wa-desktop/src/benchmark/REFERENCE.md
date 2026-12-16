@@ -48,8 +48,11 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   Ordinary transcript scroll does not activate the separate **Load older
   messages** button. Reaching the top of the local page is not reaching the
   oldest fixture message, and loading older pages can evict the newest row.
-  Preserve the cap: verify a visible message ID at each reversal and explicitly
-  label any paginated or benchmark-only transport as an adapted workload.
+  The benchmark can now replace the page when the active sweep's edge widget
+  reports it is shown, retaining at least 40 messages and never exceeding
+  the cap. This adapter does not yet drive scrolling, restore the overlap at
+  the same viewport position, or emit a successful sweep. Label results
+  from this transport as adapted, not as reference-equivalent measurements.
 - The upstream search stage checks nonempty cross-chat **message** results
   after typing each query in the sidebar. WA's current sidebar search filters
   chat names and last-message previews, not historical message bodies. The

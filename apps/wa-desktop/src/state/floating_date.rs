@@ -84,6 +84,18 @@ impl AppState {
         self.floating_date = FloatingDate::default();
     }
 
+    pub(super) fn prune_benchmark_timeline_rows(&mut self) {
+        let active: HashSet<_> = self
+            .messages
+            .iter()
+            .map(|message| message.id.as_ref())
+            .collect();
+        self.floating_date.in_view.retain(|row| match row {
+            TimelineRow::Message(id) => active.contains(id.as_ref()),
+            TimelineRow::DateMarker(_) => false,
+        });
+    }
+
     pub(super) fn benchmark_anchor_visible(
         &self,
         chat_id: &crate::model::ChatId,

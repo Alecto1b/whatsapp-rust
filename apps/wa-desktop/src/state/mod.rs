@@ -826,6 +826,62 @@ impl AppState {
         Ok(())
     }
 
+    /// Accept only an actual message sensor event for the edge in the
+    /// active sweep. This transports a bounded page, not a scroll measurement.
+    fn observe_benchmark_scroll_edge(
+        &mut self,
+        action: floating_date::TimelineAction,
+        now: Instant,
+    ) {
+        use floating_date::{TimelineAction, TimelineRow};
+
+        let observed = match (&self.benchmark_churn, &action) {
+            (Some(_), TimelineAction::Shown(TimelineRow::Message(id))) => {
+                if !self.messages.iter().any(|message| message.id == *id) {
+                    // A queued callback from an evicted window is not evidence.
+                    return;
+                }
+                Some(Arc::clone(id))
+            }
+            _ => None,
+        };
+        self.handle_timeline_action(action, now);
+        let (Some(churn), Some(observed)) = (&self.benchmark_churn, observed) else {
+            return;
+        };
+        if churn.completed != 0 || !self.benchmark_anchor_visible(&churn.initial_chat, &observed) {
+            return;
+        }
+
+        let plan = crate::benchmark::Plan::ZEUS;
+        let elapsed = now.saturating_duration_since(churn.epoch);
+        let Some(since_start) = elapsed.checked_sub(Duration::from_millis(plan.phases[1].from_ms))
+        else {
+            return;
+        };
+        let sweep_span = plan.sweep_ms + plan.sweep_pause_ms;
+        let millis = since_start.as_millis();
+        let sweep = millis / u128::from(sweep_span);
+        if sweep >= u128::from(plan.scroll_sweeps)
+            || millis % u128::from(sweep_span) >= u128::from(plan.sweep_ms)
+        {
+            return;
+        }
+
+        let chat_id = churn.initial_chat.clone();
+        let toward_oldest = sweep.is_multiple_of(2);
+        let Some((page, has_older)) = self.demo_store.as_ref().and_then(|store| {
+            store.benchmark_adjacent_page(&chat_id, &self.messages, &observed, toward_oldest)
+        }) else {
+            return;
+        };
+
+        if self.with_chat_window(|win| win.load_page(&chat_id, page, has_older, false)) {
+            self.prune_benchmark_timeline_rows();
+            self.refresh_local_memory_stats();
+        }
+    }
+
     fn start_benchmark_churn(&mut self, epoch: Instant, initial_chat: &ChatId) -> Task<Message> {
         let planned = crate::benchmark::Plan::ZEUS.chat_switches as usize;
         // Fixture order is photo chat, then friends in descending last activity.
@@ -1279,7 +1335,9 @@ impl AppState {
                 self.scrolled_from_bottom = from_bottom;
                 self.flush_pending_reads();
             }
-            Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
+            Message::Timeline(action) => {
+                self.observe_benchmark_scroll_edge(action, Instant::now());
+            }
             Message::QuoteJump(action) => return self.handle_quote_jump(action),
             Message::JumpToBottom => {
                 self.scrolled_from_bottom = 0.0;
