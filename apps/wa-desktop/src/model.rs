@@ -495,6 +495,14 @@ pub struct QuotedMessage {
     pub origin_chat: Option<ChatId>,
 }
 
+/// Someone else reacted live to a stored message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionAlert {
+    pub target: Box<UiMessage>,
+    pub reactor: Arc<str>,
+    pub emoji: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReactionSummary {
     pub emoji: String,
@@ -878,6 +886,7 @@ pub enum BackendEvent {
         message: Box<UiMessage>,
         mentions_me: bool,
     },
+    LiveReactionReceived(ReactionAlert),
     StatusRemoved(Arc<str>),
     AccountKindLoaded(AccountKind),
     AccountRemoved,

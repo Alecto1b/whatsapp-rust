@@ -49,7 +49,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         SettingsPage::Notifications => (
             "Notifications",
             Some(SettingsPage::Root),
-            account_settings::notifications_page(state),
+            super::notification_settings::page(state),
         ),
         SettingsPage::Shortcuts => (
             "Keyboard shortcuts",
