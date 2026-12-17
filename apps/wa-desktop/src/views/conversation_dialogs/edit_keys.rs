@@ -94,7 +94,7 @@ impl Operation for FocusedEdit {
         if state.is_focused() {
             self.0 = [CLOSE_ID, EDIT_INPUT_ID, SAVE_ID]
                 .into_iter()
-                .find(|candidate| id == Some(&Id::new(*candidate)));
+                .find(|candidate| id == Some(&Id::new(candidate)));
         }
     }
 }
