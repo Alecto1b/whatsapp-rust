@@ -151,3 +151,55 @@ fn switching_chats_closes_the_viewer() {
     )));
     assert!(state.media_viewer.is_none());
 }
+
+#[test]
+fn manual_download_can_retry_when_command_receiver_is_closed() {
+    use crate::backend::BackendHandle;
+    use crate::model::{BackendCommand, MediaDownloadState};
+
+    let mut state = chat_with_photos("viewer-download-closed");
+    let dir = temp_dir("viewer-download-closed-files");
+    let mut cold = photo_message(&state.messages[0], "cold-queue", &dir.join("cold.png"));
+    let MessageContent::Media { attachment, .. } = &mut cold.content else {
+        panic!("a photo message");
+    };
+    attachment.local_path = None;
+    attachment.thumb_path = None;
+    attachment.download_state = MediaDownloadState::RemoteAvailable;
+    let id = Arc::clone(&cold.id);
+    state.messages.push(cold);
+    act(
+        &mut state,
+        ViewerAction::Open {
+            message_id: Arc::clone(&id),
+            source: ViewerSource::Chat,
+        },
+    );
+    let (backend, rx) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.demo_store = None;
+    state.backend = Some(backend);
+    assert!(rx.close());
+
+    let status = |state: &AppState| {
+        let Some(MessageContent::Media { attachment, .. }) = state
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .map(|message| &message.content)
+        else {
+            panic!("message missing");
+        };
+        attachment.download_state.clone()
+    };
+
+    let _ = state.update(Message::DownloadMedia(Arc::clone(&id)));
+    assert_ne!(status(&state), MediaDownloadState::Downloading);
+
+    let (replacement, rx) = BackendHandle::with_command_receiver(&dir).expect("retry backend");
+    state.backend = Some(replacement);
+    let _ = state.update(Message::DownloadMedia(Arc::clone(&id)));
+    assert_eq!(status(&state), MediaDownloadState::Downloading);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::DownloadMedia { message_id, .. }) if message_id == id)
+    );
+}

@@ -2,6 +2,7 @@
 
 mod camera;
 mod edit;
+mod edit_keys;
 mod event;
 mod picker;
 mod pin;

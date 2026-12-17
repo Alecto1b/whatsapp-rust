@@ -2,7 +2,9 @@ use super::AppState;
 use super::demo_seed::{CHAT_RUST_CORE, DemoStore};
 use crate::backend::api::FeatureCommand;
 use crate::backend::pins::{ChatPins, MAX_PINS, PinChange, PinLength, PinTarget, PinnedMessage};
-use crate::model::{ChatId, MediaKind, MessageContent, ReceiptStatus, UiMessage};
+use crate::model::{
+    AuthState, BackendCommand, ChatId, MediaKind, MessageContent, ReceiptStatus, UiMessage,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -122,12 +124,15 @@ impl AppState {
 
     pub fn pin_menu(&self, message: &UiMessage, now_secs: i64) -> PinMenu {
         let pinned = self.is_pinned(&message.id, now_secs);
-        let kept = self.is_kept(&message.id);
-        let disappears = self.chat_disappears().is_some();
         PinMenu {
             pin: (pinned || can_pin(message)).then_some(pinned),
-            keep: ((kept && disappears) || (disappears && can_keep(message))).then_some(kept),
+            keep: self.keep_option(message),
         }
+    }
+
+    fn keep_option(&self, message: &UiMessage) -> Option<bool> {
+        let kept = self.is_kept(&message.id);
+        (self.chat_disappears().is_some() && (kept || can_keep(message))).then_some(kept)
     }
 
     pub(super) fn handle_pins(&mut self, action: PinAction) {
@@ -171,7 +176,6 @@ impl AppState {
         self.pins.banner_index = None;
         self.pins.dialog = None;
         if self.demo_store.is_none() {
-            self.pins.by_chat.remove(chat_id);
             self.send_feature(FeatureCommand::LoadPins {
                 chat_id: chat_id.clone(),
             });
@@ -239,6 +243,14 @@ impl AppState {
             self.pins.dialog = Some(PinDialog::LimitReached);
             return;
         }
+        if self.demo_store.is_none() {
+            self.send_pin_feature(|owner| FeatureCommand::SetPin {
+                owner,
+                chat_id,
+                change: PinChange::Pin { target, length },
+            });
+            return;
+        }
         let now_ms = wacore::time::now_millis();
         let pinned = PinnedMessage {
             target: target.clone(),
@@ -250,12 +262,6 @@ impl AppState {
             let kept_pins = pins.into_iter().filter(|pin| pin.target != target);
             (kept_pins.chain([pinned]).collect(), kept)
         });
-        if self.demo_store.is_none() {
-            self.send_feature(FeatureCommand::SetPin {
-                chat_id,
-                change: PinChange::Pin { target, length },
-            });
-        }
     }
 
     fn unpin(&mut self, id: &str) {
@@ -270,6 +276,14 @@ impl AppState {
         }) else {
             return;
         };
+        if self.demo_store.is_none() {
+            self.send_pin_feature(|owner| FeatureCommand::SetPin {
+                owner,
+                chat_id,
+                change: PinChange::Unpin(target),
+            });
+            return;
+        }
         self.edit_open_pins(&chat_id, |pins, kept| {
             (
                 pins.into_iter()
@@ -278,12 +292,6 @@ impl AppState {
                 kept,
             )
         });
-        if self.demo_store.is_none() {
-            self.send_feature(FeatureCommand::SetPin {
-                chat_id,
-                change: PinChange::Unpin(target),
-            });
-        }
     }
 
     /// Unkeeping your own message stops everyone else from keeping it, so WhatsApp Web
@@ -292,6 +300,9 @@ impl AppState {
         let Some(message) = self.open_message(id) else {
             return;
         };
+        if self.keep_option(message) != Some(true) {
+            return;
+        }
         if message.from_me {
             self.pins.dialog = Some(PinDialog::UnkeepOwn(PinTarget::of(message)));
             return;
@@ -303,9 +314,22 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
-        let Some(target) = self.open_message(id).map(PinTarget::of) else {
+        let Some(message) = self.open_message(id) else {
             return;
         };
+        if message.chat_id != chat_id || self.keep_option(message) != Some(!keep) {
+            return;
+        }
+        let target = PinTarget::of(message);
+        if self.demo_store.is_none() {
+            self.send_pin_feature(|owner| FeatureCommand::SetKeep {
+                owner,
+                chat_id,
+                target,
+                keep,
+            });
+            return;
+        }
         self.edit_open_pins(&chat_id, |pins, kept| {
             let others = kept.into_iter().filter(|kept| *kept != target.message_id);
             let kept = match keep {
@@ -314,12 +338,20 @@ impl AppState {
             };
             (pins, kept)
         });
-        if self.demo_store.is_none() {
-            self.send_feature(FeatureCommand::SetKeep {
-                chat_id,
-                target,
-                keep,
-            });
+    }
+
+    fn send_pin_feature(&mut self, command: impl FnOnce(Arc<str>) -> FeatureCommand) {
+        let AuthState::Connected { self_jid, .. } = &self.auth else {
+            self.toast_error = Some("Connect before changing pins or kept messages.".into());
+            return;
+        };
+        let message = BackendCommand::Feature(Box::new(command(Arc::clone(self_jid))));
+        if !self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.try_send(message))
+        {
+            self.toast_error = Some("Could not send the pin or Keep change. Try again.".into());
         }
     }
 
@@ -445,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn pinning_asks_how_long_shows_the_pin_at_once_and_tells_whatsapp() {
+    fn confirming_pin_sends_the_choice_but_waits_for_authoritative_state() {
         let mut state = open(CHAT_MAYA);
         let commands = live(&mut state);
         let id = last_text_id(&state);
@@ -462,9 +494,8 @@ mod tests {
         let _ = state.update(pins(PinAction::ConfirmPin));
 
         let now = wacore::time::now_secs();
-        assert!(state.is_pinned(&id, now));
-        assert!(!state.is_pinned(&id, now + PinLength::Day.secs() + 1));
-        assert_eq!(state.banner_pin(now).map(|shown| shown.count), Some(1));
+        assert!(!state.is_pinned(&id, now));
+        assert!(state.banner_pin(now).is_none());
         assert!(features(&commands).iter().any(|command| matches!(
             command,
             FeatureCommand::SetPin {
@@ -475,17 +506,19 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_whatsapp_refused_disappears_when_the_backend_reports_the_stored_pins() {
+    fn a_pin_not_yet_confirmed_never_changes_the_open_chat_cache() {
         let mut state = open(CHAT_MAYA);
         let _commands = live(&mut state);
         let id = last_text_id(&state);
         pin(&mut state, &id);
-        assert!(state.is_pinned(&id, wacore::time::now_secs()));
+        assert!(!state.is_pinned(&id, wacore::time::now_secs()));
 
+        let owner = Some(state.self_sender().0);
         let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
-            Box::new(FeatureEvent::PinsChanged(ChatPins::empty(ChatId::from(
-                CHAT_MAYA,
-            )))),
+            Box::new(FeatureEvent::PinsChanged {
+                owner,
+                pins: ChatPins::empty(ChatId::from(CHAT_MAYA)),
+            }),
         ))));
         assert!(!state.is_pinned(&id, wacore::time::now_secs()));
     }
@@ -493,7 +526,6 @@ mod tests {
     #[test]
     fn a_full_chat_preserves_existing_pins_even_if_a_dialog_was_open() {
         let mut state = open(CHAT_MAYA);
-        let commands = live(&mut state);
         let ids: Vec<Arc<str>> = state
             .messages
             .iter()
@@ -509,7 +541,7 @@ mod tests {
         for id in &ids[..MAX_PINS] {
             pin(&mut state, id);
         }
-        let _ = features(&commands);
+        let commands = live(&mut state);
 
         let _ = state.update(pins(PinAction::Pin(Arc::clone(&another))));
         assert_eq!(state.pins.dialog, Some(PinDialog::LimitReached));
@@ -539,14 +571,22 @@ mod tests {
         assert_eq!(state.pin_menu(&mine, now).keep, Some(false));
 
         let _ = state.update(pins(PinAction::Keep(Arc::clone(&mine.id))));
-        assert!(state.is_kept(&mine.id));
+        assert!(!state.is_kept(&mine.id));
+        let mut confirmed = state
+            .pins
+            .by_chat
+            .get(&mine.chat_id)
+            .cloned()
+            .unwrap_or_else(|| ChatPins::empty(mine.chat_id.clone()));
+        confirmed.kept.insert(Arc::clone(&mine.id));
+        state.pins_changed(confirmed);
         assert_eq!(state.pin_menu(&mine, now).keep, Some(true));
 
         let _ = state.update(pins(PinAction::Unkeep(Arc::clone(&mine.id))));
         assert!(matches!(state.pins.dialog, Some(PinDialog::UnkeepOwn(_))));
         assert!(state.is_kept(&mine.id), "nothing changes before confirming");
         let _ = state.update(pins(PinAction::ConfirmUnkeep));
-        assert!(!state.is_kept(&mine.id));
+        assert!(state.is_kept(&mine.id), "wait for authoritative Unkeep");
 
         let sent: Vec<bool> = features(&commands)
             .into_iter()
@@ -561,6 +601,48 @@ mod tests {
             details.ephemeral_secs = None;
         }
         assert_eq!(state.pin_menu(&mine, now).keep, None);
+    }
+
+    #[test]
+    fn a_stale_keep_menu_or_dialog_does_not_send_after_the_timer_changes() {
+        let mut state = open(CHAT_RUST_CORE);
+        let commands = live(&mut state);
+        let mine = state
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.from_me && matches!(m.content, crate::model::MessageContent::Text(_)))
+            .cloned()
+            .expect("own message");
+        let now = wacore::time::now_secs();
+        assert_eq!(state.pin_menu(&mine, now).keep, Some(false));
+        let timer = state.active_details.as_ref().expect("chat").ephemeral_secs;
+        state.active_details.as_mut().expect("chat").ephemeral_secs = None;
+
+        let _ = state.update(pins(PinAction::Keep(Arc::clone(&mine.id))));
+        assert!(
+            features(&commands).is_empty(),
+            "queued Keep must not send after the timer is disabled"
+        );
+
+        state.active_details.as_mut().expect("chat").ephemeral_secs = timer;
+        let mut confirmed = ChatPins::empty(mine.chat_id.clone());
+        confirmed.kept.insert(Arc::clone(&mine.id));
+        state.pins_changed(confirmed);
+        let _ = state.update(pins(PinAction::Unkeep(Arc::clone(&mine.id))));
+        assert!(matches!(state.pins.dialog, Some(PinDialog::UnkeepOwn(_))));
+        state.active_details.as_mut().expect("chat").ephemeral_secs = None;
+        let _ = state.update(pins(PinAction::ConfirmUnkeep));
+        assert!(state.is_kept(&mine.id));
+        assert!(
+            features(&commands).is_empty(),
+            "an old Unkeep confirmation must not send after the timer is disabled"
+        );
+        let _ = state.update(pins(PinAction::Unkeep(Arc::clone(&mine.id))));
+        assert!(
+            state.pins.dialog.is_none(),
+            "stale Unkeep cannot reopen the dialog"
+        );
     }
 
     #[test]

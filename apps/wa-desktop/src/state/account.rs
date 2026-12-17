@@ -76,7 +76,8 @@ impl AppState {
             | SettingsPage::Chats
             | SettingsPage::MediaUploadQuality
             | SettingsPage::Notifications
-            | SettingsPage::Shortcuts => {}
+            | SettingsPage::Shortcuts
+            | SettingsPage::AudioDevices => {}
         }
     }
 

@@ -43,6 +43,8 @@ struct PinRow {
     at_ms: i64,
     #[diesel(sql_type = Nullable<BigInt>)]
     expires_at: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    message_expires_at: Option<i64>,
 }
 
 #[derive(QueryableByName)]
@@ -67,7 +69,8 @@ pub(super) fn apply_pin_tx(conn: &mut SqliteConnection, update: &PinUpdate) -> Q
             pinned = excluded.pinned,
             at_ms = excluded.at_ms,
             expires_at = excluded.expires_at
-         WHERE excluded.at_ms >= message_pins.at_ms",
+         WHERE (excluded.at_ms, -excluded.pinned)
+             > (message_pins.at_ms, -message_pins.pinned)",
     )
     .bind::<Text, _>(update.chat_id.as_str())
     .bind::<Text, _>(update.target.message_id.as_ref())
@@ -76,16 +79,6 @@ pub(super) fn apply_pin_tx(conn: &mut SqliteConnection, update: &PinUpdate) -> Q
     .bind::<Integer, _>(pinned)
     .bind::<BigInt, _>(update.at_ms)
     .bind::<Nullable<BigInt>, _>(expires_at)
-    .execute(conn)?;
-    // WhatsApp Web keeps only the newest pins of a chat and unpins the rest.
-    sql_query(
-        "UPDATE message_pins SET pinned = 0, expires_at = NULL
-         WHERE chat_jid = ?1 AND pinned = 1 AND message_id NOT IN (
-            SELECT message_id FROM message_pins WHERE chat_jid = ?1 AND pinned = 1
-            ORDER BY at_ms DESC LIMIT ?2)",
-    )
-    .bind::<Text, _>(update.chat_id.as_str())
-    .bind::<BigInt, _>(i64::try_from(MAX_PINS).unwrap_or(i64::MAX))
     .execute(conn)?;
     Ok(())
 }
@@ -97,7 +90,8 @@ pub(super) fn apply_keep_tx(conn: &mut SqliteConnection, update: &KeepUpdate) ->
          ON CONFLICT(chat_jid, message_id) DO UPDATE SET
             kept = excluded.kept,
             at_ms = excluded.at_ms
-         WHERE excluded.at_ms >= kept_messages.at_ms",
+         WHERE (excluded.at_ms, -excluded.kept)
+             > (kept_messages.at_ms, -kept_messages.kept)",
     )
     .bind::<Text, _>(update.chat_id.as_str())
     .bind::<Text, _>(update.message_id.as_ref())
@@ -139,6 +133,26 @@ pub(super) fn forget_removed_tx(conn: &mut SqliteConnection, chat_jid: &str) -> 
 }
 
 impl UiCacheStore {
+    pub(crate) fn pin_preview_allowed(
+        &self,
+        chat_id: &ChatId,
+        id: &str,
+        now: i64,
+    ) -> Result<bool, AppError> {
+        let mut conn = self.conn()?;
+        sql_query(
+            "SELECT id AS message_id FROM message_limits WHERE chat_jid = ?1 AND id = ?2
+             AND (view_once = 1 OR expires_at <= ?3)",
+        )
+        .bind::<Text, _>(chat_id.as_str())
+        .bind::<Text, _>(id)
+        .bind::<BigInt, _>(now)
+        .get_result::<KeptRow>(&mut conn)
+        .optional()
+        .map(|restricted| restricted.is_none())
+        .map_err(database("pin preview"))
+    }
+
     pub fn apply_pin(&self, update: &PinUpdate) -> Result<(), AppError> {
         let mut conn = self.conn()?;
         conn.immediate_transaction(|conn| apply_pin_tx(conn, update))
@@ -155,7 +169,7 @@ impl UiCacheStore {
         let (rows, kept) = {
             let mut conn = self.conn()?;
             sql_query(
-                "DELETE FROM message_pins
+                "UPDATE message_pins SET pinned = 0, expires_at = NULL
                  WHERE chat_jid = ?1 AND pinned = 1 AND expires_at IS NOT NULL
                    AND expires_at <= ?2",
             )
@@ -164,10 +178,15 @@ impl UiCacheStore {
             .execute(&mut conn)
             .map_err(database("expire pins"))?;
             let rows: Vec<PinRow> = sql_query(
-                "SELECT message_id, sender_jid, from_me, at_ms, expires_at FROM message_pins
-                 WHERE chat_jid = ?1 AND pinned = 1",
+                "SELECT p.message_id, p.sender_jid, p.from_me, p.at_ms, p.expires_at,
+                        l.expires_at AS message_expires_at
+                 FROM message_pins p LEFT JOIN message_limits l
+                   ON l.chat_jid = p.chat_jid AND l.id = p.message_id
+                 WHERE p.chat_jid = ?1 AND p.pinned = 1
+                 ORDER BY p.at_ms DESC, p.message_id LIMIT ?2",
             )
             .bind::<Text, _>(chat_id.as_str())
+            .bind::<BigInt, _>(i64::try_from(MAX_PINS).unwrap_or(i64::MAX))
             .load(&mut conn)
             .map_err(database("chat_pins"))?;
             let kept: Vec<KeptRow> =
@@ -180,7 +199,11 @@ impl UiCacheStore {
         let pins = rows
             .into_iter()
             .map(|row| {
-                let message = self.get_message(chat_id, &row.message_id)?.map(Box::new);
+                let message = if self.pin_preview_allowed(chat_id, &row.message_id, now_secs)? {
+                    self.get_message(chat_id, &row.message_id)?.map(Box::new)
+                } else {
+                    None
+                };
                 let from_me = message
                     .as_ref()
                     .map_or(row.from_me != 0, |message| message.from_me);
@@ -191,7 +214,11 @@ impl UiCacheStore {
                         from_me,
                     },
                     pinned_at_ms: row.at_ms,
-                    expires_at: row.expires_at,
+                    expires_at: row
+                        .expires_at
+                        .into_iter()
+                        .chain(row.message_expires_at)
+                        .min(),
                     message,
                 })
             })
@@ -368,7 +395,20 @@ mod tests {
         let store = UiCacheStore::open(&db).expect("reopen");
         assert_eq!(pinned_ids(&store, 1_999), ["A", "B"]);
         assert_eq!(pinned_ids(&store, 2_000), ["B"]);
-        assert_eq!(pinned_ids(&store, 1_000), ["B"], "an expired pin is gone");
+        store
+            .apply_pin(&pin(
+                "A",
+                PinState::Pinned {
+                    expires_at: Some(2_000),
+                },
+                1_000,
+            ))
+            .expect("same historical pin replayed");
+        assert_eq!(
+            pinned_ids(&store, 1_000),
+            ["B"],
+            "expiry keeps the anti-replay marker"
+        );
     }
 
     #[test]
@@ -389,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_pin_beyond_the_limit_unpins_the_oldest() {
+    fn displaying_the_newest_three_never_fabricates_an_unpin() {
         let store = UiCacheStore::open_in_memory().expect("store");
         for (id, at) in [("A", 1), ("B", 2), ("C", 3), ("D", 4)] {
             store
@@ -397,6 +437,10 @@ mod tests {
                 .expect("pin");
         }
         assert_eq!(pinned_ids(&store, 0), ["B", "C", "D"]);
+        store
+            .apply_pin(&pin("D", PinState::Unpinned, 5))
+            .expect("unpin");
+        assert_eq!(pinned_ids(&store, 0), ["A", "B", "C"]);
     }
 
     #[test]
@@ -429,6 +473,8 @@ mod tests {
         let store = UiCacheStore::open(&db).expect("reopen after unkeep");
         assert!(kept_ids(&store).is_empty());
         store.apply_keep(&keep(true, 15)).expect("stale keep");
+        assert!(kept_ids(&store).is_empty());
+        store.apply_keep(&keep(true, 20)).expect("equal replay");
         assert!(kept_ids(&store).is_empty());
     }
 }

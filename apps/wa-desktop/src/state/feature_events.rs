@@ -10,7 +10,13 @@ impl AppState {
                 content,
             } => self.patch_content(&chat_id, &message_id, &content),
             FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
-            FeatureEvent::PinsChanged(pins) => self.pins_changed(pins),
+            FeatureEvent::PinsChanged { owner, pins } => {
+                if matches!(&self.auth, crate::model::AuthState::Connected { self_jid, .. }
+                    if owner.as_ref() == Some(self_jid))
+                {
+                    self.pins_changed(pins);
+                }
+            }
             FeatureEvent::ReactorsLoaded {
                 chat_id,
                 message_id,
@@ -50,6 +56,7 @@ impl AppState {
                     self.library.media_index = Some(index);
                 }
             }
+            FeatureEvent::MediaHubLoaded { ticket, page } => self.media_hub_loaded(ticket, page),
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
             FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {

@@ -1,3 +1,4 @@
+use crate::backend::audio_devices::AudioRouter;
 use crate::backend::bounded_cache_config;
 use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
@@ -32,6 +33,8 @@ mod account;
 mod avatars;
 mod dispatch;
 mod inbound;
+mod media_download;
+mod media_hub;
 mod media_job;
 #[cfg(test)]
 mod media_job_tests;
@@ -41,6 +44,7 @@ mod names;
 mod older_history;
 mod own_photo;
 mod pins;
+mod reaction_alert;
 mod read_receipts;
 mod send;
 mod session_end;
@@ -110,13 +114,16 @@ pub fn bridge_event_interest() -> EventInterest {
     EventInterest::of(BRIDGE_INTEREST_KINDS)
 }
 
+type BotEvent = (u64, Arc<Event>);
+
 struct BridgeEventHandler {
-    tx: async_channel::Sender<Arc<Event>>,
+    tx: async_channel::Sender<BotEvent>,
+    generation: u64,
 }
 
 impl EventHandler for BridgeEventHandler {
     fn handle_event(&self, event: Arc<Event>) {
-        if let Err(err) = self.tx.try_send(event) {
+        if let Err(err) = self.tx.try_send((self.generation, event)) {
             log::warn!("bridge sdk event queue full/closed: {err}");
         }
     }
@@ -170,7 +177,8 @@ struct BridgeContext {
     media_cache: MediaCache,
     http_client: Arc<UreqHttpClient>,
     evt_tx: async_channel::Sender<BackendEvent>,
-    sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+    sdk_evt_tx: async_channel::Sender<BotEvent>,
+    bot_generation: u64,
     bot_handle: Option<BotHandle>,
     client: Option<Arc<Client>>,
     pairing: PairingUiState,
@@ -179,9 +187,12 @@ struct BridgeContext {
     active_search: String,
     active_archived: bool,
     calls: Option<CallController>,
+    audio: AudioRouter,
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
+    pin_commands: pins::PendingPinCommands,
     media_sends: tokio::task::JoinSet<()>,
+    media_downloads: media_download::Downloads,
     photo_tasks: avatars::PhotoTasks,
     account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
@@ -189,18 +200,21 @@ struct BridgeContext {
 impl BridgeContext {
     fn new(
         config: AppConfig,
+        audio: AudioRouter,
         store: UiCacheStore,
         media_cache: MediaCache,
         evt_tx: async_channel::Sender<BackendEvent>,
-        sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+        sdk_evt_tx: async_channel::Sender<BotEvent>,
     ) -> Self {
         Self {
             config,
+            audio,
             store,
             media_cache,
             http_client: Arc::new(UreqHttpClient::new()),
             evt_tx,
             sdk_evt_tx,
+            bot_generation: 0,
             bot_handle: None,
             client: None,
             pairing: PairingUiState::default(),
@@ -211,7 +225,9 @@ impl BridgeContext {
             calls: None,
             requested_avatars: Default::default(),
             pending_older_history: Default::default(),
+            pin_commands: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
+            media_downloads: Default::default(),
             photo_tasks: Default::default(),
             account_kind_lookup: tokio::task::JoinSet::new(),
         }
@@ -335,6 +351,7 @@ impl BridgeContext {
             .with_cache_config(bounded_cache_config())
             .with_event_handler(BridgeEventHandler {
                 tx: self.sdk_evt_tx.clone(),
+                generation: self.bot_generation,
             });
 
         if let Some(ref phone) = self.config.phone_pair {
@@ -352,6 +369,7 @@ impl BridgeContext {
                 self.calls = Some(calls::live_controller(
                     client.clone(),
                     &self.config.data_dir,
+                    self.audio.clone(),
                     move |event| {
                         if let Err(err) = events.try_send(BackendEvent::Call(Box::new(event))) {
                             log::warn!("call event dropped: {err}");
@@ -371,6 +389,11 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        self.bot_generation = self.bot_generation.wrapping_add(1);
+        self.pin_commands.clear();
+        for key in self.media_downloads.drain_for_disconnect().await {
+            self.emit(key.failed("Disconnected"));
+        }
         self.account_kind_lookup.shutdown().await;
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
@@ -379,6 +402,12 @@ impl BridgeContext {
         if let Some(handle) = self.bot_handle.take() {
             let report = handle.shutdown().await;
             log::info!("whatsapp-rust backend shutdown outcome: {report:?}");
+        }
+    }
+
+    async fn handle_bot_event(&mut self, (generation, event): BotEvent) {
+        if generation == self.bot_generation {
+            self.handle_sdk_event(event).await;
         }
     }
 
@@ -439,6 +468,7 @@ impl BridgeContext {
                 self.refresh_account_kind();
             }
             Event::Disconnected(disc) => {
+                self.pin_commands.clear();
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
                     reason: format!("{:?}", disc.reason),
                 }));
@@ -447,11 +477,13 @@ impl BridgeContext {
                 self.end_session(format!("{:?}", info.reason)).await;
             }
             Event::StreamReplaced(_) => {
+                self.pin_commands.clear();
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
                     reason: "Session replaced by another connection".to_string(),
                 }));
             }
             Event::ConnectFailure(fail) => {
+                self.pin_commands.clear();
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
                     reason: fail
                         .message
@@ -636,17 +668,11 @@ impl BridgeContext {
                                     if let Some((jid, pn)) = push_name_update {
                                         let _ = store.upsert_contact(&jid, None, None, Some(&pn));
                                     }
-                                    let upserted = store.upsert_message_with_cached_media(
+                                    store.upsert_message_with_cached_media(
                                         &msg_clone,
                                         !msg_clone.from_me,
                                         Some(&payload),
-                                    )?;
-                                    store.save_payload(
-                                        &msg_clone.chat_id,
-                                        &msg_clone.id,
-                                        &payload,
-                                    )?;
-                                    Ok::<_, AppError>(upserted)
+                                    )
                                 })
                                 .await
                             {
@@ -724,6 +750,8 @@ impl BridgeContext {
                             let store = self.store.clone();
                             let cid = chat_id.clone();
                             let tid = Arc::clone(&target_id);
+                            let alert = (inbound::alerts_user(&inbound.info) && !emoji.is_empty())
+                                .then(|| (chat_id.clone(), Arc::clone(&target_id), emoji.clone()));
                             if let Ok(Ok(reactions)) = tokio::task::spawn_blocking(move || {
                                 store.upsert_reaction(
                                     &cid,
@@ -741,15 +769,28 @@ impl BridgeContext {
                                     message_id: target_id,
                                     reactions,
                                 });
+                                if let Some((chat_id, target_id, emoji)) = alert {
+                                    self.alert_reaction(
+                                        chat_id,
+                                        target_id,
+                                        Arc::clone(&sender_name),
+                                        emoji,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         ExtractedProtoAction::Pin(update) => {
-                            if let Err(err) = self.apply_inbound_pin(update).await {
+                            if self.own_jid_string().is_some()
+                                && let Err(err) = self.apply_inbound_pin(update).await
+                            {
                                 self.emit_error(err);
                             }
                         }
                         ExtractedProtoAction::Keep(update) => {
-                            if let Err(err) = self.apply_inbound_keep(update).await {
+                            if self.own_jid_string().is_some()
+                                && let Err(err) = self.apply_inbound_keep(update).await
+                            {
                                 self.emit_error(err);
                             }
                         }
@@ -788,6 +829,9 @@ impl BridgeContext {
                 }
             }
             Event::ServerAck(ack) => {
+                if let Err(err) = self.finish_pin_command(ack).await {
+                    self.emit_error(err);
+                }
                 if ack.class.as_deref() == Some("message")
                     && let Some(ref from) = ack.from
                 {
@@ -1477,9 +1521,8 @@ impl BridgeContext {
                 };
                 let store = self.store.clone();
                 let opt_clone = optimistic.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.upsert_message(&opt_clone, false))
-                        .await;
+                let _ = tokio::task::spawn_blocking(move || store.upsert_sent_message(&opt_clone))
+                    .await;
 
                 let proto = crate::backend::outbound::text_message(&text, reply_to.as_ref(), &jid);
                 let options = dispatch::send_options(&self.store, &chat_id).await;
@@ -1707,81 +1750,7 @@ impl BridgeContext {
             BackendCommand::DownloadMedia {
                 chat_id,
                 message_id,
-            } => {
-                let Some(ref client) = self.client else {
-                    self.emit(BackendEvent::MediaFailed {
-                        chat_id,
-                        message_id,
-                        error: "Not connected".to_string(),
-                    });
-                    return true;
-                };
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let mid = message_id.to_string();
-                let attachment = match tokio::task::spawn_blocking(move || {
-                    store.get_message_media_attachment(&cid, &mid)
-                })
-                .await
-                {
-                    Ok(Ok(Some(att))) => att,
-                    Ok(Ok(None)) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: "Attachment metadata not found".to_string(),
-                        });
-                        return true;
-                    }
-                    Ok(Err(err)) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                        return true;
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                        return true;
-                    }
-                };
-
-                match self
-                    .media_cache
-                    .download_attachment(client, &chat_id, message_id.as_ref(), &attachment)
-                    .await
-                {
-                    Ok(downloaded) => {
-                        let store = self.store.clone();
-                        let cid = chat_id.clone();
-                        let mid = Arc::clone(&message_id);
-                        let lp = downloaded.local_path.clone();
-                        let tp = downloaded.thumb_path.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            store.update_message_media_paths(&cid, mid.as_ref(), &lp, tp.as_deref())
-                        })
-                        .await;
-                        self.emit(BackendEvent::MediaReady {
-                            chat_id,
-                            message_id,
-                            local_path: downloaded.local_path,
-                            thumb_path: downloaded.thumb_path,
-                        });
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                    }
-                }
-            }
+            } => self.queue_media_download(chat_id, message_id),
             BackendCommand::MarkChatRead {
                 chat_id,
                 message_ids,
@@ -2067,13 +2036,14 @@ impl BridgeContext {
 
 pub async fn run_bridge(
     config: AppConfig,
+    audio: AudioRouter,
     store: UiCacheStore,
     media_cache: MediaCache,
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
-    let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
-    let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
+    let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<BotEvent>(256);
+    let mut ctx = BridgeContext::new(config, audio, store, media_cache, evt_tx, sdk_evt_tx);
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
         log::warn!("{err}");
@@ -2081,7 +2051,19 @@ pub async fn run_bridge(
     ctx.restore_own_photo().await;
 
     loop {
+        let pin_deadline = ctx.pin_commands.deadline();
         tokio::select! {
+            () = async {
+                if let Some(deadline) = pin_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if pin_deadline.is_some() => {
+                if ctx.pin_commands.expire() {
+                    ctx.emit_error(AppError::Protocol(
+                        "WhatsApp did not confirm the pin or Keep change.".into(),
+                    ));
+                }
+            }
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Ok(command) => {
@@ -2095,6 +2077,12 @@ pub async fn run_bridge(
                     }
                 }
             }
+            event = ctx.media_downloads.next(), if ctx.media_downloads.has_work() => {
+                if let Some(event) = event {
+                    let event = media_download::finish_download(ctx.store.clone(), event).await;
+                    ctx.emit(event);
+                }
+            }
             answer = ctx.account_kind_lookup.join_next(), if !ctx.account_kind_lookup.is_empty() => {
                 if let Some(Ok(answer)) = answer {
                     ctx.apply_account_kind(answer).await;
@@ -2102,7 +2090,7 @@ pub async fn run_bridge(
             }
             sdk_evt = sdk_evt_rx.recv() => {
                 if let Ok(event) = sdk_evt {
-                    ctx.handle_sdk_event(event).await;
+                    ctx.handle_bot_event(event).await;
                 }
             }
         }

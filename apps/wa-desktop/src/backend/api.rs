@@ -1,6 +1,7 @@
 use crate::backend::pins::{ChatPins, PinChange, PinTarget};
 use crate::model::{
-    ChannelSummary, ChatId, MediaAttachment, MessageContent, StatusItem, UiMessage,
+    ChannelSummary, ChatId, HubPage, HubQuery, HubTicket, MediaAttachment, MessageContent,
+    StatusItem, UiMessage,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -270,6 +271,10 @@ pub enum FeatureCommand {
     LoadMediaIndex {
         chat_id: ChatId,
     },
+    LoadMediaHub {
+        ticket: HubTicket,
+        query: HubQuery,
+    },
     LoadPrivacy,
     SetPrivacy {
         category: PrivacyCategory,
@@ -291,10 +296,12 @@ pub enum FeatureCommand {
         chat_id: ChatId,
     },
     SetPin {
+        owner: Arc<str>,
         chat_id: ChatId,
         change: PinChange,
     },
     SetKeep {
+        owner: Arc<str>,
         chat_id: ChatId,
         target: PinTarget,
         keep: bool,
@@ -334,6 +341,10 @@ pub enum FeatureEvent {
     },
     ChannelPageLoaded(ChannelPage),
     MediaIndexLoaded(ChatMediaIndex),
+    MediaHubLoaded {
+        ticket: HubTicket,
+        page: Result<HubPage, String>,
+    },
     ReactorsLoaded {
         chat_id: ChatId,
         message_id: Arc<str>,
@@ -355,5 +366,8 @@ pub enum FeatureEvent {
         codes: Result<Vec<(CodeSet, Arc<str>)>, String>,
     },
     ProfilePhotoChanged(Option<PathBuf>),
-    PinsChanged(ChatPins),
+    PinsChanged {
+        owner: Option<Arc<str>>,
+        pins: ChatPins,
+    },
 }

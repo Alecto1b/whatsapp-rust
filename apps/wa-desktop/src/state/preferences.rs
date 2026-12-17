@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct NotificationPrefs {
     pub messages: bool,
-    pub groups: bool,
     pub show_previews: bool,
+    pub reactions: bool,
+    pub calls: bool,
+    pub call_sounds: bool,
     pub sounds: bool,
 }
 
@@ -17,8 +19,10 @@ impl Default for NotificationPrefs {
     fn default() -> Self {
         Self {
             messages: true,
-            groups: true,
             show_previews: true,
+            reactions: true,
+            calls: true,
+            call_sounds: true,
             sounds: true,
         }
     }
