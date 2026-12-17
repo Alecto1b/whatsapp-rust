@@ -224,6 +224,30 @@ fn nothing_of_the_account_is_visible_while_locked() {
 
     let while_locked = incoming(&state, CHAT_OWEN, "and bring the keys");
     event(&mut state, while_locked);
+    let BackendEvent::LiveMessageReceived { mut message, .. } =
+        incoming(&state, CHAT_OWEN, "private")
+    else {
+        unreachable!()
+    };
+    message.from_me = true;
+    event(
+        &mut state,
+        BackendEvent::LiveReactionReceived(crate::model::ReactionAlert {
+            target: message,
+            reactor: "Owen".into(),
+            emoji: "❤️".to_string(),
+        }),
+    );
+    event(
+        &mut state,
+        BackendEvent::Call(Box::new(CallEvent::Incoming(IncomingOffer {
+            key: CallKey::new("CALL-2"),
+            peer: ChatId::from(CHAT_OWEN),
+            name_hint: None,
+            video: false,
+            group: false,
+        }))),
+    );
 
     assert_eq!(alerts.shown.lock().expect("shown").len(), 1);
     assert_eq!(state.title(), "WhatsApp");
@@ -360,6 +384,67 @@ fn a_right_password_resets_the_attempts() {
     unlock_with(&mut state, "wrong password");
 
     assert!(shows_label(&state, "Incorrect password. Try again."));
+}
+
+#[test]
+fn an_unavailable_lock_store_never_starts_a_password_check() {
+    let (mut settings, dir) = enabled("app_lock_reservation");
+    let mut locked = state_in(&dir);
+    act(&mut settings, AppLockAction::Toggle);
+
+    for state in [&mut settings, &mut locked] {
+        // Point only the synthetic state's store at a regular file, not a directory.
+        state.app_lock.store = Some(dir.join("app_lock.json"));
+        act(state, AppLockAction::TypePassword(secret(PASSWORD)));
+        let last_ticket = state.app_lock.last_ticket;
+        drop(state.handle_app_lock(AppLockAction::Submit));
+        assert_eq!(state.app_lock.last_ticket, last_ticket);
+        assert!(state.app_lock.pending.is_none());
+        assert!(state.toast_error.is_some());
+        assert!(state.app_lock.is_enabled());
+    }
+
+    assert!(locked.app_lock.is_locked());
+    assert!(matches!(
+        settings.app_lock.dialog(),
+        Some(LockDialog::Removal(_))
+    ));
+    locked.app_lock.store = Some(dir);
+    unlock_with(&mut locked, PASSWORD);
+    assert!(!locked.app_lock.is_locked());
+}
+
+#[test]
+fn unlock_waits_for_the_successful_counter_reset_to_be_saved() {
+    let (_, dir) = enabled("app_lock_settlement");
+    let mut state = state_in(&dir);
+    act(&mut state, AppLockAction::TypePassword(secret(PASSWORD)));
+    let task = state.handle_app_lock(AppLockAction::Submit);
+    let ticket = state.app_lock.pending.expect("reserved attempt").ticket;
+    drop(task);
+    state.app_lock.store = Some(dir.join("app_lock.json"));
+
+    act(&mut state, AppLockAction::Checked(ticket, true));
+
+    assert!(state.app_lock.is_locked());
+    assert!(state.toast_error.is_some());
+    assert_eq!(
+        app_lock::load(&dir)
+            .expect("read")
+            .expect("record")
+            .failed_attempts,
+        1
+    );
+    state.app_lock.store = Some(dir.clone());
+    unlock_with(&mut state, PASSWORD);
+    assert!(!state.app_lock.is_locked());
+    assert_eq!(
+        app_lock::load(&dir)
+            .expect("read")
+            .expect("record")
+            .failed_attempts,
+        0
+    );
 }
 
 #[test]
@@ -516,9 +601,8 @@ fn open_maya(state: &mut AppState) {
 
 fn use_fake_devices(state: &mut AppState) {
     state.set_process_launcher(Arc::new(FakeLauncher {
-        missing: Vec::new(),
         pcm: vec![0; 32_000],
-        log: Arc::default(),
+        ..Default::default()
     }));
 }
 

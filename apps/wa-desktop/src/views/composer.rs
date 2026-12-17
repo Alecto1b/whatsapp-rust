@@ -22,6 +22,8 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Padding, Pixels, Size};
 
 const BUTTON_SIZE: f32 = 40.0;
+const BUTTON_ICON_SIZE: f32 = 24.0;
+const PILL_PADDING_X: f32 = 6.0;
 const PILL_PADDING_Y: f32 = (layout::COMPOSER_MIN_HEIGHT - BUTTON_SIZE) / 2.0;
 const INPUT_TEXT_SIZE: f32 = 15.0;
 const INPUT_LINE_HEIGHT: f32 = 22.0;
@@ -56,7 +58,7 @@ fn pill<'a>(mode: ThemeMode, content: impl Into<Element<'a, Message>>) -> Elemen
     container(
         container(content)
             .width(Length::Fill)
-            .padding(Padding::from([PILL_PADDING_Y, 8.0]))
+            .padding(Padding::from([PILL_PADDING_Y, PILL_PADDING_X]))
             .style(styles::composer_pill(mode)),
     )
     .width(Length::Fill)
@@ -95,10 +97,12 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::EmojiPanel).then(|| emoji_panel::view(state, window)),
         Anchor::Above,
         emoji_panel::panel_size(window).width,
-    );
+    )
+    .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
+    let enter_is_send = state.account.chats.enter_is_send;
     let input = message_editor(
         mode,
         &state.composer,
@@ -106,7 +110,7 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         "Type a message",
         Message::ComposerAction,
     )
-    .key_binding(move |press| composer_binding(press, is_empty, replying));
+    .key_binding(move |press| composer_binding(press, is_empty, replying, enter_is_send));
 
     let trailing: Element<'_, Message> = if state.composer.text().trim().is_empty() {
         composer_button(
@@ -120,7 +124,6 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
     };
 
     row![Element::from(attach), Element::from(emoji), input, trailing]
-        .spacing(spacing::XS)
         .align_y(Alignment::End)
         .into()
 }
@@ -145,22 +148,51 @@ pub fn message_editor<'a>(
         .on_action(on_action)
 }
 
-/// Enter submits and Shift+Enter breaks the line. Application shortcuts are left alone.
-pub fn editor_binding(press: KeyPress, submit: Message) -> Option<Binding<Message>> {
+/// As WA Web's `WAWebOnEnterPlugin`: with Enter is send, Enter submits and Ctrl, Alt or Shift
+/// with it breaks the line; without it, those swap. Application shortcuts are left alone.
+pub fn editor_binding(
+    press: KeyPress,
+    submit: Message,
+    enter_is_send: bool,
+) -> Option<Binding<Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
+    }
+    if press.key == Key::Named(Named::Enter) {
+        let held = press.modifiers.control() || press.modifiers.alt() || press.modifiers.shift();
+        let sends = if enter_is_send {
+            !held
+        } else {
+            held || press.modifiers.logo()
+        };
+        return if sends {
+            Some(Binding::Custom(submit))
+        } else {
+            Some(Binding::Enter)
+        };
+    }
+    // Leave ordinary text paste in Iced; the app subscription separately checks for images.
+    if press.modifiers == iced::keyboard::Modifiers::COMMAND
+        && press
+            .key
+            .to_latin(press.physical_key)
+            .is_some_and(|key| key.eq_ignore_ascii_case(&'v'))
+    {
+        return Some(Binding::Paste);
     }
     let shortcut = shortcut_for(&press.key, press.physical_key, press.modifiers);
     if shortcut.is_some_and(|shortcut| !shortcut.is_plain()) {
         return None;
     }
-    if press.key == Key::Named(Named::Enter) && press.modifiers.is_empty() {
-        return Some(Binding::Custom(submit));
-    }
     Binding::from_key_press(press)
 }
 
-fn composer_binding(press: KeyPress, is_empty: bool, replying: bool) -> Option<Binding<Message>> {
+fn composer_binding(
+    press: KeyPress,
+    is_empty: bool,
+    replying: bool,
+    enter_is_send: bool,
+) -> Option<Binding<Message>> {
     let focused = matches!(press.status, Status::Focused { .. });
     let plain = press.modifiers.is_empty();
     match press.key {
@@ -172,7 +204,7 @@ fn composer_binding(press: KeyPress, is_empty: bool, replying: bool) -> Option<B
         }
         // A sequence is captured, so one Escape only leaves the input.
         Key::Named(Named::Escape) if focused => Some(Binding::Sequence(vec![Binding::Unfocus])),
-        _ => editor_binding(press, Message::SendComposerMessage),
+        _ => editor_binding(press, Message::SendComposerMessage, enter_is_send),
     }
 }
 
@@ -185,7 +217,7 @@ fn composer_button<'a>(
     let p = palette(mode);
     let tint = if active { p.accent } else { p.text_secondary };
     button(
-        container(icon(kind, 21.0, tint))
+        container(icon(kind, BUTTON_ICON_SIZE, tint))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )

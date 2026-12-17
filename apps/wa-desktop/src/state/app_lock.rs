@@ -301,7 +301,12 @@ pub(super) fn works_while_locked(message: &Message) -> bool {
     matches!(
         message,
         Message::AppLock(_)
-            | Message::Capture(CaptureAction::VoiceEncoded(..) | CaptureAction::PhotoTaken(..))
+            | Message::ChatSettings(super::chat_settings::ChatSettingsAction::SystemTheme(_))
+            | Message::Capture(
+                CaptureAction::VoiceEncoded(..)
+                    | CaptureAction::VoicePaused(..)
+                    | CaptureAction::PhotoTaken(..)
+            )
             | Message::AttachmentPicked(..)
             | Message::AttachPreview(PreviewAction::Loaded { .. } | PreviewAction::Added { .. })
             | Message::ImagePasted(..)
@@ -514,10 +519,12 @@ impl AppState {
             Protection::Off => return Task::none(),
         };
         // Counted on disk before the check, so closing the app does not buy a free try.
-        self.save_lock(&LockRecord {
+        if !self.save_lock(&LockRecord {
             failed_attempts: record.failed_attempts + 1,
             ..record.clone()
-        });
+        }) {
+            return Task::none();
+        }
         let ticket = self.app_lock.begin(purpose);
         Task::perform(
             off_thread(move || record.verifier.matches(&password)),
@@ -542,16 +549,23 @@ impl AppState {
         let Some(purpose) = self.app_lock.finish(ticket) else {
             return Task::none();
         };
-        let Protection::On(record) = &mut self.app_lock.protection else {
+        let Protection::On(record) = &self.app_lock.protection else {
             return Task::none();
         };
-        record.failed_attempts = if matched {
-            0
-        } else {
-            record.failed_attempts + 1
+        let next = LockRecord {
+            failed_attempts: if matched {
+                0
+            } else {
+                record.failed_attempts + 1
+            },
+            ..record.clone()
         };
-        let record = record.clone();
-        self.save_lock(&record);
+        // A wrong attempt was already reserved on disk. A successful check must
+        // durably clear that reservation before it opens or removes the lock.
+        if !self.save_lock(&next) && matched {
+            return Task::none();
+        }
+        self.app_lock.protection = Protection::On(next);
         let asked_here = (purpose == Purpose::Unlock) == self.app_lock.is_locked();
         if !matched {
             if asked_here && let Some(entry) = self.app_lock.entry_mut() {
@@ -697,11 +711,13 @@ impl AppState {
         self.stop_playback();
         self.close_video();
         self.media_viewer = None;
+        self.library.media_hub = None;
         self.show_status(None);
         self.status_compose = None;
         self.library.dialog = None;
         self.reaction_details = None;
         self.toast_error = None;
+        self.notifier.invalidate_send_tones();
         self.close_alerts();
         self.app_lock.dialog = None;
         self.app_lock.screen = Some(PasswordEntry::default());

@@ -1,12 +1,14 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::{
-    FONT_BOLD, FONT_MEDIUM, account_settings, app_lock, header_button, horizontal_divider,
+    FONT_BOLD, FONT_MEDIUM, account_settings, app_lock, audio_devices, header_button,
+    horizontal_divider,
 };
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, Confirmation, DemoMode, MemoryStats, NavTab,
     SettingsPage, ThemeMode,
 };
 use crate::state::account::AccountAction;
+use crate::state::audio_devices::AudioDeviceAction;
 use crate::state::motion::MotionAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
@@ -43,15 +45,30 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             Some(SettingsPage::Privacy),
             account_settings::blocked_page(state),
         ),
+        SettingsPage::Chats => (
+            "Chats",
+            Some(SettingsPage::Root),
+            super::chats_settings::page(state),
+        ),
+        SettingsPage::MediaUploadQuality => (
+            "Media upload quality",
+            Some(SettingsPage::Chats),
+            super::chats_settings::upload_quality_page(state),
+        ),
         SettingsPage::Notifications => (
             "Notifications",
             Some(SettingsPage::Root),
-            account_settings::notifications_page(state),
+            super::notification_settings::page(state),
         ),
         SettingsPage::Shortcuts => (
             "Keyboard shortcuts",
             Some(SettingsPage::Root),
             account_settings::shortcuts_page(mode),
+        ),
+        SettingsPage::AudioDevices => (
+            audio_devices::TITLE,
+            Some(SettingsPage::Root),
+            audio_devices::settings_page(state),
         ),
     };
 
@@ -231,6 +248,7 @@ fn root_page(state: &AppState) -> Element<'_, Message> {
             SettingsPage::Account
         ),
         page_row(mode, Icon::Lock, "Privacy", SettingsPage::Privacy),
+        page_row(mode, Icon::Chats, "Chats", SettingsPage::Chats),
         page_row(
             mode,
             Icon::Mute,
@@ -243,7 +261,13 @@ fn root_page(state: &AppState) -> Element<'_, Message> {
             "Keyboard shortcuts",
             SettingsPage::Shortcuts
         ),
-        theme_row(mode),
+        settings_row(
+            mode,
+            Icon::Mic,
+            audio_devices::TITLE,
+            icon(Icon::ChevronRight, 14.0, p.text_muted),
+            Message::AudioDevices(AudioDeviceAction::OpenSettings),
+        ),
         motion_row(mode, state.motion.reduced()),
         settings_row(
             mode,
@@ -391,25 +415,6 @@ fn settings_row<'a>(
         .padding(Padding::from([14.0, spacing::MD]))
         .style(styles::menu_item_button(mode))
         .on_press(on_press)
-        .into()
-}
-
-fn theme_row<'a>(mode: ThemeMode) -> Element<'a, Message> {
-    let is_dark = mode == ThemeMode::Dark;
-    let chip = |label: &'static str, selected: bool| {
-        button(text(label).size(typography::FILTER_CHIP).font(FONT_MEDIUM))
-            .padding(Padding::from([5.0, 12.0]))
-            .style(styles::filter_chip(mode, selected))
-            .on_press_maybe((!selected).then_some(Message::ToggleTheme))
-    };
-    let (kind, chips) = (
-        if is_dark { Icon::Moon } else { Icon::Sun },
-        row![chip("Dark", is_dark), chip("Light", !is_dark)].spacing(spacing::XS),
-    );
-
-    container(row_content(mode, kind, "Theme", chips))
-        .width(Length::Fill)
-        .padding(Padding::from([8.0, spacing::MD]))
         .into()
 }
 

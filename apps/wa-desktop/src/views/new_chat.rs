@@ -3,7 +3,7 @@ use super::ellipsis::ellipsis;
 use super::{FONT_BOLD, FONT_MEDIUM, header_button};
 use crate::model::{ChatSummary, NavTab};
 use crate::state::chats::ChatsAction;
-use crate::state::new_chat::NumberLookup;
+use crate::state::new_chat::{NEW_CHAT_SEARCH_ID, NumberLookup};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
@@ -36,6 +36,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let search = container(
         text_input("Search name or number", &state.new_chat_query)
+            .id(NEW_CHAT_SEARCH_ID)
             .on_input(Message::NewChatQueryChanged)
             .size(typography::CHAT_PREVIEW)
             .padding(Padding::from([9.0, spacing::LG]))

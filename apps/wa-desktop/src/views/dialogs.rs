@@ -5,8 +5,13 @@ use super::ellipsis::ellipsis;
 use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{ChatId, ChatSummary, Confirmation, ThemeMode};
-use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
+use crate::state::chat_settings::ChatSettingsAction;
+use crate::state::chats::{
+    CONTACT_FIRST_ID, CONTACT_LAST_ID, CONTACT_PHONE_ID, ChatsAction, ContactForm, LibraryDialog,
+    PickPurpose,
+};
 use crate::state::mute::{MuteAction, MuteDialog, MuteDuration};
+use crate::state::preferences::ThemeChoice;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{
@@ -29,6 +34,7 @@ pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
         LibraryDialog::EditList(list_id) => edit_list(mode, list_id, &state.library.new_list_name),
         LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
         LibraryDialog::Mute(dialog) => mute_dialog(mode, dialog),
+        LibraryDialog::Theme(choice) => theme_dialog(mode, *choice),
     })
 }
 
@@ -61,13 +67,22 @@ pub(super) fn field<'a>(
     on_input: impl Fn(String) -> Message + 'a,
     on_submit: Message,
 ) -> Element<'a, Message> {
+    styled_field(mode, placeholder, value, on_input, on_submit).into()
+}
+
+fn styled_field<'a>(
+    mode: ThemeMode,
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Message,
+) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(on_submit)
         .size(typography::CHAT_PREVIEW)
         .padding(Padding::from([9.0, spacing::MD]))
         .style(styles::outlined_search_input(mode))
-        .into()
 }
 
 fn pill<'a>(label: &'a str) -> iced::widget::Button<'a, Message> {
@@ -107,13 +122,15 @@ fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, M
     let submit = Message::Chats(ChatsAction::SubmitContactForm);
 
     let phone: Element<'a, Message> = if form.jid.is_none() {
-        field(
+        styled_field(
             mode,
             "Phone number with country code",
             &form.phone,
             |value| Message::Chats(ChatsAction::ContactPhoneChanged(value)),
             submit.clone(),
         )
+        .id(CONTACT_PHONE_ID)
+        .into()
     } else {
         text(&form.phone)
             .size(typography::CHAT_PREVIEW)
@@ -162,20 +179,22 @@ fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, M
         mode,
         title,
         column![
-            field(
+            styled_field(
                 mode,
                 "First name",
                 &form.first_name,
                 |value| Message::Chats(ChatsAction::ContactFirstNameChanged(value)),
                 submit.clone(),
-            ),
-            field(
+            )
+            .id(CONTACT_FIRST_ID),
+            styled_field(
                 mode,
                 "Last name",
                 &form.last_name,
                 |value| Message::Chats(ChatsAction::ContactLastNameChanged(value)),
                 submit,
-            ),
+            )
+            .id(CONTACT_LAST_ID),
             phone,
             sync,
             buttons,
@@ -303,13 +322,17 @@ fn assign_lists<'a>(state: &'a AppState, chat_id: &'a ChatId) -> Element<'a, Mes
     )
 }
 
-fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
+/// Radio rows of a choose-one dialog, the picked one ticked.
+fn choices<'a>(
+    mode: ThemeMode,
+    options: impl IntoIterator<Item = (&'static str, bool, Message)>,
+) -> Element<'a, Message> {
     let p = palette(mode);
-    let choices = MuteDuration::ALL.into_iter().map(|duration| {
+    column(options.into_iter().map(|(label, picked, choose)| {
         button(
             row![
-                check_indicator(mode, duration == dialog.duration, true),
-                text(duration.label())
+                check_indicator(mode, picked, true),
+                text(label)
                     .size(typography::MESSAGE_BODY)
                     .color(p.text_primary),
             ]
@@ -319,8 +342,19 @@ fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
         .width(Length::Fill)
         .padding(Padding::from([spacing::SM, 0.0]))
         .style(styles::menu_item_button(mode))
-        .on_press(Message::Mute(MuteAction::Choose(duration)))
+        .on_press(choose)
         .into()
+    }))
+    .into()
+}
+
+fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
+    let options = MuteDuration::ALL.into_iter().map(|duration| {
+        (
+            duration.label(),
+            duration == dialog.duration,
+            Message::Mute(MuteAction::Choose(duration)),
+        )
     });
     let buttons = row![
         space::horizontal(),
@@ -331,7 +365,33 @@ fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
     modal(
         mode,
         "Mute notifications",
-        column![column(choices), buttons].spacing(spacing::MD),
+        column![choices(mode, options), buttons].spacing(spacing::MD),
+    )
+}
+
+/// WA Web's `WAWebThemePopup`: Light, Dark and System, applied on OK.
+fn theme_dialog<'a>(mode: ThemeMode, picked: ThemeChoice) -> Element<'a, Message> {
+    let options = ThemeChoice::ALL.into_iter().map(|choice| {
+        (
+            choice.label(),
+            choice == picked,
+            Message::ChatSettings(ChatSettingsAction::ChooseTheme(choice)),
+        )
+    });
+    let buttons = row![
+        space::horizontal(),
+        secondary(mode, "Cancel", Message::Chats(ChatsAction::CloseDialog)),
+        primary(
+            mode,
+            "OK",
+            Some(Message::ChatSettings(ChatSettingsAction::ConfirmTheme)),
+        ),
+    ]
+    .spacing(spacing::SM);
+    modal(
+        mode,
+        "Theme",
+        column![choices(mode, options), buttons].spacing(spacing::MD),
     )
 }
 

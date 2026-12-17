@@ -1,9 +1,11 @@
 mod account_settings;
 mod app_lock;
+mod audio_devices;
 mod avatar;
 pub mod calls;
 mod channels;
 pub mod chat_list;
+mod chats_settings;
 mod composer;
 mod connection_banner;
 pub mod conversation;
@@ -16,12 +18,14 @@ mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
 pub mod info_drawer;
+mod media_hub;
 mod media_panel;
 mod media_viewer;
 mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod notification_settings;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]
@@ -37,6 +41,8 @@ mod spinner;
 mod status_compose;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod text_layout_tests;
 mod video_viewer;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
@@ -88,6 +94,11 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
     let modals = [
         status.map(|status| overlays::status_viewer(state, status)),
         state
+            .library
+            .media_hub
+            .as_ref()
+            .map(|hub| scrimmed(state, media_hub::view(state, hub))),
+        state
             .media_viewer
             .as_ref()
             .map(|viewer| media_viewer::view(state, viewer)),
@@ -113,9 +124,10 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .as_deref()
         .map(|message| overlays::toast(mode, message));
 
-    let call = calls::overlay(&state.calls, mode, &state.chats)
-        .map(|card| card.map(Message::Calls))
-        .filter(|_| shell);
+    let call = calls::overlay(&state.calls, mode, &state.chats, || {
+        audio_devices::call_button(state)
+    })
+    .filter(|_| shell);
 
     // The shell stays the first stack layer so opening a modal keeps its scroll positions.
     stack(std::iter::once(base).chain(modals).chain(call).chain(toast))
@@ -160,9 +172,7 @@ fn main_pane(state: &AppState) -> Element<'_, Message> {
             "Groups that belong to your communities appear in the list.",
         )),
         NavTab::Settings => Some((Icon::Settings, "Settings", "")),
-        NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media => {
-            None
-        }
+        NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat => None,
     };
 
     if state.nav_tab == NavTab::Channels
@@ -265,8 +275,7 @@ fn authenticated_shell(state: &AppState) -> Element<'_, Message> {
                 | NavTab::Communities
                 | NavTab::Starred
                 | NavTab::Settings
-                | NavTab::NewChat
-                | NavTab::Media => false,
+                | NavTab::NewChat => false,
             };
             let active_pane = if show_conversation {
                 main_pane(state)
@@ -301,7 +310,6 @@ fn left_panel(state: &AppState, width: Length) -> Element<'_, Message> {
         }
         NavTab::Status | NavTab::Communities | NavTab::Starred => secondary::view(state),
         NavTab::Channels => channels::panel(state),
-        NavTab::Media => media_panel::pane(state),
         NavTab::Settings => settings::view(state),
     };
     container(content)
@@ -653,7 +661,6 @@ mod tests {
                         NavTab::Starred,
                         NavTab::Settings,
                         NavTab::NewChat,
-                        NavTab::Media,
                     ] {
                         state.nav_tab = tab;
                         let _ = root(&state);
@@ -702,6 +709,8 @@ mod tests {
                 SettingsPage::Account,
                 SettingsPage::Privacy,
                 SettingsPage::Blocked,
+                SettingsPage::Chats,
+                SettingsPage::MediaUploadQuality,
                 SettingsPage::Notifications,
                 SettingsPage::Shortcuts,
                 SettingsPage::AppLock,

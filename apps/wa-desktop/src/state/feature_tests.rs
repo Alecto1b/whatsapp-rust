@@ -151,6 +151,27 @@ fn escape_leaves_selection_before_closing_the_drawer_and_the_chat() {
 }
 
 #[test]
+fn escape_clears_chat_search_without_leaving_the_active_chat() {
+    let mut state = demo_state("escape-chat-search");
+    let active = state.active_chat_id.clone();
+    let text = "atlas search regression sample";
+    let sent = send_text(&mut state, text);
+    let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
+    let _ = state.update(Message::SearchInChatChanged(text.into()));
+    assert!(state.search_in_chat_results.iter().any(|m| m.id == sent));
+
+    let _ = state.update(Message::Shortcut(Shortcut::Escape));
+    assert_eq!(state.right_drawer, RightDrawerMode::Closed);
+    assert_eq!(state.active_chat_id, active);
+
+    let _ = state.update(Message::Shortcut(Shortcut::SearchInChat));
+    assert_eq!(state.right_drawer, RightDrawerMode::SearchInChat);
+    assert_eq!(state.active_chat_id, active);
+    assert!(state.search_in_chat_query.is_empty());
+    assert!(state.search_in_chat_results.is_empty());
+}
+
+#[test]
 fn editing_through_the_draft_leaves_the_composer_alone() {
     let mut state = demo_state("edit");
     let id = send_text(&mut state, "tpyo");
@@ -306,6 +327,7 @@ fn fake_launcher(state: &mut AppState) -> Arc<Mutex<Vec<String>>> {
         missing: Vec::new(),
         pcm: vec![0; 32_000],
         log: Arc::clone(&log),
+        ..FakeLauncher::default()
     }));
     log
 }
@@ -863,4 +885,33 @@ fn a_photo_picked_as_a_document_shows_as_a_document() {
         MessageContent::Media { attachment, .. }
             if attachment.kind == MediaKind::Document && attachment.mime_type == "image/jpeg"
     ));
+}
+
+#[test]
+fn escape_from_edit_restores_composer_focus_without_changing_the_draft() {
+    let mut state = demo_state("escape-edit-focus");
+    let id = send_text(&mut state, "original");
+    let active = state.active_chat_id.clone();
+    state.type_draft("unsent text");
+    let _ = state.update(Message::Edit(EditAction::Open(id)));
+    assert!(state.edit_draft.is_some());
+
+    let focus = state.update(Message::Shortcut(Shortcut::Escape));
+    assert!(state.edit_draft.is_none());
+    assert_eq!(state.active_chat_id, active);
+    assert_eq!(state.composer.text(), "unsent text");
+    assert_eq!(focus.units(), 1, "queue a focus operation for the composer");
+}
+
+#[test]
+fn escape_from_edit_without_a_chat_does_not_queue_composer_focus() {
+    let mut state = demo_state("escape-edit-no-chat");
+    let id = send_text(&mut state, "original");
+    let _ = state.update(Message::Edit(EditAction::Open(id)));
+    assert!(state.edit_draft.is_some());
+    state.active_chat_id = None;
+
+    let focus = state.update(Message::Shortcut(Shortcut::Escape));
+    assert!(state.edit_draft.is_none());
+    assert_eq!(focus.units(), 0);
 }
