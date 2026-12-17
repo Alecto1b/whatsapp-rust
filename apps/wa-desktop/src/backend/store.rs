@@ -19,6 +19,7 @@ use wacore::proto_helpers::MessageExt;
 use wacore::types::events::LazyHistorySync;
 use waproto::whatsapp as wa;
 
+mod archive_setting;
 mod business;
 mod chat_settings;
 mod extras;
@@ -27,6 +28,8 @@ mod link_preview;
 mod media_hub;
 mod message_limits;
 mod reactions;
+
+pub use archive_setting::ArchiveRevision;
 
 pub use extras::{
     MessageSender, favorite_sticker_item, received_sticker_item, recent_sticker_item, sticker_id,
@@ -218,7 +221,6 @@ pub enum HistoryScope {
 const SNAPSHOT_CHAT_UPDATE: &str = "
     title = CASE WHEN chats.title = '' OR chats.title = chats.jid THEN excluded.title ELSE COALESCE(NULLIF(excluded.title, excluded.jid), chats.title) END,
     is_group = excluded.is_group,
-    is_archived = excluded.is_archived,
     is_pinned = excluded.is_pinned,
     is_muted = excluded.is_muted,
     mute_until_ts = excluded.mute_until_ts,
@@ -560,11 +562,13 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(extras::EXTRA_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(archive_setting::ARCHIVE_SETTING_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
             })
             .and_then(|()| message_limits::init(&mut conn))
+            .and_then(|()| archive_setting::add_archive_range_column(&mut conn))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 
@@ -878,6 +882,7 @@ impl UiCacheStore {
                 }
             }
 
+            let newest_ts = newest.as_ref().map_or(conv_ts, |(ts, ..)| conv_ts.max(*ts));
             if let Some((ts, preview, from_me, receipt, badge)) = newest {
                 sql_query(
                     "UPDATE chats SET
@@ -895,6 +900,12 @@ impl UiCacheStore {
                 .bind::<Nullable<Text>, _>(Some(receipt_to_str(receipt)))
                 .bind::<Nullable<Text>, _>(badge.map(media_badge_to_str))
                 .execute(conn)?;
+            }
+
+            if let (HistoryScope::Snapshot, Some(archived)) = (scope, conv.archived) {
+                archive_setting::apply_history_archive_tx(conn, chat_jid, archived, newest_ts)?;
+            } else {
+                archive_setting::project_archive_intent_tx(conn, chat_jid, true)?;
             }
 
             Ok(())
@@ -1224,6 +1235,11 @@ impl UiCacheStore {
             .bind::<Nullable<Text>, _>(Some(receipt_to_str(msg.receipt)))
             .bind::<Nullable<Text>, _>(badge.map(media_badge_to_str))
             .execute(conn)?;
+            archive_setting::project_archive_intent_tx(conn, chat_jid, true)?;
+            let confirmed = !msg.from_me || !matches!(msg.receipt, ReceiptStatus::Pending | ReceiptStatus::Failed);
+            if confirmed && (!already_stored || msg.from_me) {
+                archive_setting::unarchive_for_new_message_tx(conn, chat_jid, msg.timestamp)?;
+            }
 
             if sent_here {
                 message_limits::note_sent_tx(conn, chat_jid, &msg.id)?;
@@ -1427,18 +1443,40 @@ impl UiCacheStore {
         .map_err(|e| crate::model::AppError::Database(format!("upsert_reaction: {e}")))
     }
 
+    #[cfg(test)]
     pub fn update_chat_archive(
         &self,
-        chat_id: &ChatId,
+        jid: &ChatId,
         archived: bool,
+        range_end: Option<i64>,
+    ) -> Result<(), crate::model::AppError> {
+        self.update_chat_archive_at(
+            jid,
+            archived,
+            range_end,
+            ArchiveRevision::synced(wacore::time::now_millis(), false),
+        )
+    }
+
+    pub fn update_chat_archive_at(
+        &self,
+        jid: &ChatId,
+        archived: bool,
+        range_end: Option<i64>,
+        revision: ArchiveRevision,
     ) -> Result<(), crate::model::AppError> {
         let mut conn = self.conn()?;
-        sql_query("UPDATE chats SET is_archived = ?2 WHERE jid = ?1")
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<Integer, _>(i32::from(archived))
-            .execute(&mut conn)
-            .map_err(|e| crate::model::AppError::Database(format!("update_chat_archive: {e}")))?;
-        Ok(())
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            archive_setting::record_archive_intent_tx(
+                conn,
+                jid.as_str(),
+                archived,
+                range_end,
+                revision,
+            )?;
+            archive_setting::project_archive_intent_tx(conn, jid.as_str(), false)
+        })
+        .map_err(|e| crate::model::AppError::Database(format!("archive intent: {e}")))
     }
 
     pub fn update_chat_pin(
@@ -1688,7 +1726,7 @@ impl UiCacheStore {
         message_id: &str,
         local_path: &Path,
         thumb_path: Option<&Path>,
-    ) -> Result<(), crate::model::AppError> {
+    ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let row: Option<MessageRow> = sql_query(
@@ -1702,7 +1740,7 @@ impl UiCacheStore {
             .get_result(conn)
             .optional()?;
             let Some(row) = row else {
-                return Ok(());
+                return Ok(false);
             };
             let mut content = decode_message_content(
                 &row.content_kind,
@@ -1713,10 +1751,20 @@ impl UiCacheStore {
                 ref mut attachment, ..
             } = content
             {
-                attachment.local_path = Some(local_path.to_path_buf());
-                if let Some(tp) = thumb_path {
-                    attachment.thumb_path = Some(tp.to_path_buf());
+                let Some(hash) = attachment.file_sha256.as_deref().filter(|h| h.len() == 32) else {
+                    return Ok(false);
+                };
+                let stem = crate::backend::media_cache::attachment_stem(
+                    chat_id,
+                    message_id,
+                    attachment.kind,
+                    hash,
+                );
+                if local_path.file_stem().and_then(|s| s.to_str()) != Some(stem.as_str()) {
+                    return Ok(false);
                 }
+                attachment.local_path = Some(local_path.to_path_buf());
+                attachment.thumb_path = thumb_path.map(Path::to_path_buf);
                 attachment.download_state = MediaDownloadState::Ready;
                 let (kind, body, json) = encode_message_content(&content);
                 sql_query(
@@ -1729,8 +1777,9 @@ impl UiCacheStore {
                 .bind::<Nullable<Text>, _>(body.as_deref())
                 .bind::<Nullable<Text>, _>(json.as_deref())
                 .execute(conn)?;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         })
         .map_err(|e| crate::model::AppError::Database(format!("update_message_media_paths: {e}")))
     }
@@ -3368,7 +3417,16 @@ mod tests {
         message.content = extract_content_and_context(&proto).0.unwrap();
 
         store.upsert_message(&message, true).unwrap();
-        let local = dir.join("image.png");
+        let path_for = |hash: u8| {
+            let stem = crate::backend::media_cache::attachment_stem(
+                &message.chat_id,
+                &message.id,
+                MediaKind::Image,
+                &[hash; 32],
+            );
+            dir.join(format!("{stem}.png"))
+        };
+        let local = path_for(7);
         let thumb = dir.join("image_thumb.png");
         std::fs::write(&local, b"existing cached image").unwrap();
         std::fs::write(&thumb, b"existing cached thumbnail").unwrap();
@@ -3433,9 +3491,32 @@ mod tests {
         assert!(changed.local_path.is_none());
         assert_eq!(changed.download_state, MediaDownloadState::RemoteAvailable);
 
-        store
-            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+        // The first transfer can finish after a replacement with the same ID.
+        // Neither its file nor its thumbnail belongs to the new row.
+        assert!(
+            !store
+                .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+                .unwrap()
+        );
+        let replacement = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
             .unwrap();
+        assert!(replacement.local_path.is_none());
+        assert!(replacement.thumb_path.is_none());
+        assert_eq!(
+            replacement.download_state,
+            MediaDownloadState::RemoteAvailable
+        );
+
+        let new_local = path_for(8);
+        assert_ne!(new_local, local);
+        std::fs::write(&new_local, b"replacement").unwrap();
+        assert!(
+            store
+                .update_message_media_paths(&message.chat_id, &message.id, &new_local, None)
+                .unwrap()
+        );
         proto.image_message.as_option_mut().unwrap().view_once = Some(true);
         let (_, published) = store
             .upsert_message_with_cached_media(&message, false, Some(&proto))
@@ -3585,7 +3666,7 @@ mod tests {
             .update_chat_favorite(&ChatId::new("15550001001@s.whatsapp.net"), true)
             .unwrap();
         store
-            .update_chat_archive(&ChatId::new("15550001003@s.whatsapp.net"), true)
+            .update_chat_archive(&ChatId::new("15550001003@s.whatsapp.net"), true, None)
             .unwrap();
 
         let page = store.query_chats(ChatFilter::All, "", false, 2, 0).unwrap();

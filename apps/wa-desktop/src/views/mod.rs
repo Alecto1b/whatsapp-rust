@@ -1,4 +1,5 @@
 mod account_settings;
+mod audio_devices;
 mod avatar;
 pub mod calls;
 mod channels;
@@ -16,14 +17,20 @@ mod emoji_panel;
 mod empty_shortcuts;
 mod encryption_drawer;
 pub mod geometry;
+mod group_admin;
+mod group_info;
+mod group_permissions;
 pub mod info_drawer;
 mod media_hub;
 mod media_panel;
 mod media_viewer;
+mod member_picker;
 mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod new_group;
+mod notification_settings;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]
@@ -39,6 +46,8 @@ mod spinner;
 mod status_compose;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod text_layout_tests;
 mod video_viewer;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
@@ -93,6 +102,7 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         conversation_dialogs::view(state).map(|layer| scrimmed(state, layer)),
         conversation::attach_preview_prompt(state),
         dialogs::view(state).map(|layer| scrimmed(state, layer)),
+        group_admin::dialog(state).map(|layer| scrimmed(state, layer)),
         status_compose::view(state).map(|layer| scrimmed(state, layer)),
         state
             .confirm
@@ -107,9 +117,10 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .as_deref()
         .map(|message| overlays::toast(mode, message));
 
-    let call = calls::overlay(&state.calls, mode, &state.chats)
-        .map(|card| card.map(Message::Calls))
-        .filter(|_| shell);
+    let call = calls::overlay(&state.calls, mode, &state.chats, || {
+        audio_devices::call_button(state)
+    })
+    .filter(|_| shell);
 
     // The shell stays the first stack layer so opening a modal keeps its scroll positions.
     stack(std::iter::once(base).chain(modals).chain(call).chain(toast))
@@ -631,6 +642,8 @@ mod tests {
                     RightDrawerMode::Media,
                     RightDrawerMode::Disappearing,
                     RightDrawerMode::Encryption,
+                    RightDrawerMode::GroupInvite,
+                    RightDrawerMode::GroupPermissions,
                 ] {
                     state.right_drawer = drawer;
                     for tab in [
@@ -675,7 +688,6 @@ mod tests {
             for confirmation in [
                 Confirmation::ClearChat(chat_id.clone()),
                 Confirmation::DeleteChat(chat_id.clone()),
-                Confirmation::DeleteChats(vec![chat_id.clone()]),
                 Confirmation::BlockChat(chat_id.clone()),
                 Confirmation::LeaveGroup(chat_id.clone()),
                 Confirmation::DeleteList(Arc::from("1")),

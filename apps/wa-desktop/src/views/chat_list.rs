@@ -46,16 +46,19 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let top_items: Vec<Element<'_, Message>> = if selection.is_some() {
         vec![header, chat_selection::bar(state)]
     } else {
-        let search_bar = search_pill(mode, &state.search_query);
-        let filters = (!is_archived_view).then(|| filter_chips_row(state));
-        let archived =
-            (!is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty())
-                .then(|| archived_banner_row(mode, state.archived_count));
-        [Some(header), Some(search_bar), connection_banner(state)]
-            .into_iter()
-            .chain([filters, archived])
-            .flatten()
-            .collect()
+        let search_bar = search_pill(mode, &state.search_query, !is_archived_view);
+        let mut items = vec![header, search_bar];
+        items.extend(connection_banner(state));
+        if !is_archived_view {
+            items.push(filter_chips_row(state));
+        }
+        if is_archived_view && let Some(unarchive_chats) = state.unarchive_chats {
+            items.push(archive_note(mode, unarchive_chats));
+        }
+        if !is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty() {
+            items.push(archived_banner_row(mode, state.archived_count));
+        }
+        items
     };
 
     let visible_chats = match selection {
@@ -223,7 +226,7 @@ fn header_bar<'a>(
     .into()
 }
 
-fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
+fn search_pill<'a>(mode: ThemeMode, query: &'a str, show_filters: bool) -> Element<'a, Message> {
     let p = palette(mode);
 
     let mut items: Vec<Element<'a, Message>> = vec![
@@ -263,9 +266,10 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
     )
     .width(Length::Fill)
     .padding(Padding {
-        top: 0.0,
+        // Chats starts the 40px search field 2px below the header, then leaves 10px to filters.
+        top: if show_filters { 2.0 } else { 0.0 },
         right: layout::SIDE_PANEL_INSET,
-        bottom: spacing::SM,
+        bottom: spacing::SM + if show_filters { 2.0 } else { 0.0 },
         left: layout::SIDE_PANEL_INSET,
     })
     .into()
@@ -668,6 +672,28 @@ fn encryption_footer<'a>(mode: ThemeMode) -> Element<'a, Message> {
     .into()
 }
 
+/// The sentence WA Web puts over the archived chats once the phone has synced the setting.
+fn archive_note<'a>(mode: ThemeMode, unarchive_chats: bool) -> Element<'a, Message> {
+    let p = palette(mode);
+    let lead = if unarchive_chats {
+        "These chats are unarchived when new messages are received. To change this experience, go to "
+    } else {
+        "These chats stay archived when new messages are received. To change this experience, go to "
+    };
+    let note = rich_text![
+        span(lead),
+        span("Settings > Chats").font(FONT_MEDIUM),
+        span(" on your phone."),
+    ]
+    .on_link_click(iced::never)
+    .size(typography::CHAT_PREVIEW)
+    .color(p.text_secondary);
+    container(note)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, layout::SIDE_PANEL_INSET]).bottom(spacing::SM))
+        .into()
+}
+
 fn chat_preview_segment<'a>(
     mode: ThemeMode,
     chat: &'a ChatSummary,
@@ -849,6 +875,22 @@ mod tests {
             matches!(body.as_slice(), [Message::SelectChat(id)] if *id == chat.id),
             "{body:?}"
         );
+    }
+
+    #[test]
+    fn chats_search_has_a_two_pixel_top_inset_without_changing_archived_search() {
+        let (mut state, _) = crate::views::test_state("chat_list_search_geometry");
+        let search_y = |state: &AppState| {
+            iced_test::simulator(view(state))
+                .find(iced::widget::Id::new(CHAT_SEARCH_ID))
+                .expect("chat search")
+                .bounds()
+                .y
+        };
+        state.nav_tab = NavTab::Chats;
+        let chats_y = search_y(&state);
+        state.nav_tab = NavTab::Archived;
+        assert_eq!(chats_y, search_y(&state) + 2.0);
     }
 
     #[test]

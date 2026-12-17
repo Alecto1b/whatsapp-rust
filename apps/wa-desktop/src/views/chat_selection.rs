@@ -102,14 +102,6 @@ pub(super) fn entries(chats: &[&ChatSummary], now_secs: i64) -> Vec<MenuEntry> {
         archive_label,
         Message::ChatSelection(ChatSelectionAction::SetArchived(offer.archive)),
     );
-    let delete = offer.delete.then(|| {
-        MenuEntry::new(
-            Icon::Trash,
-            "Delete selected chats",
-            Message::ChatSelection(ChatSelectionAction::RequestDelete),
-        )
-        .danger()
-    });
-
-    [read, mute, archive].into_iter().chain(delete).collect()
+    // Destructive operations need a verified message range and linked-device QA.
+    vec![read, mute, archive]
 }

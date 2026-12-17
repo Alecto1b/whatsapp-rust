@@ -1,3 +1,4 @@
+use super::super::mute::MuteAction;
 use super::*;
 use crate::backend::BackendHandle;
 use crate::backend::api::FeatureCommand;
@@ -7,6 +8,7 @@ use crate::state::Message;
 use crate::state::shortcuts::Shortcut;
 use crate::views::test_chat;
 use crate::views::test_support::{click_label, demo_state_with, shows_label};
+use std::sync::Arc;
 
 const ADA: &str = "15550100001@s.whatsapp.net";
 const BO: &str = "15550100002@s.whatsapp.net";
@@ -97,11 +99,14 @@ fn batches(
     sent(commands)
         .into_iter()
         .filter_map(|command| match command {
-            BackendCommand::BulkChats { chat_ids, action } => Some((
+            BackendCommand::BulkChats {
+                chat_ids, action, ..
+            } => Some((
                 action,
                 sorted(chat_ids.iter().map(|id| id.as_str().to_string())),
             )),
-            BackendCommand::DeleteChat { .. }
+            BackendCommand::SetMute { .. }
+            | BackendCommand::DeleteChat { .. }
             | BackendCommand::ToggleArchive { .. }
             | BackendCommand::MarkChatRead { .. } => panic!("one command per chat: {command:?}"),
             BackendCommand::Feature(feature) => {
@@ -149,7 +154,7 @@ fn rows_are_ticked_instead_of_opened_until_the_selection_is_cancelled() {
 }
 
 #[test]
-fn delete_reaches_only_the_ticked_chats_after_the_list_moves_and_is_filtered() {
+fn archive_reaches_only_the_ticked_chats_after_the_list_moves_and_is_filtered() {
     let Live {
         mut state,
         commands,
@@ -174,59 +179,35 @@ fn delete_reaches_only_the_ticked_chats_after_the_list_moves_and_is_filtered() {
     );
     let _ = sent(&commands);
 
-    choose(&mut state, "Delete selected chats");
-    assert!(shows_label(&state, "Delete 2 chats?"));
-    assert!(batches(&commands).is_empty());
-    click_label(&mut state, "Delete");
-
+    choose(&mut state, "Archive chats");
     assert_eq!(
         batches(&commands),
-        [batch(BulkChatAction::Delete, &[ADA, BO])]
+        [batch(BulkChatAction::SetArchived(true), &[ADA, BO])]
     );
     assert!(state.chat_selection.is_none());
     assert!(state.chats.iter().any(|chat| chat.id.as_str() == EVE));
 }
 
 #[test]
-fn a_chat_deleted_elsewhere_does_not_come_back_ticked() {
+fn a_chat_deleted_elsewhere_cancels_the_mute_dialog_and_does_not_come_back_ticked() {
     let Live {
         mut state,
         commands,
     } = three("select_removed");
     start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
-    choose(&mut state, "Delete selected chats");
-
+    choose(&mut state, "Mute notifications");
     event(&mut state, BackendEvent::ChatRemoved(ChatId::from(BO)));
     event(
         &mut state,
         BackendEvent::ChatUpserted(Box::new(chat(BO, "Bo Marsh", 999))),
     );
     assert_eq!(ticked(&state), [ADA]);
-    let _ = sent(&commands);
-    click_label(&mut state, "Delete");
-
-    assert_eq!(batches(&commands), [batch(BulkChatAction::Delete, &[ADA])]);
-}
-
-#[test]
-fn cancelling_the_delete_keeps_the_ticks() {
-    let Live {
-        mut state,
-        commands,
-    } = three("select_delete_cancel");
-    start_with(&mut state, &["Ada Quill"]);
-    let _ = sent(&commands);
-
-    choose(&mut state, "Delete selected chats");
-    assert!(shows_label(&state, "Delete this chat?"));
-    click_label(&mut state, "Cancel");
-
+    assert!(state.library.dialog.is_none());
     assert!(batches(&commands).is_empty());
-    assert_eq!(ticked(&state), [ADA]);
 }
 
 #[test]
-fn delete_is_withheld_while_a_group_or_channel_is_ticked() {
+fn selecting_excludes_channels_but_supports_groups_and_direct_chats() {
     let Live {
         mut state,
         commands,
@@ -238,19 +219,16 @@ fn delete_is_withheld_while_a_group_or_channel_is_ticked() {
             chat(NEWS, "Tide Times", 100),
         ],
     );
-
-    start_with(&mut state, &["Ada Quill"]);
-    assert!(offers(&mut state, "Delete selected chats"));
-
-    for blocker in ["Night Crew", "Tide Times"] {
-        click_label(&mut state, blocker);
-        assert!(offers(&mut state, "Archive chats"));
-        assert!(!offers(&mut state, "Delete selected chats"), "{blocker}");
-        send(&mut state, ChatSelectionAction::RequestDelete);
-        assert_eq!(state.confirm, None, "{blocker}");
-        click_label(&mut state, blocker);
-    }
-    assert!(batches(&commands).is_empty());
+    start_with(&mut state, &["Ada Quill", "Night Crew"]);
+    assert!(!shows_label(&state, "Tide Times"));
+    assert!(offers(&mut state, "Archive chats"));
+    assert!(!offers(&mut state, "Delete selected chats"));
+    assert!(state.confirm.is_none());
+    choose(&mut state, "Archive chats");
+    assert_eq!(
+        batches(&commands),
+        [batch(BulkChatAction::SetArchived(true), &[CREW, ADA])]
+    );
 }
 
 #[test]
@@ -271,6 +249,11 @@ fn mark_as_read_touches_only_unread_ticks_and_then_turns_into_mark_as_unread() {
     );
     assert!(state.chat_selection.is_none());
 
+    assert_eq!(state.chats[0].unread_count, 3, "not acknowledged yet");
+    event(
+        &mut state,
+        BackendEvent::ChatUpserted(Box::new(chat(ADA, "Ada Quill", 300))),
+    );
     start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
     choose(&mut state, "Mark as unread");
     assert_eq!(
@@ -287,47 +270,36 @@ fn muting_a_mixed_selection_asks_once_and_unmuting_does_not_ask() {
         commands,
     } = three("select_mute");
     state.chats[0].is_muted = true;
-    let mutes = |commands: &async_channel::Receiver<BackendCommand>| {
-        sorted(
-            sent(commands)
-                .into_iter()
-                .filter_map(|command| match command {
-                    BackendCommand::SetMute { chat_id, mute } => Some(format!(
-                        "{} {}",
-                        chat_id.as_str(),
-                        match mute {
-                            ChatMute::Off => "off",
-                            ChatMute::Always => "always",
-                            ChatMute::Until { .. } => "timed",
-                        }
-                    )),
-                    _ => None,
-                }),
-        )
-    };
-
     start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
     let _ = sent(&commands);
     choose(&mut state, "Mute notifications");
     assert!(shows_label(&state, "Mute selected chats for..."));
     click_label(&mut state, "Cancel");
     assert_eq!(ticked(&state), [ADA, BO]);
-    assert!(mutes(&commands).is_empty());
+    assert!(batches(&commands).is_empty());
 
     choose(&mut state, "Mute notifications");
     click_label(&mut state, "Always");
     click_label(&mut state, "Mute");
     assert_eq!(
-        mutes(&commands),
-        [format!("{ADA} always"), format!("{BO} always")]
+        batches(&commands),
+        [batch(BulkChatAction::Mute(ChatMute::Always), &[ADA, BO])]
+    );
+    assert!(!state.chats[1].is_muted);
+    event(
+        &mut state,
+        BackendEvent::ChatUpserted(Box::new(ChatSummary {
+            is_muted: true,
+            ..chat(BO, "Bo Marsh", 200)
+        })),
     );
     assert!(state.chat_selection.is_none());
 
     start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
     choose(&mut state, "Unmute notifications");
     assert_eq!(
-        mutes(&commands),
-        [format!("{ADA} off"), format!("{BO} off")]
+        batches(&commands),
+        [batch(BulkChatAction::Mute(ChatMute::Off), &[ADA, BO])]
     );
     assert_eq!(state.library.dialog, None);
     assert!(state.chat_selection.is_none());
@@ -366,9 +338,9 @@ fn escape_and_leaving_the_chat_list_end_the_selection_and_its_dialog() {
     assert!(state.chat_selection.is_none());
 
     start_with(&mut state, &["Ada Quill"]);
-    send(&mut state, ChatSelectionAction::RequestDelete);
+    choose(&mut state, "Mute notifications");
     let _ = state.update(Message::SelectNavTab(NavTab::Status));
-    assert_eq!(state.confirm, None);
+    assert!(state.library.dialog.is_none());
     let _ = state.update(Message::SelectNavTab(NavTab::Chats));
     assert!(state.chat_selection.is_none());
 }
@@ -381,11 +353,11 @@ fn a_window_resize_ends_the_selection_unless_a_dialog_is_above_it() {
     start_with(&mut state, &["Ada Quill"]);
     let _ = state.update(Message::WindowResized(1200.0, 800.0));
     assert_eq!(ticked(&state), [ADA], "same size");
-    send(&mut state, ChatSelectionAction::RequestDelete);
+    choose(&mut state, "Mute notifications");
     let _ = state.update(Message::WindowResized(1100.0, 800.0));
     assert_eq!(ticked(&state), [ADA]);
 
-    let _ = state.update(Message::CancelConfirm);
+    click_label(&mut state, "Cancel");
     let _ = state.update(Message::WindowResized(1000.0, 800.0));
     assert!(state.chat_selection.is_none());
 }
@@ -457,4 +429,222 @@ fn locked_chats_are_neither_listed_nor_ticked() {
     };
     event(&mut state, BackendEvent::ChatUpserted(Box::new(locked)));
     assert!(ticked(&state).is_empty());
+}
+
+#[test]
+fn a_stale_mute_cannot_apply_after_reopening_the_dialog() {
+    let Live {
+        mut state,
+        commands,
+    } = three("select_mute_stale");
+    start_with(&mut state, &["Ada Quill"]);
+    choose(&mut state, "Mute notifications");
+    let Some(LibraryDialog::Mute(MuteDialog {
+        target: MuteTarget::Selection(stale),
+        ..
+    })) = state.library.dialog.clone()
+    else {
+        panic!("mute selection")
+    };
+    click_label(&mut state, "Cancel");
+    choose(&mut state, "Mute notifications");
+    let _ = state.update(Message::Mute(MuteAction::ConfirmSelection(stale)));
+    let _ = state.update(Message::Mute(MuteAction::Confirm));
+    assert!(batches(&commands).is_empty());
+    assert!(state.library.dialog.is_some());
+    click_label(&mut state, "Always");
+    click_label(&mut state, "Mute");
+    assert_eq!(
+        batches(&commands),
+        [batch(BulkChatAction::Mute(ChatMute::Always), &[ADA])]
+    );
+}
+
+#[test]
+fn a_hidden_row_cannot_be_added_by_a_stale_click() {
+    let Live { mut state, .. } = three("select_stale_hidden");
+    state.search_query = "Ada".into();
+    start_with(&mut state, &["Ada Quill"]);
+    send(&mut state, ChatSelectionAction::Toggle(ChatId::from(BO)));
+    assert_eq!(ticked(&state), [ADA]);
+}
+
+#[test]
+fn disconnect_cancels_pending_mute() {
+    let Live {
+        mut state,
+        commands,
+    } = three("select_disconnect");
+    start_with(&mut state, &["Ada Quill"]);
+    choose(&mut state, "Mute notifications");
+    event(
+        &mut state,
+        BackendEvent::AuthChanged(crate::model::AuthState::Connecting),
+    );
+    assert!(state.library.dialog.is_none());
+    assert!(state.chat_selection.is_none());
+    let _ = state.update(Message::Mute(MuteAction::Confirm));
+    assert!(batches(&commands).is_empty());
+}
+
+#[test]
+fn only_unlocked_direct_chats_and_groups_are_editable() {
+    for id in [
+        "",
+        "malformed",
+        "status@broadcast",
+        "abc@s.whatsapp.net",
+        "123:1@lid",
+        "@lid",
+        NEWS,
+        "123--1@g.us",
+        "123-@g.us",
+    ] {
+        assert!(!chat(id, "Test", 1).can_bulk_edit(), "{id}");
+    }
+    for id in [ADA, "12345@lid", CREW, "123-999@g.us"] {
+        let mut row = chat(id, "Test", 1);
+        assert!(row.can_bulk_edit(), "{id}");
+        row.is_locked = true;
+        assert!(!row.can_bulk_edit());
+    }
+}
+
+#[test]
+fn changing_accounts_invalidates_the_open_confirmation() {
+    let Live {
+        mut state,
+        commands,
+    } = three("select_change_account");
+    start_with(&mut state, &["Ada Quill"]);
+    choose(&mut state, "Mute notifications");
+    event(
+        &mut state,
+        BackendEvent::AuthChanged(crate::model::AuthState::Connected {
+            self_jid: Arc::from("15550100009@s.whatsapp.net"),
+            self_name: "Other".into(),
+            self_about: String::new(),
+        }),
+    );
+    assert!(state.library.dialog.is_none());
+    assert!(state.chat_selection.is_none());
+    assert!(batches(&commands).is_empty());
+}
+
+#[test]
+fn demo_edits_only_selected_rows_without_a_backend() {
+    use crate::state::demo_seed::{CHAT_OWEN, CHAT_PRIYA};
+    let mut state = demo_state_with("select_demo_archive", ThemeMode::Dark, false);
+    send(&mut state, ChatSelectionAction::Start);
+    send(
+        &mut state,
+        ChatSelectionAction::Toggle(ChatId::from(CHAT_OWEN)),
+    );
+    choose(&mut state, "Archive chat");
+    let archived = |id: &str| {
+        state
+            .chats
+            .iter()
+            .find(|row| row.id.as_str() == id)
+            .expect("chat")
+            .is_archived
+    };
+    assert!(archived(CHAT_OWEN));
+    assert!(!archived(CHAT_PRIYA));
+    assert!(state.chat_selection.is_none());
+}
+
+#[test]
+fn bulk_delete_is_unavailable_even_for_direct_chats() {
+    let Live {
+        mut state,
+        commands,
+    } = three("bulk_delete_disabled");
+    start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
+    assert!(!offers(&mut state, "Delete selected chats"));
+    assert!(state.confirm.is_none());
+    assert!(state.library.dialog.is_none());
+    assert!(batches(&commands).is_empty());
+}
+
+#[test]
+fn closed_queue_keeps_ticks_and_prevents_optimistic_changes() {
+    for (index, entry) in [
+        "Mark as read",
+        "Archive chats",
+        "Mute notifications",
+        "Unmute notifications",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Live {
+            mut state,
+            commands,
+        } = three(&format!("bulk_closed_{index}"));
+        let muted = entry == "Unmute notifications";
+        for row in &mut state.chats {
+            row.unread_count = 3;
+            row.is_muted = muted;
+        }
+        start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
+        commands.close();
+        choose(&mut state, entry);
+        if entry == "Mute notifications" {
+            click_label(&mut state, "Mute");
+        }
+        assert_eq!(ticked(&state), [ADA, BO], "{entry}");
+        assert!(state.toast_error.is_some(), "{entry}");
+        assert!(
+            state
+                .chats
+                .iter()
+                .all(|row| row.unread_count == 3 && !row.is_archived && row.is_muted == muted),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn a_full_queue_allows_archive_to_be_retried_without_losing_ticks() {
+    let Live {
+        mut state,
+        commands,
+    } = three("bulk_retry");
+    start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
+    while !commands.is_full() {
+        state.send_backend(BackendCommand::RequestMemoryStats);
+    }
+    choose(&mut state, "Archive chats");
+    assert_eq!(ticked(&state), [ADA, BO]);
+    assert!(state.toast_error.is_some());
+    assert!(batches(&commands).is_empty());
+    let _ = state.update(Message::DismissToast);
+    choose(&mut state, "Archive chats");
+    assert_eq!(
+        batches(&commands),
+        [batch(BulkChatAction::SetArchived(true), &[ADA, BO])]
+    );
+    assert!(state.chat_selection.is_none());
+    assert!(
+        state.chats.iter().all(|row| !row.is_archived),
+        "no change before acknowledgement"
+    );
+}
+
+#[test]
+fn two_mutes_dispatch_one_owner_bound_request() {
+    let Live {
+        mut state,
+        commands,
+    } = three("bulk_mute_owner");
+    start_with(&mut state, &["Ada Quill", "Bo Marsh"]);
+    let _ = sent(&commands);
+    choose(&mut state, "Mute notifications");
+    click_label(&mut state, "Always");
+    click_label(&mut state, "Mute");
+    assert!(
+        matches!(&sent(&commands)[..], [BackendCommand::BulkChats { owner, chat_ids, .. }] if owner.as_ref() == state.self_identity().expect("owner").0 && chat_ids == &[ChatId::from(ADA), ChatId::from(BO)])
+    );
+    assert!(state.chats.iter().all(|row| !row.is_muted));
 }

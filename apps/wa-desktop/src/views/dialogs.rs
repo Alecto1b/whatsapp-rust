@@ -6,7 +6,10 @@ use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{ChatId, ChatSummary, Confirmation, ThemeMode};
 use crate::state::chat_settings::ChatSettingsAction;
-use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
+use crate::state::chats::{
+    CONTACT_FIRST_ID, CONTACT_LAST_ID, CONTACT_PHONE_ID, ChatsAction, ContactForm, LibraryDialog,
+    PickPurpose,
+};
 use crate::state::mute::{MuteAction, MuteDialog, MuteDuration, MuteTarget};
 use crate::state::preferences::ThemeChoice;
 use crate::state::{AppState, Message};
@@ -31,6 +34,7 @@ pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
         LibraryDialog::EditList(list_id) => edit_list(mode, list_id, &state.library.new_list_name),
         LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
         LibraryDialog::Mute(dialog) => mute_dialog(mode, dialog),
+        LibraryDialog::MessageAdmin => admin_picker(state),
         LibraryDialog::Theme(choice) => theme_dialog(mode, *choice),
     })
 }
@@ -64,13 +68,22 @@ pub(super) fn field<'a>(
     on_input: impl Fn(String) -> Message + 'a,
     on_submit: Message,
 ) -> Element<'a, Message> {
+    styled_field(mode, placeholder, value, on_input, on_submit).into()
+}
+
+fn styled_field<'a>(
+    mode: ThemeMode,
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Message,
+) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(on_submit)
         .size(typography::CHAT_PREVIEW)
         .padding(Padding::from([9.0, spacing::MD]))
         .style(styles::outlined_search_input(mode))
-        .into()
 }
 
 fn pill<'a>(label: &'a str) -> iced::widget::Button<'a, Message> {
@@ -110,13 +123,15 @@ fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, M
     let submit = Message::Chats(ChatsAction::SubmitContactForm);
 
     let phone: Element<'a, Message> = if form.jid.is_none() {
-        field(
+        styled_field(
             mode,
             "Phone number with country code",
             &form.phone,
             |value| Message::Chats(ChatsAction::ContactPhoneChanged(value)),
             submit.clone(),
         )
+        .id(CONTACT_PHONE_ID)
+        .into()
     } else {
         text(&form.phone)
             .size(typography::CHAT_PREVIEW)
@@ -165,20 +180,22 @@ fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, M
         mode,
         title,
         column![
-            field(
+            styled_field(
                 mode,
                 "First name",
                 &form.first_name,
                 |value| Message::Chats(ChatsAction::ContactFirstNameChanged(value)),
                 submit.clone(),
-            ),
-            field(
+            )
+            .id(CONTACT_FIRST_ID),
+            styled_field(
                 mode,
                 "Last name",
                 &form.last_name,
                 |value| Message::Chats(ChatsAction::ContactLastNameChanged(value)),
                 submit,
-            ),
+            )
+            .id(CONTACT_LAST_ID),
             phone,
             sync,
             buttons,
@@ -343,7 +360,14 @@ fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
     let buttons = row![
         space::horizontal(),
         secondary(mode, "Cancel", Message::Chats(ChatsAction::CloseDialog)),
-        primary(mode, "Mute", Some(Message::Mute(MuteAction::Confirm))),
+        primary(
+            mode,
+            "Mute",
+            Some(Message::Mute(match &dialog.target {
+                MuteTarget::Chat(_) => MuteAction::Confirm,
+                MuteTarget::Selection(ids) => MuteAction::ConfirmSelection(ids.clone()),
+            }))
+        ),
     ]
     .spacing(spacing::SM);
     let title = match &dialog.target {
@@ -407,6 +431,45 @@ fn picker_row(mode: ThemeMode, chat: &ChatSummary) -> Element<'_, Message> {
     .style(styles::chat_row(mode, false))
     .on_press(Message::Chats(ChatsAction::PickChat(chat.id.clone())))
     .into()
+}
+
+/// WA Web's "Message admin" contacts modal, offered when a group has several admins.
+fn admin_picker(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let rows = state.group_admins().into_iter().map(|(admin, name)| {
+        let photo = state
+            .photo_of(admin.as_str())
+            .map(std::path::Path::to_path_buf);
+        button(
+            row![
+                avatar(
+                    mode,
+                    AvatarSubject::Person,
+                    photo.as_deref(),
+                    layout::AVATAR_HEADER,
+                ),
+                ellipsis(&name, typography::CHAT_TITLE, palette(mode).text_primary),
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(spacing::SM)
+        .style(styles::chat_row(mode, false))
+        .on_press(Message::MessageAdminPicked(admin, Arc::clone(&name)))
+        .into()
+    });
+    modal(
+        mode,
+        "Message admin",
+        column![
+            scrollable(column(rows))
+                .height(Length::Shrink)
+                .style(styles::scrollbar(mode)),
+            close_row(mode, "Cancel"),
+        ]
+        .spacing(spacing::MD),
+    )
 }
 
 fn chat_picker<'a>(
@@ -571,5 +634,26 @@ mod tests {
             state.calls.state().info().map(|info| &info.peer),
             Some(&target)
         );
+    }
+
+    #[test]
+    fn clicking_an_admin_in_the_message_admin_picker_picks_that_admin() {
+        let (mut state, _) = test_state("admin_picker");
+        let _ = state.update(Message::SelectChat(ChatId::from(
+            crate::state::demo_seed::CHAT_CYCLING,
+        )));
+        state.library.dialog = Some(LibraryDialog::MessageAdmin);
+        let picker = view(&state).expect("message admin picker");
+        let mut ui = iced_test::simulator(picker);
+        assert!(ui.find("Message admin").is_ok());
+
+        ui.click("Clara Reyes").expect("Clara Reyes");
+
+        let picked: Vec<_> = ui.into_messages().collect();
+        assert!(matches!(
+            picked.as_slice(),
+            [Message::MessageAdminPicked(admin, _)]
+                if admin.as_str() == crate::state::demo_seed::CHAT_CLARA
+        ));
     }
 }

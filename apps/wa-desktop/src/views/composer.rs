@@ -1,4 +1,5 @@
 mod attach_menu;
+mod compose_notice;
 mod recording_bar;
 mod selection_bar;
 #[cfg(test)]
@@ -22,6 +23,8 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Padding, Pixels, Size};
 
 const BUTTON_SIZE: f32 = 40.0;
+const BUTTON_ICON_SIZE: f32 = 24.0;
+const PILL_PADDING_X: f32 = 6.0;
 const PILL_PADDING_Y: f32 = (layout::COMPOSER_MIN_HEIGHT - BUTTON_SIZE) / 2.0;
 const INPUT_TEXT_SIZE: f32 = 15.0;
 const INPUT_LINE_HEIGHT: f32 = 22.0;
@@ -31,6 +34,9 @@ const INPUT_PADDING_Y: f32 = (BUTTON_SIZE - INPUT_LINE_HEIGHT) / 2.0;
 pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(selection) = &state.selection {
         return selection_bar::view(state, selection);
+    }
+    if let Some(block) = state.compose_block() {
+        return compose_notice::view(state, block);
     }
     let mode = state.theme_mode;
     if let Some(bar) = recording_bar::view(state) {
@@ -56,7 +62,7 @@ fn pill<'a>(mode: ThemeMode, content: impl Into<Element<'a, Message>>) -> Elemen
     container(
         container(content)
             .width(Length::Fill)
-            .padding(Padding::from([PILL_PADDING_Y, 8.0]))
+            .padding(Padding::from([PILL_PADDING_Y, PILL_PADDING_X]))
             .style(styles::composer_pill(mode)),
     )
     .width(Length::Fill)
@@ -95,7 +101,8 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::EmojiPanel).then(|| emoji_panel::view(state, window)),
         Anchor::Above,
         emoji_panel::panel_size(window).width,
-    );
+    )
+    .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
@@ -121,7 +128,6 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
     };
 
     row![Element::from(attach), Element::from(emoji), input, trailing]
-        .spacing(spacing::XS)
         .align_y(Alignment::End)
         .into()
 }
@@ -169,6 +175,15 @@ pub fn editor_binding(
             Some(Binding::Enter)
         };
     }
+    // Leave ordinary text paste in Iced; the app subscription separately checks for images.
+    if press.modifiers == iced::keyboard::Modifiers::COMMAND
+        && press
+            .key
+            .to_latin(press.physical_key)
+            .is_some_and(|key| key.eq_ignore_ascii_case(&'v'))
+    {
+        return Some(Binding::Paste);
+    }
     let shortcut = shortcut_for(&press.key, press.physical_key, press.modifiers);
     if shortcut.is_some_and(|shortcut| !shortcut.is_plain()) {
         return None;
@@ -206,7 +221,7 @@ fn composer_button<'a>(
     let p = palette(mode);
     let tint = if active { p.accent } else { p.text_secondary };
     button(
-        container(icon(kind, 21.0, tint))
+        container(icon(kind, BUTTON_ICON_SIZE, tint))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )

@@ -91,6 +91,10 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    /// A group participant's menu in the info drawer, by participant address.
+    ParticipantMenu(Arc<str>),
+    /// The microphone and speaker menu of the call card.
+    CallAudio,
     SelectionMenu,
     MediaHubSort,
     MediaHubItem(ChatId, Arc<str>),
@@ -100,7 +104,6 @@ pub enum Popup {
 pub enum Confirmation {
     ClearChat(ChatId),
     DeleteChat(ChatId),
-    DeleteChats(Vec<ChatId>),
     BlockChat(ChatId),
     LeaveGroup(ChatId),
     DeleteList(Arc<str>),
@@ -158,6 +161,7 @@ pub enum SettingsPage {
     MediaUploadQuality,
     Notifications,
     Shortcuts,
+    AudioDevices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -185,6 +189,8 @@ pub enum RightDrawerMode {
     Media,
     Disappearing,
     Encryption,
+    GroupInvite,
+    GroupPermissions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -460,6 +466,27 @@ pub struct ChatSummary {
 const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
 
 impl ChatSummary {
+    /// Lists can also contain channels, broadcast recipients and device addresses;
+    /// none of those are eligible for this chat-only action.
+    pub fn can_bulk_edit(&self) -> bool {
+        let Some((user, server)) = self.id.as_str().split_once('@') else {
+            return false;
+        };
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        !self.is_locked
+            && match server {
+                "s.whatsapp.net" | "lid" => !self.is_group && digits(user),
+                "g.us" => {
+                    self.is_group
+                        && (digits(user)
+                            || user
+                                .split_once('-')
+                                .is_some_and(|(a, b)| digits(a) && digits(b)))
+                }
+                _ => false,
+            }
+    }
+
     /// Mute end times arrive in seconds from history sync and in milliseconds from app-state
     /// sync. A negative value means the chat is muted with no end.
     pub fn is_muted_at(&self, now_secs: i64) -> bool {
@@ -495,6 +522,14 @@ pub struct QuotedMessage {
     /// Set when the quote comes from another chat, as with a private reply to a group message.
     #[serde(default)]
     pub origin_chat: Option<ChatId>,
+}
+
+/// Someone else reacted live to a stored message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionAlert {
+    pub target: Box<UiMessage>,
+    pub reactor: Arc<str>,
+    pub emoji: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -709,7 +744,7 @@ pub enum AppError {
 /// One change applied to several chats, reported once all of them were tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BulkChatAction {
-    Delete,
+    Mute(ChatMute),
     SetArchived(bool),
     SetRead(bool),
 }
@@ -844,6 +879,7 @@ pub enum BackendCommand {
         chat_id: ChatId,
     },
     BulkChats {
+        owner: Arc<str>,
         chat_ids: Vec<ChatId>,
         action: BulkChatAction,
     },
@@ -891,6 +927,11 @@ pub enum BackendEvent {
     LiveMessageReceived {
         message: Box<UiMessage>,
         mentions_me: bool,
+    },
+    LiveReactionReceived(ReactionAlert),
+    /// A local send succeeded. Never emitted by replay, optimistic rows or receipts.
+    OutgoingMessageSent {
+        owner: Arc<str>,
     },
     StatusRemoved(Arc<str>),
     AccountKindLoaded(AccountKind),

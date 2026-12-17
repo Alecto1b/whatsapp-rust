@@ -42,6 +42,7 @@ async fn app_state_async_frames_fit_small_heap_blocks() {
                 vec![WAPatchName::Regular],
                 scope,
                 BatchedSyncRequest::default(),
+                None,
             )),
         ),
         (
@@ -51,6 +52,7 @@ async fn app_state_async_frames_fit_small_heap_blocks() {
                 scope,
                 BatchedSyncRequest::default(),
                 &mut outcome,
+                None,
             )),
         ),
         (
