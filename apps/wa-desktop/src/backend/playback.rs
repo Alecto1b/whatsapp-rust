@@ -8,7 +8,7 @@ use ringbuf::{HeapProd, HeapRb};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 use wacore::time::Instant;
 
@@ -536,45 +536,26 @@ impl AudioOutput for CpalOutput {
     }
 }
 
-pub(super) struct SendToneQueue {
-    sender: mpsc::SyncSender<u64>,
-    generation: Arc<AtomicU64>,
-}
-
-impl SendToneQueue {
-    pub(super) fn enqueue(&self) {
-        let _ = self
-            .sender
-            .try_send(self.generation.load(Ordering::Acquire));
-    }
-
-    pub(super) fn invalidate(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-    }
-}
+mod send_tone_queue;
+pub(super) use send_tone_queue::SendToneQueue;
 
 /// Keep tone playback separate from voice notes and coalesce bursts of sends.
 pub(super) fn send_tone_worker(router: AudioRouter) -> SendToneQueue {
-    let (sender, rx) = mpsc::sync_channel(1);
-    let generation = Arc::new(AtomicU64::new(1));
-    let worker_generation = Arc::clone(&generation);
+    let (queue, worker) = send_tone_queue::channel();
     let started = std::thread::Builder::new()
         .name("wa-send-tone".into())
         .spawn(move || {
             let output = CpalOutput(router);
-            while let Ok(ticket) = rx.recv() {
-                let is_current = || worker_generation.load(Ordering::Acquire) == ticket;
+            while worker.run_one(|is_current| {
                 if let Err(error) = play_send_tone(&output, is_current) {
                     log::debug!("outgoing tone unavailable: {error}");
                 }
-                // Do not replay a backlog after a slow device open.
-                let _ = rx.try_recv();
-            }
+            }) {}
         });
     if let Err(error) = started {
         log::debug!("outgoing tone thread unavailable: {error}");
     }
-    SendToneQueue { sender, generation }
+    queue
 }
 
 fn play_send_tone(
@@ -823,16 +804,18 @@ mod tests {
     }
 
     #[test]
-    fn invalidated_send_cue_never_opens_output_or_writes_after_an_open_race() {
-        struct DisablingOutput {
-            epoch: Arc<AtomicU64>,
+    fn a_fresh_send_cue_plays_after_invalidation_during_device_open() {
+        struct DisablingOutput<'a> {
+            queue: &'a SendToneQueue,
             opens: AtomicU64,
         }
 
-        impl AudioOutput for DisablingOutput {
+        impl AudioOutput for DisablingOutput<'_> {
             fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError> {
                 self.opens.fetch_add(1, Ordering::Relaxed);
-                self.epoch.fetch_add(1, Ordering::AcqRel);
+                self.queue.enqueue(); // Obsolete backlog while blocked on open.
+                self.queue.invalidate();
+                self.queue.enqueue(); // Re-enabled, new successful send.
                 Ok(Box::new(SilentUntilCancelled))
             }
         }
@@ -852,33 +835,23 @@ mod tests {
             }
         }
 
-        let (sender, tickets) = mpsc::sync_channel(1);
-        let generation = Arc::new(AtomicU64::new(1));
-        let queue = SendToneQueue {
-            sender,
-            generation: Arc::clone(&generation),
-        };
-        let output = DisablingOutput {
-            epoch: generation,
-            opens: AtomicU64::new(0),
-        };
-        queue.enqueue();
-        queue.invalidate();
-        let queued_before_disable = tickets.recv().unwrap();
-        assert_eq!(queued_before_disable, 1);
-        play_send_tone(&output, || {
-            output.epoch.load(Ordering::Acquire) == queued_before_disable
-        })
-        .unwrap();
-        assert_eq!(output.opens.load(Ordering::Relaxed), 0);
-
-        queue.enqueue();
-        let queued_before_open = tickets.recv().unwrap();
-        play_send_tone(&output, || {
-            output.epoch.load(Ordering::Acquire) == queued_before_open
-        })
-        .unwrap();
-        assert_eq!(output.opens.load(Ordering::Relaxed), 1);
+        let (queue, worker) = send_tone_queue::channel();
+        {
+            let output = DisablingOutput {
+                queue: &queue,
+                opens: AtomicU64::new(0),
+            };
+            queue.enqueue();
+            queue.invalidate();
+            queue.enqueue();
+            assert!(worker.run_one(|current| play_send_tone(&output, current).unwrap()));
+            assert_eq!(output.opens.load(Ordering::Relaxed), 1);
+        }
+        drop(queue);
+        // Close the sender before the next read so losing the wake would
+        // fail the assertion, not hang the regression test.
+        assert!(worker.run_one(|current| play_send_tone(&FakeOutput, current).unwrap()));
+        assert!(!worker.run_one(|_| panic!("old cue should never replay")));
     }
 
     #[test]
