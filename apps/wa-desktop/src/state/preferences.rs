@@ -13,6 +13,7 @@ pub struct NotificationPrefs {
     pub calls: bool,
     pub call_sounds: bool,
     pub sounds: bool,
+    pub outgoing_sounds: bool,
 }
 
 impl Default for NotificationPrefs {
@@ -24,6 +25,7 @@ impl Default for NotificationPrefs {
             calls: true,
             call_sounds: true,
             sounds: true,
+            outgoing_sounds: false,
         }
     }
 }
@@ -101,6 +103,7 @@ mod tests {
         let chosen = Preferences {
             notifications: NotificationPrefs {
                 sounds: false,
+                outgoing_sounds: true,
                 ..NotificationPrefs::default()
             },
             default_timer: DisappearingTimer::Week,

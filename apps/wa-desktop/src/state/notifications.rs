@@ -263,7 +263,7 @@ impl super::AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BackendEvent, ThemeMode};
+    use crate::model::{AuthState, BackendEvent, ThemeMode};
     use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
     use crate::state::{AppState, Message};
     use crate::views::test_support::demo_state_with;
@@ -664,6 +664,8 @@ mod tests {
     struct RecordingNotifier {
         shown: Mutex<Vec<NotificationRequest>>,
         closed: Mutex<Vec<ChatId>>,
+        send_tones: std::sync::atomic::AtomicUsize,
+        tone_invalidations: std::sync::atomic::AtomicUsize,
     }
 
     impl RecordingNotifier {
@@ -679,6 +681,16 @@ mod tests {
     impl Notifier for RecordingNotifier {
         fn show(&self, request: NotificationRequest) {
             self.shown.lock().expect("shown").push(request);
+        }
+
+        fn play_send_tone(&self) {
+            self.send_tones
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn invalidate_send_tones(&self) {
+            self.tone_invalidations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
         fn close_chat(&self, chat_id: &ChatId) {
@@ -711,6 +723,73 @@ mod tests {
 
     fn receive(state: &mut AppState, event: BackendEvent) {
         let _ = state.update(Message::BackendEvent(Box::new(event)));
+    }
+
+    #[test]
+    fn an_outgoing_tone_requires_opt_in_and_a_success_from_the_connected_account() {
+        let (mut state, notifier) = watched_state("notify_outgoing");
+        let owner = Arc::<str>::from("15550009999@s.whatsapp.net");
+        state.auth = AuthState::Connected {
+            self_jid: Arc::clone(&owner),
+            self_name: String::new(),
+            self_about: String::new(),
+        };
+        let sent = || BackendEvent::OutgoingMessageSent {
+            owner: Arc::clone(&owner),
+        };
+        let plays = || {
+            notifier
+                .send_tones
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+
+        receive(&mut state, sent());
+        assert_eq!(plays(), 0);
+        state.account.notifications.outgoing_sounds = true;
+        state.account.notifications.messages = false;
+        receive(
+            &mut state,
+            BackendEvent::OutgoingMessageSent {
+                owner: Arc::from("15550009888@s.whatsapp.net"),
+            },
+        );
+        assert_eq!(plays(), 0);
+        receive(&mut state, sent());
+        assert_eq!(plays(), 1);
+        assert!(notifier.shown().is_empty());
+
+        state.auth = AuthState::Connecting;
+        receive(&mut state, sent());
+        assert_eq!(plays(), 1);
+    }
+
+    #[test]
+    fn outgoing_cues_are_invalidated_on_pref_changes_and_owner_exit() {
+        use crate::state::account::AccountAction;
+        use std::sync::atomic::Ordering;
+
+        let (mut state, notifier) = watched_state("notify_outgoing_invalidated");
+        let count = || notifier.tone_invalidations.load(Ordering::Relaxed);
+        let mut prefs = state.account.notifications;
+        prefs.outgoing_sounds = true;
+        let _ = state.update(Message::Account(AccountAction::SetNotifications(prefs)));
+        assert_eq!(count(), 1);
+        prefs.messages = !prefs.messages;
+        let _ = state.update(Message::Account(AccountAction::SetNotifications(prefs)));
+        assert_eq!(count(), 1, "incoming toggle is unrelated");
+        prefs.outgoing_sounds = false;
+        let _ = state.update(Message::Account(AccountAction::SetNotifications(prefs)));
+        assert_eq!(count(), 2);
+
+        state.auth = AuthState::Connected {
+            self_jid: Arc::from("15550009999@s.whatsapp.net"),
+            self_name: String::new(),
+            self_about: String::new(),
+        };
+        receive(&mut state, BackendEvent::AuthChanged(AuthState::Connecting));
+        assert_eq!(count(), 3);
+        receive(&mut state, BackendEvent::AccountRemoved);
+        assert_eq!(count(), 4);
     }
 
     #[test]
