@@ -18,6 +18,33 @@ use wacore::appstate::schemas;
 use wacore::types::events::{DisableLinkPreviewsUpdate, Event, UnarchiveChatsSettingUpdate};
 use waproto::whatsapp as wa;
 
+pub(crate) fn note_archive_setting_replay(
+    observed: &mut Option<(bool, i64)>,
+    mutations: &[Mutation],
+) {
+    for mutation in mutations {
+        if mutation.index.first().map(String::as_str) != Some(schemas::UNARCHIVE_CHATS_SETTING.name)
+        {
+            continue;
+        }
+        // A later removal or unreadable choice cannot confirm the earlier value.
+        *observed = (|| {
+            if mutation.index.len() != 1
+                || mutation.operation != wa::syncd_mutation::SyncdOperation::Set
+            {
+                return None;
+            }
+            let value = mutation.action_value.as_ref()?;
+            let stamp = value.timestamp.filter(|&stamp| stamp > 0)?;
+            wacore::time::from_millis(stamp)?;
+            Some((
+                value.unarchive_chats_setting.as_option()?.unarchive_chats?,
+                stamp,
+            ))
+        })();
+    }
+}
+
 /// Dispatch inbound syncd setting mutations synced from a linked device,
 /// returning the [`crate::client::AppStateDispatchOutcome`] for the semantic
 /// per-mutation log line.
@@ -72,7 +99,13 @@ pub(crate) fn dispatch_app_state_setting_mutation_outcome_with_clock(
             event_bus.dispatch(Event::UnarchiveChatsSettingUpdate(
                 UnarchiveChatsSettingUpdate::builder()
                     .unarchive_chats(unarchive_chats)
-                    .timestamp(time)
+                    // A malformed replay timestamp is not a new user choice at dispatch time.
+                    .timestamp(if event_full_sync {
+                        wacore::time::from_millis(ts)
+                            .unwrap_or_else(|| wacore::time::from_secs_or_now(0))
+                    } else {
+                        time
+                    })
                     .action(Box::new(act))
                     .from_full_sync(event_full_sync)
                     .build(),
@@ -323,6 +356,24 @@ mod tests {
             schemas::UNARCHIVE_CHATS_SETTING.collection,
             schemas::Collection::RegularLow
         );
+    }
+
+    #[test]
+    fn archive_replay_evidence_needs_a_real_timestamp_and_choice() {
+        let mut observed = None;
+        note_archive_setting_replay(&mut observed, &[]);
+        assert_eq!(observed, None);
+        note_archive_setting_replay(&mut observed, &[unarchive_mutation(Some(false))]);
+        assert_eq!(observed, Some((false, 1000)));
+        let mut bad = unarchive_mutation(Some(true));
+        bad.action_value.as_mut().expect("value").timestamp = None;
+        note_archive_setting_replay(&mut observed, &[bad]);
+        assert_eq!(observed, None);
+        note_archive_setting_replay(
+            &mut observed,
+            &[unarchive_mutation(Some(true)), unarchive_mutation(None)],
+        );
+        assert_eq!(observed, None);
     }
 
     #[test]
