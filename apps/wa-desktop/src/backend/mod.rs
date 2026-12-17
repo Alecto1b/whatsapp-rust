@@ -1,4 +1,5 @@
 pub mod api;
+pub mod audio_devices;
 pub mod calls;
 pub mod capture;
 pub mod client_bridge;
@@ -78,7 +79,7 @@ pub struct BackendHandle {
 }
 
 impl BackendHandle {
-    pub fn spawn(config: AppConfig) -> Result<Self, AppError> {
+    pub fn spawn(config: AppConfig, audio: audio_devices::AudioRouter) -> Result<Self, AppError> {
         std::fs::create_dir_all(&config.data_dir)
             .map_err(|e| AppError::Io(format!("create data_dir: {e}")))?;
 
@@ -102,6 +103,7 @@ impl BackendHandle {
             .spawn(move || {
                 rt.block_on(client_bridge::run_bridge(
                     config,
+                    audio,
                     store,
                     media_for_bridge,
                     cmd_rx,
@@ -125,8 +127,16 @@ impl BackendHandle {
     }
 
     pub fn send(&self, cmd: BackendCommand) {
-        if let Err(err) = self.cmd_tx.try_send(cmd) {
-            log::warn!("backend command channel dropped/full: {err}");
+        self.try_send(cmd);
+    }
+
+    pub(crate) fn try_send(&self, cmd: BackendCommand) -> bool {
+        match self.cmd_tx.try_send(cmd) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("backend command channel dropped/full: {err}");
+                false
+            }
         }
     }
 
@@ -223,7 +233,8 @@ mod tests {
             initial_theme: ThemeMode::Dark,
             phone_pair: None,
         };
-        let handle = BackendHandle::spawn(cfg).unwrap();
+        let audio = audio_devices::AudioRouter::new(Arc::new(audio_devices::system::SystemCatalog));
+        let handle = BackendHandle::spawn(cfg, audio).unwrap();
         handle.send(BackendCommand::RequestMemoryStats);
 
         let evt = handle.event_receiver().recv_blocking().unwrap();

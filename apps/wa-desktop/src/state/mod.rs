@@ -1,10 +1,13 @@
 pub mod account;
 pub mod attach_preview;
+pub mod audio_devices;
 pub mod calls;
+pub mod chat_settings;
 mod chat_timer;
 pub mod chat_window;
 pub mod chats;
 pub mod compose;
+pub mod compose_access;
 mod demo_actions;
 pub mod demo_seed;
 pub mod desktop;
@@ -12,11 +15,17 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod group_info;
+pub mod group_members;
+pub mod group_permissions;
+pub mod groups;
+pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
+mod new_group;
 pub mod notifications;
 pub(crate) mod open_chat;
 mod paste;
@@ -51,12 +60,12 @@ use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackEvent};
 use crate::backend::video::{VideoDecoder, VideoEvent, VideoEvents};
 use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory};
 use crate::model::{
-    ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AttachKind, AuthState, BackendCommand, BackendEvent,
-    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState, MemoryStats,
-    MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage, ReceiptStatus,
-    RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem, ThemeMode, UiMessage,
-    avatar_color_index_for,
+    ACTIVE_MESSAGE_WINDOW_LIMIT, AccountKind, AppConfig, AttachKind, AuthState, BackendCommand,
+    BackendEvent, CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary,
+    CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState,
+    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
+    ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -110,6 +119,8 @@ pub struct Library {
     pub channel_feed: Option<ChannelFeed>,
     pub media_index: Option<ChatMediaIndex>,
     pub media_tab: MediaTab,
+    pub media_hub: Option<media_hub::MediaHub>,
+    media_hub_generation: u64,
     pub dialog: Option<LibraryDialog>,
 }
 
@@ -215,12 +226,15 @@ pub enum Message {
     NewChatQueryChanged(String),
     NumberLookupDue(String),
     StartChat(ChatId, Arc<str>),
+    MessageAdmin,
+    MessageAdminPicked(ChatId, Arc<str>),
     SendReaction { message_id: Arc<str>, emoji: String },
     RevokeMessage(Arc<str>),
     DeleteMessageForMe(Arc<str>),
     ToggleStarMessage(Arc<str>),
     DownloadMedia(Arc<str>),
     TogglePlayback(Arc<str>),
+    SeekVoiceNote(Arc<str>, f32),
     CyclePlaybackSpeed,
     PlaybackProgress { session: u64, position_ms: u64 },
     PlaybackFinished { session: u64 },
@@ -235,6 +249,8 @@ pub enum Message {
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
+    Groups(groups::GroupAction),
+    ChatSettings(chat_settings::ChatSettingsAction),
     Reactions(reactions::ReactionsAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
@@ -276,7 +292,9 @@ pub enum Message {
     Account(AccountAction),
     Shortcut(Shortcut),
     Calls(CallsMessage),
+    AudioDevices(audio_devices::AudioDeviceAction),
     Video(VideoAction),
+    MediaHub(media_hub::HubAction),
     Desktop(desktop::DesktopAction),
     Motion(motion::MotionAction),
 }
@@ -285,6 +303,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub backend: Option<BackendHandle>,
     pub theme_mode: ThemeMode,
+    pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
     pub auth: AuthState,
@@ -317,6 +336,7 @@ pub struct AppState {
     quote_jump: Option<quote_jump::QuoteJump>,
     pub animation_frame: u8,
     pub new_chat_query: String,
+    pub groups: groups::Groups,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
     pending_chat_timers: HashMap<ChatId, crate::backend::api::DisappearingTimer>,
@@ -353,8 +373,10 @@ pub struct AppState {
     pub reaction_details: Option<reactions::ReactionDetails>,
     pub account: AccountState,
     pub calls: CallsModel,
+    pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
     played_notes: HashSet<Arc<str>>,
+    resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
     pub video: Option<VideoViewer>,
     video_decoder: VideoDecoder,
@@ -447,7 +469,13 @@ fn video_event_stream(feed: &VideoFeed) -> impl futures::Stream<Item = Message> 
 
 impl AppState {
     pub fn boot(config: AppConfig) -> (Self, Task<Message>) {
-        let theme_mode = config.initial_theme;
+        Self::boot_with_theme_override(config, None)
+    }
+
+    fn boot_with_theme_override(
+        config: AppConfig,
+        theme_override: Option<ThemeMode>,
+    ) -> (Self, Task<Message>) {
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
             PairingTab::PhoneNumber
@@ -456,8 +484,9 @@ impl AppState {
         };
 
         let mut toast_error = None;
+        let audio = audio_devices::AudioDevices::system(config.demo_mode, &config.data_dir);
         let backend = match config.demo_mode {
-            DemoMode::Live => match BackendHandle::spawn(config.clone()) {
+            DemoMode::Live => match BackendHandle::spawn(config.clone(), audio.router().clone()) {
                 Ok(handle) => {
                     handle.send(BackendCommand::StartSession);
                     Some(handle)
@@ -476,10 +505,16 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
         };
 
+        let theme_mode = chat_settings::launch_theme(
+            preferences.chats.theme,
+            config.initial_theme,
+            theme_override,
+        );
         let mut state = Self {
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
+                chats: preferences.chats,
                 ..AccountState::default()
             },
             selection: None,
@@ -498,15 +533,17 @@ impl AppState {
             }),
             playback: None,
             played_notes: HashSet::new(),
-            playback_engine: PlaybackEngine::system(),
+            resume_positions: HashMap::new(),
+            playback_engine: PlaybackEngine::system(audio.router().clone()),
             video: None,
             video_decoder: VideoDecoder::default(),
             video_sessions: 0,
             launcher: Arc::new(SystemLauncher),
             notifier: match config.demo_mode {
-                DemoMode::Live => Arc::new(SystemNotifier::spawn()),
+                DemoMode::Live => Arc::new(SystemNotifier::spawn(audio.router().clone())),
                 DemoMode::DemoChats | DemoMode::DemoPairing => Arc::new(NoopNotifier),
             },
+            audio,
             window_focused: true,
             desktop: desktop::DesktopShell::default(),
             pending_reads: read_receipts::PendingReads::default(),
@@ -522,6 +559,7 @@ impl AppState {
             config,
             backend,
             theme_mode,
+            account_kind: AccountKind::default(),
             window_width: crate::desktop::window_prefs::DEFAULT_SIZE.width,
             window_height: crate::desktop::window_prefs::DEFAULT_SIZE.height,
             auth: AuthState::Initializing,
@@ -554,6 +592,7 @@ impl AppState {
             quote_jump: None,
             animation_frame: 0,
             new_chat_query: String::new(),
+            groups: groups::Groups::default(),
             number_lookup: None,
             security_code: None,
             pending_chat_timers: HashMap::new(),
@@ -592,7 +631,15 @@ impl AppState {
         }
 
         state.refresh_local_memory_stats();
-        (state, motion::read_desktop_setting())
+        let system_theme = if theme_override.is_some() {
+            Task::none()
+        } else {
+            state.follow_system_theme()
+        };
+        (
+            state,
+            Task::batch([motion::read_desktop_setting(), system_theme]),
+        )
     }
 
     fn init_demo_chats(&mut self) {
@@ -852,7 +899,7 @@ impl AppState {
 
     fn handle_message(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::BackendEvent(event) => self.handle_backend_event(*event),
+            Message::BackendEvent(event) => return self.handle_backend_event(*event),
             Message::WindowResized(width, height) => {
                 self.window_width = width;
                 self.window_height = height;
@@ -861,9 +908,7 @@ impl AppState {
             Message::NotificationClicked(chat_id) => {
                 return self.handle_notification_click(chat_id);
             }
-            Message::ToggleTheme => {
-                self.theme_mode = self.theme_mode.toggled();
-            }
+            Message::ToggleTheme => self.toggle_theme(),
             Message::SelectNavTab(tab) => self.handle_select_nav_tab(tab),
             Message::SelectChatFilter(filter) => {
                 self.chat_filter = filter;
@@ -974,6 +1019,11 @@ impl AppState {
             Message::NewChatQueryChanged(query) => return self.new_chat_query_changed(query),
             Message::NumberLookupDue(digits) => self.number_lookup_due(digits),
             Message::StartChat(chat_id, title) => return self.open_chat_with(chat_id, title),
+            Message::MessageAdmin => return self.message_admin(),
+            Message::MessageAdminPicked(admin, name) => {
+                self.library.dialog = None;
+                return self.open_chat_with(admin, name);
+            }
             Message::SendReaction { message_id, emoji } => {
                 self.handle_send_reaction(message_id, emoji);
             }
@@ -988,6 +1038,9 @@ impl AppState {
                 }
             }
             Message::TogglePlayback(message_id) => self.handle_toggle_playback(message_id),
+            Message::SeekVoiceNote(message_id, fraction) => {
+                self.seek_voice_note(message_id, fraction);
+            }
             Message::CyclePlaybackSpeed => self.handle_cycle_playback_speed(),
             Message::PlaybackProgress {
                 session,
@@ -1000,6 +1053,7 @@ impl AppState {
             Message::OpenLightbox(path) => self.open_lightbox(path),
             Message::MediaViewer(action) => return self.handle_media_viewer(action),
             Message::Video(action) => self.handle_video(action),
+            Message::MediaHub(action) => return self.handle_media_hub(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
             Message::SwitchSecurityCode => self.switch_security_code(),
             Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
@@ -1008,6 +1062,8 @@ impl AppState {
             Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),
             Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
             Message::Mute(action) => self.handle_mute(action),
+            Message::Groups(action) => return self.handle_group(action),
+            Message::ChatSettings(action) => return self.handle_chat_settings(action),
             Message::Reactions(action) => self.handle_reactions(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
@@ -1065,7 +1121,7 @@ impl AppState {
                     self.show_status(next);
                 }
             }
-            Message::EscapePressed => self.dismiss_topmost(),
+            Message::EscapePressed => return self.dismiss_topmost(),
             Message::UpdateProfileNameInput(name) => {
                 self.profile_name_draft = name;
             }
@@ -1092,6 +1148,7 @@ impl AppState {
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
             Message::Calls(action) => self.handle_calls(action),
+            Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
         }
@@ -1133,8 +1190,12 @@ impl AppState {
             );
         }
         subs.push(iced::event::listen_with(shortcuts::from_event));
+        if self.new_contact_field_navigation() {
+            subs.push(iced::event::listen_with(chats::contact_tab_event));
+        }
         subs.extend(self.desktop_subscriptions());
         subs.extend(self.call_ticks());
+        subs.extend(self.audio_device_subscriptions());
         if self.is_recording_voice() {
             subs.push(
                 iced::time::every(Duration::from_secs(1))
@@ -1148,6 +1209,12 @@ impl AppState {
             );
         }
         subs.extend(self.quote_jump_frames());
+        if self.media_hub_refresh_due() {
+            subs.push(
+                iced::time::every(media_hub::REFRESH_DELAY)
+                    .map(|_| Message::MediaHub(media_hub::HubAction::RefreshDue)),
+            );
+        }
         if self.floating_date.is_counting_down() {
             subs.push(
                 iced::time::every(floating_date::FLOATING_DATE_POLL)
@@ -1339,13 +1406,24 @@ impl AppState {
             || self.media_viewer.is_some()
             || self.video.is_some()
             || self.active_status_id.is_some()
+            || self.library.media_hub.is_some()
     }
 
-    fn dismiss_topmost(&mut self) {
+    fn dismiss_topmost(&mut self) -> Task<Message> {
         if self.popup != Popup::None {
+            let restore_composer = self.popup == Popup::EmojiPanel && self.active_chat_id.is_some();
             self.popup = Popup::None;
+            return if restore_composer {
+                iced::widget::operation::focus(COMPOSER_ID)
+            } else {
+                Task::none()
+            };
+        }
+        if self.media_viewer.is_none() && self.video.is_none() && self.library.media_hub.is_some() {
+            self.dismiss_media_hub();
         } else if self.confirm.is_some() {
             self.confirm = None;
+        } else if self.dismiss_group_layer() {
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
             selection.confirm_delete = false;
         } else if self.library.dialog.is_some() {
@@ -1353,6 +1431,9 @@ impl AppState {
         } else if self.forward.is_some() {
             self.forward = None;
         } else if self.edit_draft.is_some() {
+            if self.active_chat_id.is_some() {
+                return self.handle_edit(EditAction::Cancel);
+            }
             self.edit_draft = None;
         } else if self.drafts.poll.is_some()
             || self.drafts.event.is_some()
@@ -1365,7 +1446,7 @@ impl AppState {
         } else if self.camera != CameraState::Idle {
             self.release_capture();
         } else if self.dismiss_attach_preview() {
-        } else if self.is_recording_voice() {
+        } else if self.has_voice_draft() {
             self.cancel_voice();
         } else if self.selection.is_some() {
             self.selection = None;
@@ -1380,11 +1461,14 @@ impl AppState {
             self.library.channel_feed = None;
         } else if matches!(self.composer_mode, ComposerMode::ReplyingTo(_)) {
             self.composer_mode = ComposerMode::Normal;
+        } else if self.right_drawer == RightDrawerMode::SearchInChat {
+            self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
         } else if self.right_drawer != RightDrawerMode::Closed {
             self.right_drawer = RightDrawerMode::Closed;
         } else if self.active_chat_id.is_some() {
             self.handle_close_active_chat();
         }
+        Task::none()
     }
 
     /// Drops state that belongs to the conversation being left.
@@ -1394,9 +1478,14 @@ impl AppState {
         self.edit_draft = None;
         self.drafts = Drafts::default();
         self.library.media_index = None;
+        self.close_group_layers();
         if matches!(
             self.right_drawer,
-            RightDrawerMode::Media | RightDrawerMode::Encryption | RightDrawerMode::Disappearing
+            RightDrawerMode::Media
+                | RightDrawerMode::Encryption
+                | RightDrawerMode::Disappearing
+                | RightDrawerMode::GroupInvite
+                | RightDrawerMode::GroupPermissions
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }
@@ -1466,17 +1555,21 @@ impl AppState {
                 self.refresh_local_memory_stats();
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
-            NavTab::NewChat => self.load_contacts(),
-            NavTab::Media => {
-                if let Some(chat_id) = self.active_chat_id.clone() {
-                    self.load_media_index(chat_id);
-                }
+            NavTab::NewChat => {
+                self.groups.new_group = None;
+                self.load_contacts();
             }
             NavTab::Calls | NavTab::Status => {}
         }
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        // The hub shows every chat, so what was opened from it must not outlive it:
+        // the viewer would offer to reply into the chat being selected.
+        if self.library.media_hub.take().is_some() {
+            self.media_viewer = None;
+            self.close_video();
+        }
         self.notifier.close_chat(&chat_id);
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
@@ -1913,12 +2006,23 @@ impl AppState {
             return;
         }
 
+        let command = BackendCommand::DownloadMedia {
+            chat_id: chat_id.clone(),
+            message_id: Arc::clone(&message_id),
+        };
+        // A command rejected before reaching the bridge cannot produce MediaFailed.
+        if !self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.try_send(command))
+        {
+            let error = "Couldn't start the download. Try again.";
+            self.media_hub_download_failed(&chat_id, message_id.as_ref(), error);
+            self.toast_error = Some(error.into());
+            return;
+        }
         self.with_chat_window(|win| {
             win.patch_media_downloading(&chat_id, message_id.as_ref());
-        });
-        self.send_backend(BackendCommand::DownloadMedia {
-            chat_id,
-            message_id,
         });
     }
 
@@ -2307,9 +2411,11 @@ impl AppState {
     }
 
     fn handle_logout(&mut self) {
+        self.notifier.invalidate_send_tones();
         self.handle_close_active_chat();
         self.stop_playback();
         self.played_notes.clear();
+        self.resume_positions.clear();
         self.warm.clear();
         self.reset_calls();
         if let Some(store) = &mut self.demo_store {
@@ -2369,9 +2475,16 @@ impl AppState {
         }
     }
 
-    fn handle_backend_event(&mut self, event: BackendEvent) {
+    fn handle_backend_event(&mut self, event: BackendEvent) -> Task<Message> {
         match event {
             BackendEvent::AuthChanged(auth) => {
+                if let AuthState::Connected {
+                    self_jid: current, ..
+                } = &self.auth
+                    && !matches!(&auth, AuthState::Connected { self_jid: next, .. } if current == next)
+                {
+                    self.notifier.invalidate_send_tones();
+                }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
                 if let AuthState::Connected {
@@ -2436,8 +2549,10 @@ impl AppState {
                 sort_chats(&mut self.chats);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
+                self.media_hub_outdated();
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                self.media_hub_outdated();
                 if self.active_chat_id.as_ref() == Some(&chat_id) {
                     self.handle_close_active_chat();
                 }
@@ -2473,6 +2588,8 @@ impl AppState {
                 }
                 if loaded && prepend {
                     self.continue_quote_jump();
+                } else if loaded {
+                    self.quote_jump_chat_opened();
                 }
                 if loaded {
                     self.ask_group_sender_photos(&chat_id);
@@ -2538,6 +2655,15 @@ impl AppState {
                 }
                 self.notify_incoming(&message);
             }
+            BackendEvent::LiveReactionReceived(reaction) => self.notify_reaction(&reaction),
+            BackendEvent::OutgoingMessageSent { owner } => {
+                if self.account.notifications.outgoing_sounds
+                    && matches!(&self.auth, AuthState::Connected { self_jid, .. } if *self_jid == owner)
+                {
+                    self.notifier.play_send_tone();
+                }
+            }
+            BackendEvent::AccountKindLoaded(kind) => self.account_kind = kind,
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {
                 if self.active_status_id.as_ref() == Some(&status_id) {
@@ -2612,6 +2738,7 @@ impl AppState {
                 self.with_chat_window(|win| {
                     win.patch_edit(&chat_id, message_id.as_ref(), new_text);
                 });
+                self.media_hub_outdated();
             }
             BackendEvent::MessageRevoked {
                 chat_id,
@@ -2620,6 +2747,7 @@ impl AppState {
                 self.with_chat_window(|win| {
                     win.patch_revoke(&chat_id, message_id.as_ref());
                 });
+                self.media_hub_outdated();
             }
             BackendEvent::MessageStarred {
                 chat_id,
@@ -2690,6 +2818,12 @@ impl AppState {
                     &local_path,
                     thumb_path.as_deref(),
                 );
+                self.media_hub_downloaded(
+                    &chat_id,
+                    message_id.as_ref(),
+                    &local_path,
+                    thumb_path.as_deref(),
+                );
                 self.with_chat_window(|win| {
                     win.patch_media_ready(&chat_id, message_id.as_ref(), local_path, thumb_path);
                 });
@@ -2699,6 +2833,7 @@ impl AppState {
                 message_id,
                 error,
             } => {
+                self.media_hub_download_failed(&chat_id, message_id.as_ref(), &error);
                 self.with_chat_window(|win| {
                     win.patch_media_failed(&chat_id, message_id.as_ref(), error.clone());
                 });
@@ -2719,9 +2854,16 @@ impl AppState {
             BackendEvent::ToastError(err) => {
                 self.toast_error = Some(err.to_string());
             }
-            BackendEvent::Feature(event) => self.handle_feature_event(*event),
-            BackendEvent::Call(event) => self.calls.apply(*event, wacore::time::now_millis()),
+            BackendEvent::Feature(event) => return self.handle_feature_event(*event),
+            BackendEvent::Call(event) => {
+                let ringing = matches!(*event, crate::backend::calls::CallEvent::Incoming(_));
+                self.apply_call_event(*event);
+                if ringing {
+                    self.notify_incoming_call();
+                }
+            }
         }
+        Task::none()
     }
 }
 

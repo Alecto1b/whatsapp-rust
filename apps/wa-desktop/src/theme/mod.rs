@@ -6,7 +6,7 @@ pub mod wallpaper;
 pub use icons::{Icon, icon, icon_sized};
 pub use wallpaper::Wallpaper;
 
-use crate::model::{ThemeMode, avatar_color_index_for};
+use crate::model::{AccountKind, ThemeMode, avatar_color_index_for};
 use iced::theme::Palette;
 use iced::{Color, Font, Theme};
 
@@ -129,6 +129,17 @@ pub mod layout {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatsToolbarPalette {
+    pub title: Color,
+    pub button_bg: Color,
+    pub button_bg_hover: Color,
+    pub button_bg_pressed: Color,
+    pub button_fg: Color,
+    pub chip_bg: Color,
+    pub chip_fg: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaPalette {
     pub surface_default: Color,
     pub surface_nav_rail: Color,
@@ -183,6 +194,7 @@ pub struct WaPalette {
     pub pairing_card: Color,
     pub pairing_card_border: Color,
     pub spinner: Color,
+    pub chats_toolbar: ChatsToolbarPalette,
 }
 
 const fn rgb(hex: u32) -> Color {
@@ -256,6 +268,15 @@ pub const DARK_PALETTE: WaPalette = WaPalette {
     pairing_card: rgb(0x161717),
     pairing_card_border: rgba(0xFFFFFF, 0.12),
     spinner: rgb(0x5C666B),
+    chats_toolbar: ChatsToolbarPalette {
+        title: rgb(0xFAFAFA),
+        button_bg: rgb(0x21C063),
+        button_bg_hover: rgb(0x25D366),
+        button_bg_pressed: rgb(0x00A884),
+        button_fg: rgb(0x0A0A0A),
+        chip_bg: rgb(0x103529),
+        chip_fg: rgb(0xD9FDD3),
+    },
 };
 
 pub const LIGHT_PALETTE: WaPalette = WaPalette {
@@ -272,7 +293,8 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     bubble_e2e_bg: rgb(0xFFF0D4),
     bubble_e2e_fg: rgba(0x000000, 0.65),
     wallpaper_bg: rgb(0xF5F1EB),
-    wallpaper_doodle: rgb(0xEAE0D3),
+    // #EAE0D3 at 60% over #F5F1EB; preblend to keep overlapping strokes at the same contrast.
+    wallpaper_doodle: rgb(0xEEE7DD),
     composer_tray: rgb(0xF5F1EB),
     composer_input: rgb(0xFFFFFF),
     accent: rgb(0x1DAA61),
@@ -312,7 +334,35 @@ pub const LIGHT_PALETTE: WaPalette = WaPalette {
     pairing_card: rgb(0xFFFFFF),
     pairing_card_border: rgb(0x0A0A0A),
     spinner: rgb(0xB8BBBC),
+    chats_toolbar: ChatsToolbarPalette {
+        title: rgb(0x1DAA61),
+        button_bg: rgb(0x1DAA61),
+        button_bg_hover: rgb(0x169352),
+        button_bg_pressed: rgb(0x00A884),
+        button_fg: rgb(0xFFFFFF),
+        chip_bg: rgb(0xD9FDD3),
+        chip_fg: rgb(0x15603E),
+    },
 };
+
+const BUSINESS_LIGHT_CHATS_TOOLBAR: ChatsToolbarPalette = ChatsToolbarPalette {
+    title: rgb(0x171616),
+    button_bg: rgb(0x171616),
+    button_bg_hover: rgb(0x262524),
+    button_bg_pressed: rgb(0x262524),
+    button_fg: rgb(0xFFFFFF),
+    chip_bg: rgb(0xF1EEEB),
+    chip_fg: rgb(0x262524),
+};
+
+pub const fn chats_toolbar(mode: ThemeMode, kind: AccountKind) -> &'static ChatsToolbarPalette {
+    match (mode, kind) {
+        (ThemeMode::Light, AccountKind::Business) => &BUSINESS_LIGHT_CHATS_TOOLBAR,
+        (ThemeMode::Dark, _) | (ThemeMode::Light, AccountKind::Consumer) => {
+            &palette(mode).chats_toolbar
+        }
+    }
+}
 
 const DARK_AVATARS: [(Color, Color); AVATAR_COLOR_COUNT] = [
     (rgb(0x103529), rgb(0x25D366)),
@@ -443,7 +493,7 @@ mod tests {
         assert_rgb_eq(p.bubble_incoming, 0xFFFFFF);
         assert_rgb_eq(p.bubble_e2e_bg, 0xFFF0D4);
         assert_rgb_eq(p.wallpaper_bg, 0xF5F1EB);
-        assert_rgb_eq(p.wallpaper_doodle, 0xEAE0D3);
+        assert_rgb_eq(p.wallpaper_doodle, 0xEEE7DD);
         assert_rgb_eq(p.accent, 0x1DAA61);
         assert_rgb_eq(p.on_accent, 0xFFFFFF);
         assert_rgb_eq(p.filter_active_bg, 0xD9FDD3);

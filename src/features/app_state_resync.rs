@@ -106,9 +106,17 @@ pub struct AppStateResyncReport {
     /// that does stand down should not have its result quietly folded into
     /// another category.
     pub skipped: Vec<WAPatchName>,
+    archive_setting_replay: Option<(bool, i64)>,
 }
 
 impl AppStateResyncReport {
+    /// The choice and wire timestamp in milliseconds replayed by this request's
+    /// RegularLow snapshot. A missing choice does not establish a default.
+    /// This reports the decoded record, not its persistence by event consumers.
+    pub fn replayed_unarchive_chats_setting(&self) -> Option<(bool, i64)> {
+        self.archive_setting_replay
+    }
+
     /// True when every collection asked for came back synced.
     pub fn all_synced(&self) -> bool {
         self.unsynced().next().is_none()
@@ -131,6 +139,7 @@ impl From<BatchedSyncOutcome> for AppStateResyncReport {
             fatal: outcome.fatal,
             retryable: outcome.retryable,
             skipped: outcome.skipped,
+            archive_setting_replay: None,
         }
     }
 }
@@ -259,6 +268,7 @@ impl Client {
         }
 
         let scope = self.sync_scope(None);
+        let mut archive_setting_replay = None;
         let outcome = self
             .sync_collections_batched_with(
                 collections,
@@ -267,6 +277,7 @@ impl Client {
                     rebuild: mode == AppStateResyncMode::Snapshot,
                     wait_for_holder: true,
                 },
+                (mode == AppStateResyncMode::Snapshot).then_some(&mut archive_setting_replay),
             )
             .await?;
 
@@ -282,7 +293,13 @@ impl Client {
             return Err(AppStateError::NotConnected);
         }
 
-        Ok(outcome.into())
+        let archive_replayed =
+            outcome.synced.contains(&WAPatchName::RegularLow) && self.admits(scope).is_ok();
+        let mut report = AppStateResyncReport::from(outcome);
+        if archive_replayed {
+            report.archive_setting_replay = archive_setting_replay;
+        }
+        Ok(report)
     }
 }
 
