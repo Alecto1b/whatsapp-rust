@@ -89,7 +89,9 @@ impl AppState {
             return;
         }
         let stored = self.hidden_entry(&author).cloned().unwrap_or(author);
-        self.note_status_hidden(Arc::clone(&stored), hidden);
+        if hidden || self.demo_store.is_some() {
+            self.note_status_hidden(Arc::clone(&stored), hidden);
+        }
         if self.demo_store.is_none() {
             self.send_feature(FeatureCommand::SetStatusHidden {
                 author: stored,

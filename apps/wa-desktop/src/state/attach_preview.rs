@@ -135,23 +135,28 @@ fn read_item(path: PathBuf, send_as: SendAs) -> PreviewItem {
 impl AppState {
     /// `None` while another screen covers the conversation pane.
     pub fn active_attach_preview(&self) -> Option<&AttachPreview> {
-        if !self.shows_conversation_pane() {
+        if !self.shows_attach_preview() {
             return None;
         }
         self.attach_previews.get(self.active_chat_id.as_ref()?)
     }
 
     fn active_attach_preview_mut(&mut self) -> Option<&mut AttachPreview> {
-        if !self.shows_conversation_pane() {
+        if !self.shows_attach_preview() {
             return None;
         }
         self.attach_previews.get_mut(self.active_chat_id.as_ref()?)
     }
 
+    /// A group that turns admins-only while files wait shows its notice and keeps them unsent.
+    fn shows_attach_preview(&self) -> bool {
+        self.shows_conversation_pane() && self.compose_block().is_none()
+    }
+
     pub(super) fn shows_conversation_pane(&self) -> bool {
         matches!(
             self.nav_tab,
-            NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat | NavTab::Media
+            NavTab::Chats | NavTab::Archived | NavTab::Starred | NavTab::NewChat
         )
     }
 
@@ -169,7 +174,7 @@ impl AppState {
         send_as: SendAs,
         paths: Vec<PathBuf>,
     ) -> Task<Message> {
-        if paths.is_empty() {
+        if paths.is_empty() || self.compose_block().is_some() {
             return Task::none();
         }
         Task::perform(load_items(paths, send_as), move |items| {
@@ -200,13 +205,16 @@ impl AppState {
                 send_as,
                 items,
             } => {
-                self.add_preview_items(chat_id, send_as, items);
+                if self.compose_block_in(&chat_id).is_none() {
+                    self.add_preview_items(chat_id, send_as, items);
+                }
                 return Task::none();
             }
             PreviewAction::Added { chat_id, items } => {
+                let quality = self.upload_quality();
                 if let Some(preview) = self.attach_previews.get_mut(&chat_id) {
                     preview.adding = false;
-                    append(preview, items);
+                    append(preview, items, quality);
                 }
                 return Task::none();
             }
@@ -264,6 +272,7 @@ impl AppState {
         if items.is_empty() {
             return;
         }
+        let quality = self.upload_quality();
         let preview = self
             .attach_previews
             .entry(chat_id)
@@ -274,7 +283,16 @@ impl AppState {
                 prompt: None,
                 adding: false,
             });
-        append(preview, items);
+        append(preview, items, quality);
+    }
+
+    /// Settings > Chats > Media upload quality picks where every new photo starts.
+    fn upload_quality(&self) -> MediaQuality {
+        if self.account.chats.hd_uploads {
+            MediaQuality::Hd
+        } else {
+            MediaQuality::Standard
+        }
     }
 
     fn remove_preview_item(&mut self, chat_id: ChatId, index: usize) {
@@ -357,12 +375,23 @@ fn edit_preview(preview: &mut AttachPreview, action: PreviewAction) {
     }
 }
 
-fn append(preview: &mut AttachPreview, items: Vec<PreviewItem>) {
+/// HD only holds for a photo big enough to be HD; the rest start in standard quality.
+fn append(preview: &mut AttachPreview, items: Vec<PreviewItem>, quality: MediaQuality) {
     if items.is_empty() {
         return;
     }
     preview.selected = preview.items.len();
-    preview.items.extend(items);
+    let sent_as_media = preview.send_as == SendAs::Detect;
+    preview
+        .items
+        .extend(items.into_iter().map(|item| PreviewItem {
+            quality: if sent_as_media && item.hd_capable() {
+                quality
+            } else {
+                MediaQuality::Standard
+            },
+            ..item
+        }));
 }
 
 #[cfg(test)]

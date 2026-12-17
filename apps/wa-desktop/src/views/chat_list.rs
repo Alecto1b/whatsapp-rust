@@ -12,7 +12,9 @@ use crate::model::{
 };
 use crate::state::chats::ChatsAction;
 use crate::state::{AppState, CHAT_SEARCH_ID, Message};
-use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
+use crate::theme::{
+    ChatsToolbarPalette, Icon, chats_toolbar, icon, layout, palette, spacing, styles, typography,
+};
 use iced::widget::{
     button, column, container, hover, rich_text, row, scrollable, space, span, text, text_input,
 };
@@ -29,17 +31,21 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let header = header_bar(
         mode,
+        *chats_toolbar(mode, state.account_kind),
         is_archived_view,
         state.popup == Popup::ListMenu,
         state.motion.menu(),
     );
-    let search_bar = search_pill(mode, &state.search_query);
+    let search_bar = search_pill(mode, &state.search_query, !is_archived_view);
 
     let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
     top_items.extend(connection_banner(state));
 
     if !is_archived_view {
         top_items.push(filter_chips_row(state));
+    }
+    if is_archived_view && let Some(unarchive_chats) = state.unarchive_chats {
+        top_items.push(archive_note(mode, unarchive_chats));
     }
 
     if !is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty() {
@@ -132,6 +138,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
 fn header_bar<'a>(
     mode: ThemeMode,
+    toolbar: ChatsToolbarPalette,
     is_archived: bool,
     menu_open: bool,
     menu_reveal: f32,
@@ -155,10 +162,7 @@ fn header_bar<'a>(
         text("WhatsApp")
             .size(typography::PANEL_HEADER)
             .font(FONT_BOLD)
-            .color(match mode {
-                ThemeMode::Dark => p.text_primary,
-                ThemeMode::Light => p.accent,
-            })
+            .color(toolbar.title)
             .into()
     };
 
@@ -175,8 +179,8 @@ fn header_bar<'a>(
                 )
                 .reveal(menu_reveal)
             ),
-            header_button(Icon::NewChat, p.on_accent)
-                .style(styles::send_button(mode))
+            header_button(Icon::NewChat, toolbar.button_fg)
+                .style(styles::new_chat_button(mode, toolbar))
                 .on_press(Message::SelectNavTab(NavTab::NewChat)),
         ]
         .spacing(spacing::SM)
@@ -197,7 +201,7 @@ fn header_bar<'a>(
     .into()
 }
 
-fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
+fn search_pill<'a>(mode: ThemeMode, query: &'a str, show_filters: bool) -> Element<'a, Message> {
     let p = palette(mode);
 
     let mut items: Vec<Element<'a, Message>> = vec![
@@ -237,9 +241,10 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
     )
     .width(Length::Fill)
     .padding(Padding {
-        top: 0.0,
+        // Chats starts the 40px search field 2px below the header, then leaves 10px to filters.
+        top: if show_filters { 2.0 } else { 0.0 },
         right: layout::SIDE_PANEL_INSET,
-        bottom: spacing::SM,
+        bottom: spacing::SM + if show_filters { 2.0 } else { 0.0 },
         left: layout::SIDE_PANEL_INSET,
     })
     .into()
@@ -247,6 +252,7 @@ fn search_pill<'a>(mode: ThemeMode, query: &'a str) -> Element<'a, Message> {
 
 fn chip<'a>(
     mode: ThemeMode,
+    toolbar: ChatsToolbarPalette,
     content: impl Into<Element<'a, Message>>,
     active: bool,
     on_press: Message,
@@ -254,7 +260,7 @@ fn chip<'a>(
     button(container(content).center_y(Length::Fill))
         .height(Length::Fixed(layout::FILTER_CHIP_HEIGHT))
         .padding(Padding::from([0.0, spacing::MD]))
-        .style(styles::filter_chip(mode, active))
+        .style(styles::chats_filter_chip(mode, toolbar, active))
         .on_press(on_press)
         .into()
 }
@@ -298,6 +304,7 @@ fn list_filter_entries(lists: &[ChatList], selected: Option<&ChatList>) -> Vec<m
 
 fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
+    let toolbar = *chats_toolbar(mode, state.account_kind);
     let selected = state.selected_list();
     let unread_chats = state.total_unread;
     let built_in = [
@@ -324,6 +331,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
         };
         chip(
             mode,
+            toolbar,
             content,
             selected.is_none() && state.chat_filter == filter,
             Message::SelectChatFilter(filter),
@@ -350,6 +358,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
         popover(
             chip(
                 mode,
+                toolbar,
                 chip_label(list.name.clone()),
                 true,
                 Message::Chats(ChatsAction::SelectList(None)),
@@ -367,6 +376,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     let more = popover(
         chip(
             mode,
+            toolbar,
             icon(Icon::Plus, 16.0, palette(mode).text_secondary),
             open,
             Message::TogglePopup(Popup::ListFilter),
@@ -607,6 +617,28 @@ fn encryption_footer<'a>(mode: ThemeMode) -> Element<'a, Message> {
     .into()
 }
 
+/// The sentence WA Web puts over the archived chats once the phone has synced the setting.
+fn archive_note<'a>(mode: ThemeMode, unarchive_chats: bool) -> Element<'a, Message> {
+    let p = palette(mode);
+    let lead = if unarchive_chats {
+        "These chats are unarchived when new messages are received. To change this experience, go to "
+    } else {
+        "These chats stay archived when new messages are received. To change this experience, go to "
+    };
+    let note = rich_text![
+        span(lead),
+        span("Settings > Chats").font(FONT_MEDIUM),
+        span(" on your phone."),
+    ]
+    .on_link_click(iced::never)
+    .size(typography::CHAT_PREVIEW)
+    .color(p.text_secondary);
+    container(note)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, layout::SIDE_PANEL_INSET]).bottom(spacing::SM))
+        .into()
+}
+
 fn chat_preview_segment<'a>(
     mode: ThemeMode,
     chat: &'a ChatSummary,
@@ -788,6 +820,22 @@ mod tests {
             matches!(body.as_slice(), [Message::SelectChat(id)] if *id == chat.id),
             "{body:?}"
         );
+    }
+
+    #[test]
+    fn chats_search_has_a_two_pixel_top_inset_without_changing_archived_search() {
+        let (mut state, _) = crate::views::test_state("chat_list_search_geometry");
+        let search_y = |state: &AppState| {
+            iced_test::simulator(view(state))
+                .find(iced::widget::Id::new(CHAT_SEARCH_ID))
+                .expect("chat search")
+                .bounds()
+                .y
+        };
+        state.nav_tab = NavTab::Chats;
+        let chats_y = search_y(&state);
+        state.nav_tab = NavTab::Archived;
+        assert_eq!(chats_y, search_y(&state) + 2.0);
     }
 
     #[test]

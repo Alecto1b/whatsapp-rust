@@ -123,8 +123,17 @@ fn a_hide_synced_under_the_other_address_hides_the_status_and_unhiding_clears_th
         NUMBER,
     ))));
 
-    assert!(!state.is_status_hidden(NUMBER));
+    // Sending the command is not proof that every alias accepted the change.
+    assert!(state.is_status_hidden(NUMBER));
     assert_eq!(sent_hides(&commands), [(Arc::from(HIDDEN), false)]);
+    feature(
+        &mut state,
+        FeatureEvent::StatusHiddenChanged {
+            author: Arc::from(HIDDEN),
+            hidden: false,
+        },
+    );
+    assert!(!state.is_status_hidden(NUMBER));
 }
 
 #[test]

@@ -2010,7 +2010,7 @@ impl Client {
         collections: Vec<WAPatchName>,
         scope: SyncScope,
     ) -> Result<BatchedSyncOutcome, AppStateSyncFailure> {
-        self.sync_collections_batched_with(collections, scope, BatchedSyncRequest::default())
+        self.sync_collections_batched_with(collections, scope, BatchedSyncRequest::default(), None)
             .await
     }
 
@@ -2022,6 +2022,7 @@ impl Client {
         collections: Vec<WAPatchName>,
         scope: SyncScope,
         request: BatchedSyncRequest,
+        archive_setting_replay: Option<&mut Option<(bool, i64)>>,
     ) -> Result<BatchedSyncOutcome, AppStateSyncFailure> {
         let authoritative = self.authoritative_app_state()?;
         if authoritative && request.rebuild {
@@ -2138,8 +2139,14 @@ impl Client {
             return Ok(outcome);
         }
 
-        Box::pin(self.sync_collections_batched_inner(pending, scope, request, &mut outcome))
-            .await?;
+        Box::pin(self.sync_collections_batched_inner(
+            pending,
+            scope,
+            request,
+            &mut outcome,
+            archive_setting_replay,
+        ))
+        .await?;
 
         // A run that crossed its deadline is not a clean one, even if every
         // collection it touched came back applied. Reporting it as fully synced
@@ -2169,6 +2176,7 @@ impl Client {
         scope: SyncScope,
         request: BatchedSyncRequest,
         outcome: &mut BatchedSyncOutcome,
+        mut archive_setting_replay: Option<&mut Option<(bool, i64)>>,
     ) -> Result<(), AppStateSyncFailure> {
         use wacore::appstate::patch_decode::CollectionSyncError;
         let authoritative = self.authoritative_app_state()?;
@@ -2576,6 +2584,14 @@ impl Client {
                 // fetching patches for an already-synced collection never enters
                 // the set, which is what keeps it from reading as a full sync.
                 let full_sync = replaying_snapshot.contains(name);
+                if full_sync
+                    && name == WAPatchName::RegularLow
+                    && let Some(observed) = archive_setting_replay.as_deref_mut()
+                {
+                    crate::features::app_state_settings::note_archive_setting_replay(
+                        observed, mutations,
+                    );
+                }
                 Box::pin(self.dispatch_collection_mutations(
                     std::mem::take(mutations),
                     name,
@@ -6735,7 +6751,8 @@ mod send_patch_response_tests {
                 .sync_collections_batched_with(
                     vec![WAPatchName::Regular],
                     client.sync_scope(None),
-                    request
+                    request,
+                    None
                 )
                 .await
                 .is_err()

@@ -1,17 +1,22 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::audio_devices::fake::FakeCatalog;
+use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
-    AuthState, BackendEvent, ChatId, LinkPreview, MediaAttachment, MediaBadge, MediaDownloadState,
-    MediaKind, MessageContent, NavTab, Popup, QuotedMessage, ReceiptStatus, RightDrawerMode,
-    SendAs, ThemeMode, UiMessage,
+    AccountKind, AuthState, BackendEvent, ChatFilter, ChatId, HubTab, LinkPreview, MediaAttachment,
+    MediaBadge, MediaDownloadState, MediaKind, MessageContent, NavTab, Popup, QuotedMessage,
+    ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
+use crate::state::audio_devices::AudioDeviceAction;
+use crate::state::calls::CallsMessage;
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::hidden_statuses::StatusHideAction;
+use crate::state::media_hub::HubAction;
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
 use crate::state::playback::PlaybackState;
@@ -151,6 +156,25 @@ fn render_png_writes_expected_dimensions() {
     assert_eq!(image.dimensions(), size);
     let first = image.pixels().next().expect("pixel");
     assert!(image.pixels().any(|pixel| pixel != first));
+}
+
+#[test]
+#[ignore = "writes search drawer PNGs to $WA_PARITY_DIR"]
+fn render_search_drawer_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping search drawer snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1363, 936);
+    for (name, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut state = sized_demo_state("parity_search_drawer", theme, true, size);
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
+        assert_eq!(state.right_drawer, RightDrawerMode::SearchInChat);
+        let path = dir.join(format!("search_drawer_{}x{}_{name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render search drawer");
+    }
 }
 
 #[test]
@@ -368,6 +392,154 @@ fn gradient_image((width, height): (u32, u32), top: [u8; 3], bottom: [u8; 3]) ->
     image::RgbImage::from_fn(width, height, |_, y| {
         image::Rgb([mix(y, 0), mix(y, 1), mix(y, 2)])
     })
+}
+
+/// Media, documents and links spread over three chats and four date groups.
+fn share_across_chats(state: &mut AppState, files: &Path) {
+    const DAY: i64 = 86_400;
+    let now = wacore::time::now_secs();
+    let picture = |index: usize| {
+        let path = files.join(format!("hub-{index}.png"));
+        let shade = 0x30 + 0x18 * index as u8;
+        gradient(&path, (400, 400), [shade, 0x7b, 0xd5], [0x00, 0xd2, shade]);
+        path
+    };
+    let media =
+        |name: &str, path: PathBuf, kind: MediaKind, caption: Option<&str>| MessageContent::Media {
+            attachment: Box::new(MediaAttachment {
+                kind,
+                local_path: Some(path),
+                duration_secs: (kind == MediaKind::Video).then_some(29),
+                ..document_attachment(name, "image/png", 48_128)
+            }),
+            caption: caption.map(ToOwned::to_owned),
+        };
+    let document = |name: &str, bytes: u64, caption: Option<&str>| MessageContent::Media {
+        attachment: Box::new(document_attachment(name, "application/pdf", bytes)),
+        caption: caption.map(ToOwned::to_owned),
+    };
+    let link = |url: &str, title: &str| MessageContent::Link {
+        text: format!("Worth a read {url}"),
+        preview: Box::new(LinkPreview {
+            url: url.to_string(),
+            title: Some(title.to_string()),
+            description: None,
+            thumbnail: None,
+        }),
+    };
+    let photos = (0..8).map(|index| {
+        let age = [0, 0, 0, 1, 1, 4, 5, 70][index];
+        let kind = if index == 2 {
+            MediaKind::Video
+        } else {
+            MediaKind::Image
+        };
+        let chat = [CHAT_MAYA, CHAT_RUST_CORE, CHAT_CLARA][index % 3];
+        (
+            chat,
+            age,
+            media("photo.png", picture(index), kind, Some("Ridge at sunrise")),
+        )
+    });
+    let others = [
+        (
+            CHAT_MAYA,
+            0,
+            document("release-plan.pdf", 245_760, Some("Plan for the release")),
+        ),
+        (CHAT_RUST_CORE, 1, document("benchmarks.csv", 18_432, None)),
+        (
+            CHAT_CLARA,
+            40,
+            document("floor-plan.pdf", 1_572_864, Some("Second draft")),
+        ),
+        (
+            CHAT_RUST_CORE,
+            0,
+            link("https://www.example.com/protocol", "Notes on the protocol"),
+        ),
+        (
+            CHAT_MAYA,
+            3,
+            MessageContent::Text("Recipe at www.example.org/soup".to_string()),
+        ),
+        (
+            CHAT_CLARA,
+            45,
+            link("https://example.net/tickets", "Train tickets"),
+        ),
+    ];
+    for (index, (chat, age, content)) in photos.chain(others).enumerate() {
+        let from_me = index % 4 == 3;
+        state.share_in_demo_chat(UiMessage {
+            id: Arc::from(format!("hub-{index}")),
+            chat_id: ChatId::from(chat),
+            sender_jid: Arc::from("15550100001@s.whatsapp.net"),
+            sender_name: Arc::from(if from_me { "You" } else { "Maya" }),
+            sender_color_idx: 2,
+            from_me,
+            timestamp: now - age * DAY - index as i64,
+            content,
+            receipt: ReceiptStatus::Read,
+            is_edited: false,
+            is_starred: false,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        });
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_media_hub_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let files = temp_dir("parity_hub_files");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_hub", theme, true, size);
+        share_across_chats(&mut state, &files);
+        let hub = |action| Message::MediaHub(action);
+        let scenes = [
+            ("media", vec![hub(HubAction::Open)]),
+            ("docs", vec![hub(HubAction::SelectTab(HubTab::Docs))]),
+            ("links", vec![hub(HubAction::SelectTab(HubTab::Links))]),
+            (
+                "links-menu",
+                vec![Message::TogglePopup(Popup::MediaHubSort)],
+            ),
+            (
+                "search",
+                vec![
+                    Message::ClosePopup,
+                    hub(HubAction::SelectTab(HubTab::Docs)),
+                    hub(HubAction::OpenSearch),
+                    hub(HubAction::SearchInput("plan".to_string())),
+                ],
+            ),
+            (
+                "empty",
+                vec![hub(HubAction::SearchInput("nothing like it".to_string()))],
+            ),
+        ];
+        for (scene, messages) in scenes {
+            for message in messages {
+                let _ = state.update(message);
+            }
+            state.finish_hub_typing();
+            render_png(
+                &state,
+                size,
+                &dir.join(format!("hub-{scene}-{theme_name}.png")),
+            )
+            .expect("render");
+        }
+    }
 }
 
 #[test]
@@ -706,6 +878,80 @@ fn render_parity_snapshots_timeline_cues() {
 
 #[test]
 #[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_notification_settings_snapshots() {
+    use crate::model::SettingsPage;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_notification_settings", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        let _ = state.update(Message::OpenSettingsPage(SettingsPage::Notifications));
+        let path = dir.join(format!(
+            "notifications_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+        state.account.notifications.messages = false;
+        let path = dir.join(format!(
+            "notifications_messages_off_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_chats_settings_snapshots() {
+    use crate::model::SettingsPage;
+    use crate::state::chat_settings::ChatSettingsAction;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_chats_settings", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        let shots = [
+            ("settings_root", None),
+            (
+                "chats_settings",
+                Some(Message::OpenSettingsPage(SettingsPage::Chats)),
+            ),
+            (
+                "theme_dialog",
+                Some(Message::ChatSettings(ChatSettingsAction::OpenTheme)),
+            ),
+            (
+                "upload_quality",
+                Some(Message::OpenSettingsPage(SettingsPage::MediaUploadQuality)),
+            ),
+        ];
+        for (name, step) in shots {
+            if name == "upload_quality" {
+                let _ = state.update(Message::Chats(
+                    crate::state::chats::ChatsAction::CloseDialog,
+                ));
+            }
+            if let Some(step) = step {
+                let _ = state.update(step);
+            }
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(&state, size, &path).expect("render");
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
 fn render_new_chat_snapshots() {
     let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
         eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
@@ -754,5 +1000,414 @@ fn render_new_chat_snapshots() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+
+        let mut archived = sized_demo_state("parity_archived", theme, false, size);
+        let _ = archived.update(Message::SelectNavTab(NavTab::Archived));
+        archived.unarchive_chats = Some(false);
+        let path = dir.join(format!("archived_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&archived, size, &path).expect("render");
+    }
+}
+
+#[test]
+fn media_hub_crops_wide_and_portrait_thumbnails_to_square_tiles() {
+    let files = temp_dir("hub_thumbnail_bounds");
+    let size = (1440, 900);
+    let cases = [((360, 120), [255, 0, 255]), ((120, 360), [0, 255, 0])];
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        let mut state = sized_demo_state("hub_thumbnail_bounds", theme, false, size);
+        let now = wacore::time::now_secs();
+        for (index, ((width, height), color)) in cases.into_iter().enumerate() {
+            let path = files.join(format!("thumbnail-{index}.png"));
+            image::RgbImage::from_fn(width, height, |x, y| {
+                let long_axis = if width > height { x } else { y };
+                image::Rgb(if (60..300).contains(&long_axis) {
+                    color
+                } else {
+                    [0, 0, 0]
+                })
+            })
+            .save(&path)
+            .expect("write synthetic thumbnail");
+
+            state.share_in_demo_chat(UiMessage {
+                id: Arc::from(format!("bounds-{index}")),
+                chat_id: ChatId::from(CHAT_MAYA),
+                sender_jid: Arc::from(CHAT_MAYA),
+                sender_name: Arc::from("Maya"),
+                sender_color_idx: 0,
+                from_me: false,
+                timestamp: now - index as i64 * 86_400,
+                content: MessageContent::Media {
+                    attachment: Box::new(MediaAttachment {
+                        kind: MediaKind::Image,
+                        local_path: Some(path.clone()),
+                        thumb_path: Some(path),
+                        ..document_attachment("thumbnail.png", "image/png", 0)
+                    }),
+                    caption: None,
+                },
+                receipt: ReceiptStatus::Delivered,
+                is_edited: false,
+                is_starred: false,
+                is_forwarded: false,
+                quoted: None,
+                reactions: Vec::new(),
+            });
+        }
+        let _ = state.update(Message::MediaHub(HubAction::Open));
+        let frame = files.join("hub-thumbnail-bounds.png");
+        render_png(&state, size, &frame).expect("render hub");
+        let pixels = image::open(frame).expect("read snapshot").to_rgb8();
+
+        // The 1440px layout uses 219px tiles. Measure the solid center of
+        // each thumbnail with room for edge resampling in the snapshot.
+        for ((width, height), color) in cases {
+            let (mut left, mut top, mut right, mut bottom, mut count) = (size.0, size.1, 0, 0, 0);
+            for (x, y, pixel) in pixels.enumerate_pixels() {
+                if pixel.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 12) {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                    count += 1;
+                }
+            }
+            let painted = (right.saturating_sub(left), bottom.saturating_sub(top));
+            assert!(
+                (215..=219).contains(&painted.0)
+                    && (215..=219).contains(&painted.1)
+                    && count >= 215 * 215,
+                "{theme:?} {width}×{height} thumbnail painted {painted:?} with {count} colored pixels"
+            );
+        }
+    }
+    std::fs::remove_dir_all(files).expect("remove synthetic thumbnails and snapshot");
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_voice_seek_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_voice_seek", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let mut received = state
+            .messages
+            .iter()
+            .find(|m| m.id.as_ref() == "rc-t-04")
+            .cloned()
+            .expect("voice note");
+        if let MessageContent::Media { attachment, .. } = &mut received.content {
+            attachment.local_path = Some(PathBuf::from("/tmp/wa-parity-voice.ogg"));
+        }
+        let sent = UiMessage {
+            id: Arc::from("parity-sent-voice"),
+            from_me: true,
+            ..received.clone()
+        };
+        if let Some(note) = state.messages.iter_mut().find(|m| m.id == received.id) {
+            *note = received.clone();
+        }
+        let sent_id = Arc::clone(&sent.id);
+        state.messages.push(sent);
+        let _ = state.update(Message::SeekVoiceNote(received.id, 0.6));
+        let _ = state.update(Message::SeekVoiceNote(sent_id, 0.3));
+
+        let path = dir.join(format!("voice_seek_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_voice_recorder_snapshots() {
+    use crate::backend::capture::fake::FakeLauncher;
+    use crate::backend::capture::{ProcessLauncher, VoiceRecording, encode_draft};
+    use crate::state::recording::{CaptureAction, VoiceState};
+
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let speech: Vec<u8> = (0..96_000_i32)
+        .map(|i| ((i / 800 % 7 + 1) * 3_000 * if i % 2 == 0 { 1 } else { -1 }) as i16)
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let launcher: Arc<dyn ProcessLauncher> = Arc::new(FakeLauncher {
+        pcm: speech,
+        ..FakeLauncher::default()
+    });
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_voice_recorder", theme, true, size);
+        state.set_process_launcher(Arc::clone(&launcher));
+        let _ = state.update(Message::Capture(CaptureAction::StartVoice));
+        let path = dir.join(format!(
+            "voice_recording_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+
+        let _ = state.update(Message::Capture(CaptureAction::PauseVoice));
+        let VoiceState::Pausing { ticket, .. } = &state.voice else {
+            panic!("expected a pause in progress");
+        };
+        let ticket = ticket.clone();
+        let raw =
+            VoiceRecording::start(launcher.as_ref(), &temp_dir("parity_draft"), "draft", None)
+                .and_then(VoiceRecording::stop)
+                .expect("capture");
+        let draft = encode_draft(&launcher, &raw).expect("draft");
+        let _ = state.update(Message::Capture(CaptureAction::VoicePaused(
+            ticket,
+            Ok((raw, draft)),
+        )));
+        let path = dir.join(format!(
+            "voice_paused_{}x{}_{theme_name}.png",
+            size.0, size.1
+        ));
+        render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_audio_device_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let fake_devices = |state: &mut AppState, microphones: &[&str], speakers: &[&str]| {
+        let router = AudioRouter::new(Arc::new(FakeCatalog::new(microphones, speakers)));
+        state.set_audio_router(router.clone());
+        let listed = router.devices();
+        let _ = state.update(Message::AudioDevices(AudioDeviceAction::Listed(listed)));
+        router
+    };
+    let microphones = [
+        "Built-in",
+        "USB headset with a very long product name for testing",
+    ];
+    let speakers = ["Built-in", "HDMI", "USB headset"];
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let render = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+
+        let mut state = sized_demo_state("parity_audio_call", theme, true, size);
+        let router = fake_devices(&mut state, &microphones, &speakers);
+        router
+            .choose(DeviceKind::Speaker, Some(DeviceId::new("HDMI")))
+            .expect("choose");
+        let _ = state.update(Message::Calls(CallsMessage::SimulateIncoming(
+            ChatId::from(CHAT_MAYA),
+        )));
+        let _ = state.update(Message::Calls(CallsMessage::Accept));
+        render(&state, "call_card");
+        let _ = state.update(Message::AudioDevices(AudioDeviceAction::ToggleCallMenu));
+        render(&state, "call_device_menu");
+
+        let mut state = sized_demo_state("parity_audio_settings", theme, false, size);
+        fake_devices(&mut state, &microphones, &speakers);
+        let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+        render(&state, "settings_root");
+        let _ = state.update(Message::AudioDevices(AudioDeviceAction::OpenSettings));
+        render(&state, "settings_devices");
+        fake_devices(&mut state, &[], &[]);
+        render(&state, "settings_no_devices");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_chats_toolbar_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1360, 930);
+    let accounts = [
+        ("dark_consumer", ThemeMode::Dark, AccountKind::Consumer),
+        ("light_consumer", ThemeMode::Light, AccountKind::Consumer),
+        ("light_business", ThemeMode::Light, AccountKind::Business),
+    ];
+    for (name, theme, kind) in accounts {
+        for (filter_name, filter) in [("all", ChatFilter::All), ("unread", ChatFilter::Unread)] {
+            let mut state = sized_demo_state("parity_chats_toolbar", theme, false, size);
+            state.account_kind = kind;
+            let _ = state.update(Message::SelectChatFilter(filter));
+            let path = dir.join(format!(
+                "chats_toolbar_{name}_{filter_name}_selected_{}x{}.png",
+                size.0, size.1
+            ));
+            render_png(&state, size, &path).expect("render");
+        }
+    }
+}
+
+fn light_new_chat_button_pixel(kind: AccountKind) -> image::Rgba<u8> {
+    const OFF_GLYPH: (u32, u32) = (448, 32);
+    let size = (1360, 930);
+    let mut state = sized_demo_state("parity_toolbar_pixel", ThemeMode::Light, false, size);
+    state.account_kind = kind;
+    let path = temp_dir("parity_toolbar_pixel_out").join("frame.png");
+    render_png(&state, size, &path).expect("render");
+    *image::open(&path)
+        .expect("decode")
+        .to_rgba8()
+        .get_pixel(OFF_GLYPH.0, OFF_GLYPH.1)
+}
+
+#[test]
+fn only_a_business_account_gets_the_neutral_new_chat_button_in_light_mode() {
+    let business = light_new_chat_button_pixel(AccountKind::Business).0;
+    let consumer = light_new_chat_button_pixel(AccountKind::Consumer).0;
+
+    let spread = |[r, g, b, _]: [u8; 4]| r.max(g).max(b) - r.min(g).min(b);
+    assert!(spread(business) < 12, "business button {business:?}");
+    assert!(business[0] < 80, "business button {business:?}");
+    assert!(
+        consumer[1] > consumer[0] + 60,
+        "consumer button {consumer:?}"
+    );
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_compose_block_snapshots() {
+    use crate::backend::api::{FeatureEvent, GroupControls, GroupEvent};
+    use crate::model::BackendEvent;
+    use crate::state::chats::LibraryDialog;
+    use crate::state::demo_seed::{CHAT_CYCLING, DEMO_SELF_JID};
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let controls = |state: &mut AppState, me: Option<Arc<str>>| {
+        let event = GroupEvent::Controls {
+            chat_id: ChatId::from(CHAT_CYCLING),
+            controls: GroupControls {
+                announce: true,
+                me,
+                ..GroupControls::default()
+            },
+        };
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
+            Box::new(FeatureEvent::Group(event)),
+        ))));
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let shot = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let mut state = sized_demo_state("parity_admins_only", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CYCLING)));
+        controls(&mut state, Some(Arc::from(DEMO_SELF_JID)));
+        shot(&state, "compose_admins_only");
+        state.library.dialog = Some(LibraryDialog::MessageAdmin);
+        shot(&state, "compose_message_admin");
+        state.library.dialog = None;
+        if let Some(details) = state.active_details.as_mut() {
+            details
+                .participants
+                .retain(|member| member.jid.as_ref() != DEMO_SELF_JID);
+        }
+        shot(&state, "compose_left_group");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_group_snapshots() {
+    use crate::model::Popup;
+    use crate::state::groups::GroupAction;
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let shot = |state: &AppState, name: &str, theme_name: &str| {
+        let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+        render_png(state, size, &path).expect("render");
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_new_group", theme, false, size);
+        let _ = state.update(Message::SelectNavTab(NavTab::NewChat));
+        shot(&state, "group_new_chat_rows", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::StartNewGroup));
+        for (id, name) in [(CHAT_MAYA, "Maya Lin"), (CHAT_CLARA, "Clara Reyes")] {
+            let _ = state.update(Message::Groups(GroupAction::TogglePick(
+                ChatId::from(id),
+                Arc::from(name),
+            )));
+        }
+        shot(&state, "group_new_members", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::Next));
+        let _ = state.update(Message::Groups(GroupAction::SubjectChanged(
+            "Trail Crew".to_string(),
+        )));
+        shot(&state, "group_new_subject", theme_name);
+
+        let mut state = sized_demo_state("parity_group_admin", theme, false, size);
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        let owen = Arc::from("15550100102@s.whatsapp.net");
+        let _ = state.update(Message::TogglePopup(Popup::ParticipantMenu(Arc::clone(
+            &owen,
+        ))));
+        shot(&state, "group_member_menu", theme_name);
+        let _ = state.update(Message::ClosePopup);
+        let _ = state.update(Message::Groups(GroupAction::ChangeMember(
+            owen,
+            crate::backend::api::MemberChange::Promote,
+        )));
+        shot(&state, "group_promote_confirm", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelConfirm));
+        let _ = state.update(Message::Groups(GroupAction::OpenAddMembers));
+        let _ = state.update(Message::Groups(GroupAction::TogglePick(
+            ChatId::from(CHAT_CLARA),
+            Arc::from("Clara Reyes"),
+        )));
+        shot(&state, "group_add_member", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CloseAddMembers));
+
+        shot(&state, "group_info_editable", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::EditInfo(
+            crate::state::group_info::InfoField::Subject,
+        )));
+        shot(&state, "group_edit_subject", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelInfoEdit));
+        let _ = state.update(Message::Groups(GroupAction::OpenInvite));
+        shot(&state, "group_invite_link", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::ResetInviteLink));
+        shot(&state, "group_reset_invite_confirm", theme_name);
+        let _ = state.update(Message::Groups(GroupAction::CancelConfirm));
+        let _ = state.update(Message::Groups(GroupAction::OpenPermissions));
+        let _ = state.update(Message::Groups(GroupAction::SetSetting(
+            crate::backend::api::GroupSetting::ApproveMembers,
+            true,
+        )));
+        shot(&state, "group_permissions", theme_name);
     }
 }

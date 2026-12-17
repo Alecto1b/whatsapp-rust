@@ -16,31 +16,48 @@ impl BridgeContext {
         }
     }
 
-    /// The app shows the change at once, so a refused one is turned back.
+    /// Hiding is optimistic; showing a hidden status waits for every required route.
     pub(super) async fn set_status_hidden(
         &self,
         author: Arc<str>,
         hidden: bool,
     ) -> Result<(), AppError> {
         let changed_at = wacore::time::now_millis();
-        let sent = self.send_status_hidden(&author, hidden).await;
-        if sent.is_err() {
-            self.emit_feature(FeatureEvent::StatusHiddenChanged {
-                author,
-                hidden: !hidden,
-            });
-            return sent;
+        let routes = match self.send_status_hidden(&author, hidden).await {
+            Ok(routes) => routes,
+            Err(err) => {
+                if hidden {
+                    self.emit_feature(FeatureEvent::StatusHiddenChanged {
+                        author,
+                        hidden: false,
+                    });
+                }
+                return Err(err);
+            }
+        };
+        if hidden {
+            self.keep_status_hidden(author, true, StatusChange::Live(changed_at))
+                .await
+        } else {
+            let addresses = self
+                .with_store(move |store| store.finish_status_unhide(&author, &routes, changed_at))
+                .await?;
+            self.report_status_hidden(addresses, false);
+            Ok(())
         }
-        self.keep_status_hidden(author, hidden, StatusChange::Live(changed_at))
-            .await
     }
 
-    async fn send_status_hidden(&self, author: &str, hidden: bool) -> Result<(), AppError> {
+    async fn send_status_hidden(
+        &self,
+        author: &str,
+        hidden: bool,
+    ) -> Result<Vec<String>, AppError> {
         let client = self
             .client
             .as_ref()
             .ok_or_else(|| AppError::Protocol("Not connected".to_string()))?;
-        for address in self.addresses_to_send(author, hidden).await? {
+        let routes = self.addresses_to_send(author, hidden).await?;
+        for address in &routes {
             let jid: Jid = address
                 .parse()
                 .map_err(|_| AppError::Protocol(format!("not an address: {address}")))?;
@@ -50,7 +67,7 @@ impl BridgeContext {
                 .await
                 .map_err(|err| AppError::Protocol(format!("hide status: {err}")))?;
         }
-        Ok(())
+        Ok(routes)
     }
 
     /// An unhide goes to every address WhatsApp holds a setting under, so none still says hidden.
@@ -59,11 +76,8 @@ impl BridgeContext {
         if hidden {
             return Ok(vec![asked]);
         }
-        let key = asked.clone();
-        let held = self
-            .with_store(move |store| store.status_setting_addresses(&key))
-            .await?;
-        Ok(if held.is_empty() { vec![asked] } else { held })
+        self.with_store(move |store| store.prepare_status_unhide(&asked))
+            .await
     }
 
     pub(super) async fn apply_status_mute(&self, update: &UserStatusMuteUpdate) {
@@ -93,13 +107,17 @@ impl BridgeContext {
         let addresses = self
             .with_store(move |store| store.set_status_hidden(&author, hidden, change))
             .await?;
+        self.report_status_hidden(addresses, hidden);
+        Ok(())
+    }
+
+    fn report_status_hidden(&self, addresses: Vec<String>, hidden: bool) {
         addresses.into_iter().for_each(|author| {
             self.emit_feature(FeatureEvent::StatusHiddenChanged {
                 author: Arc::from(author),
                 hidden,
             })
         });
-        Ok(())
     }
 }
 

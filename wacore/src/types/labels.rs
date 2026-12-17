@@ -185,10 +185,17 @@ impl ChatLabelsView {
 /// Ordered delta extracted from validated `regular` label mutations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelMutationOp {
+    /// Absent `order_index`, `is_immutable` and `mute_end_time_ms` keep the stored values,
+    /// because WA Web's `getLabelMutation` leaves them out of every rename.
     UpsertLabel(ChatLabel),
-    DeleteLabel { label_id: String },
+    DeleteLabel {
+        label_id: String,
+    },
     UpsertMembership(ChatLabelMembership),
-    RemoveMembership { label_id: String, chat_jid: Jid },
+    RemoveMembership {
+        label_id: String,
+        chat_jid: Jid,
+    },
 }
 
 /// Materialized label state update committed atomically with a `regular` collection write.

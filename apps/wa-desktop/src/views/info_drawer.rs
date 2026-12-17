@@ -48,6 +48,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Media => media_panel::drawer(state),
         RightDrawerMode::Disappearing => super::disappearing_drawer::view(state),
         RightDrawerMode::Encryption => super::encryption_drawer::view(state),
+        RightDrawerMode::GroupInvite => super::group_info::invite_drawer(state),
+        RightDrawerMode::GroupPermissions => super::group_permissions::drawer(state),
     };
 
     container(body)
@@ -57,20 +59,45 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
-fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
+#[derive(Clone, Copy)]
+enum DrawerHeaderKind {
+    Search,
+    Contact,
+    Group,
+}
+
+fn drawer_header<'a>(
+    mode: ThemeMode,
+    title: &'a str,
+    kind: DrawerHeaderKind,
+) -> Element<'a, Message> {
     let p = palette(mode);
-    let close_btn = header_button(Icon::Close, p.text_secondary)
+    let (inset, gap, font_size, font, close_tint) = match (mode, kind) {
+        (ThemeMode::Light, DrawerHeaderKind::Search) => {
+            (10.0, 0.0, 15.0, theme::UI_FONT, p.text_primary)
+        }
+        // Match the inner text inset of the light web contact header: 10 px
+        // outer padding, the 40 px close target, then 8 px to the title.
+        (ThemeMode::Light, DrawerHeaderKind::Contact) => {
+            (10.0, 8.0, 16.0, theme::UI_FONT, p.text_secondary)
+        }
+        _ => (
+            spacing::MD,
+            spacing::MD,
+            typography::CONV_HEADER_TITLE,
+            medium_font(),
+            p.text_secondary,
+        ),
+    };
+    let close_btn = header_button(Icon::Close, close_tint)
         .style(styles::icon_button(mode))
         .on_press(Message::ToggleRightDrawer(RightDrawerMode::Closed));
 
     let header_row = row![
         close_btn,
-        text(title)
-            .size(typography::CONV_HEADER_TITLE)
-            .font(medium_font())
-            .color(p.text_primary),
+        text(title).size(font_size).font(font).color(p.text_primary),
     ]
-    .spacing(spacing::MD)
+    .spacing(gap)
     .align_y(Alignment::Center)
     .width(Length::Fill)
     .height(Length::Fill);
@@ -79,7 +106,7 @@ fn drawer_header<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Message> {
         container(header_row)
             .width(Length::Fill)
             .height(Length::Fixed(layout::HEADER_HEIGHT))
-            .padding(Padding::from([0.0, spacing::MD]))
+            .padding(Padding::from([0.0, inset]))
             .style(styles::surface_header(mode)),
         horizontal_divider(mode),
     ]
@@ -210,7 +237,7 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
     };
 
     column![
-        drawer_header(mode, "Search messages"),
+        drawer_header(mode, "Search messages", DrawerHeaderKind::Search),
         container(search_pill)
             .width(Length::Fill)
             .padding(Padding::from([spacing::MD, spacing::LG])),
@@ -334,7 +361,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
 
     let Some(chat) = state.active_chat() else {
         return column![
-            drawer_header(mode, "Contact info"),
+            drawer_header(mode, "Contact info", DrawerHeaderKind::Contact),
             container(
                 text("Select a chat to view details")
                     .size(typography::CHAT_PREVIEW)
@@ -356,16 +383,26 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
         .filter(|d| d.chat_id == chat.id);
 
     let is_group = details.map_or(chat.is_group, |d| d.is_group);
-    let header_title = if is_group {
-        "Group info"
+    let (header_title, header_kind) = if is_group {
+        ("Group info", DrawerHeaderKind::Group)
     } else {
-        "Contact info"
+        ("Contact info", DrawerHeaderKind::Contact)
     };
 
+    let group_details = details.filter(|d| d.is_group);
     let mut sections = column![
-        profile_hero_section(mode, chat, details, is_group),
+        profile_hero_section(
+            mode,
+            chat,
+            details,
+            is_group,
+            group_details.and_then(|d| super::group_info::subject_title(state, d)),
+        ),
         section_gap(mode),
-        about_section(mode, details, is_group),
+        match group_details {
+            Some(d) => super::group_info::description_section(state, d),
+            None => about_section(mode, details, is_group),
+        },
         section_gap(mode),
         media_preview_section(state, mode, details),
         section_gap(mode),
@@ -374,6 +411,12 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fill);
 
     if is_group {
+        if let Some(permissions) =
+            group_details.and_then(|d| super::group_permissions::entry_row(state, d))
+        {
+            sections = sections.push(section_gap(mode));
+            sections = sections.push(permissions);
+        }
         sections = sections.push(section_gap(mode));
         sections = sections.push(participants_section(state, mode, details));
     }
@@ -387,7 +430,7 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
         .direction(styles::thin_scrollbar())
         .style(styles::scrollbar(mode));
 
-    column![drawer_header(mode, header_title), scroll]
+    column![drawer_header(mode, header_title, header_kind), scroll]
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -398,6 +441,7 @@ fn profile_hero_section<'a>(
     chat: &'a ChatSummary,
     details: Option<&'a ChatDetails>,
     is_group: bool,
+    title_override: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let title = details.map_or(chat.title.as_ref(), |d| d.title.as_ref());
@@ -434,14 +478,18 @@ fn profile_hero_section<'a>(
         layout::AVATAR_HERO,
     );
 
-    let hero = column![
-        hero_avatar,
+    let title_line = title_override.unwrap_or_else(|| {
         text(title)
             .size(typography::HERO_NAME)
             .font(medium_font())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced)
-            .align_x(Alignment::Center),
+            .align_x(Alignment::Center)
+            .into()
+    });
+    let hero = column![
+        hero_avatar,
+        title_line,
         text(subtitle)
             .size(typography::INFO_META)
             .color(p.text_secondary)
@@ -650,24 +698,54 @@ fn quick_settings_section<'a>(
     let starred_count = details.map_or(0, |d| d.starred_count);
     let disappearing_status = format_ephemeral_timer(details.and_then(|d| d.ephemeral_secs));
 
-    let starred_row = button(
-        row![
-            icon(Icon::Star, 18.0, p.text_secondary),
-            text("Starred messages")
-                .size(typography::MESSAGE_BODY)
-                .color(p.text_primary)
-                .width(Length::Fill),
-            text(starred_count.to_string())
-                .size(typography::CONV_SUBTITLE)
-                .color(p.text_secondary),
-            icon(Icon::ChevronRight, 14.0, p.text_secondary),
+    let light_contact = mode == ThemeMode::Light && !details.map_or(chat.is_group, |d| d.is_group);
+    let title = text("Starred messages")
+        .size(if light_contact {
+            16.0
+        } else {
+            typography::MESSAGE_BODY
+        })
+        .color(p.text_primary)
+        .width(Length::Fill);
+    let count = text(starred_count.to_string())
+        .size(typography::CONV_SUBTITLE)
+        .color(p.text_secondary);
+    let chevron = icon(Icon::ChevronRight, 14.0, p.text_secondary);
+    let starred_row = if light_contact {
+        let mut content = row![
+            icon(Icon::Star, 24.0, Color::from_rgba(0.0, 0.0, 0.0, 0.6)),
+            title,
         ]
-        .spacing(spacing::MD)
+        .spacing(22.0)
         .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([10.0, spacing::SM]))
+        .width(Length::Fill);
+        if starred_count > 0 {
+            content = content.push(count).push(chevron);
+        }
+        button(content)
+            .width(Length::Fill)
+            .height(58.0)
+            .padding(Padding {
+                top: 13.0,
+                right: spacing::MD,
+                bottom: 21.0,
+                left: 38.0,
+            })
+    } else {
+        button(
+            row![
+                icon(Icon::Star, 18.0, p.text_secondary),
+                title,
+                count,
+                chevron,
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([10.0, spacing::SM]))
+    }
     .style(styles::drawer_row_button(mode))
     .on_press(Message::SelectNavTab(NavTab::Starred));
 
@@ -762,19 +840,35 @@ fn quick_settings_section<'a>(
     .style(styles::drawer_row_button(mode))
     .on_press(Message::ToggleFavoriteChat(chat.id.clone()));
 
-    let rows = column![
-        starred_row,
-        mute_row,
-        disappearing_row,
-        encryption_row,
-        favourite_row,
-    ]
-    .spacing(spacing::XXS)
-    .width(Length::Fill);
+    let (rows, outer_inset) = if light_contact {
+        // Only the light contact Starred row spans the full section.
+        let siblings = column![mute_row, disappearing_row, encryption_row, favourite_row]
+            .spacing(spacing::XXS)
+            .width(Length::Fill);
+        (
+            column![
+                starred_row,
+                container(siblings).padding(Padding::from([0.0, spacing::MD])),
+            ],
+            0.0,
+        )
+    } else {
+        (
+            column![
+                starred_row,
+                mute_row,
+                disappearing_row,
+                encryption_row,
+                favourite_row,
+            ],
+            spacing::MD,
+        )
+    };
+    let rows = rows.spacing(spacing::XXS).width(Length::Fill);
 
     container(rows)
         .width(Length::Fill)
-        .padding(Padding::from([spacing::SM, spacing::MD]))
+        .padding(Padding::from([spacing::SM, outer_inset]))
         .style(styles::info_drawer_section(mode))
         .into()
 }
@@ -802,6 +896,9 @@ fn participants_section<'a>(
     ]
     .spacing(spacing::XS)
     .width(Length::Fill);
+    if let Some(details) = details {
+        col = col.push(super::group_admin::member_actions(state, details));
+    }
 
     if participants.is_empty() {
         col = col.push(
@@ -814,7 +911,11 @@ fn participants_section<'a>(
         );
     } else {
         for member in participants {
-            col = col.push(participant_row(mode, member, state.photo_of(&member.jid)));
+            let row = participant_row(mode, member, state.photo_of(&member.jid));
+            col = col.push(match details {
+                Some(details) => super::group_admin::member_row(state, details, member, row),
+                None => row,
+            });
         }
     }
 
@@ -861,7 +962,7 @@ fn participant_row<'a>(
 
     if member.is_admin || member.is_super_admin {
         let badge = container(
-            text("Group Admin")
+            text("Group admin")
                 .size(11.0)
                 .font(medium_font())
                 .color(p.filter_active_fg),
@@ -1159,6 +1260,83 @@ mod tests {
             reactions: Vec::new(),
         });
         state
+    }
+
+    #[test]
+    fn light_drawer_headers_match_web_title_and_close_insets() {
+        use DrawerHeaderKind::{Contact, Group, Search};
+
+        for (mode, kind, title_x, close_x) in [
+            (ThemeMode::Light, Search, 50.0, 11.0),
+            (ThemeMode::Light, Contact, 58.0, 11.0),
+            (ThemeMode::Light, Group, 64.0, 13.0),
+            (ThemeMode::Dark, Search, 64.0, 13.0),
+            (ThemeMode::Dark, Contact, 64.0, 13.0),
+            (ThemeMode::Dark, Group, 64.0, 13.0),
+        ] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (409.0, 65.0),
+                drawer_header(mode, "Drawer title", kind),
+            );
+            let title = ui.find("Drawer title").expect("drawer title").bounds();
+            assert_eq!(title.x, title_x);
+            ui.point_at(iced::Point::new(close_x, 32.0));
+            let _ = ui.simulate(iced_test::simulator::click());
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert!(matches!(
+                messages.as_slice(),
+                [Message::ToggleRightDrawer(RightDrawerMode::Closed)]
+            ));
+        }
+    }
+
+    #[test]
+    fn light_contact_starred_row_matches_web_and_opens_starred() {
+        let state = sample_group_state();
+        let chat = ChatSummary {
+            is_group: false,
+            ..state.chats[0].clone()
+        };
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (399.0, 340.0),
+            quick_settings_section(ThemeMode::Light, &chat, None),
+        );
+        let title = ui.find("Starred messages").expect("starred title").bounds();
+        assert_eq!(title.x, 84.0);
+        assert!(ui.find("0").is_err(), "hide the empty count");
+        // Left edge near the bottom of the full-height row is clickable too.
+        ui.point_at(iced::Point::new(2.0, spacing::SM + 57.0));
+        let _ = ui.simulate(iced_test::simulator::click());
+        assert!(matches!(
+            ui.into_messages().collect::<Vec<_>>().as_slice(),
+            [Message::SelectNavTab(NavTab::Starred)]
+        ));
+    }
+
+    #[test]
+    fn starred_count_is_retained_for_light_contacts_and_light_groups() {
+        let state = sample_group_state();
+        let contact = ChatSummary {
+            is_group: false,
+            ..state.chats[0].clone()
+        };
+        let details = ChatDetails {
+            is_group: false,
+            ..state.active_details.as_ref().unwrap().clone()
+        };
+        for (chat, details, count_label) in [
+            (&contact, Some(&details), "6"),
+            (&state.chats[0], None, "0"),
+        ] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (399.0, 340.0),
+                quick_settings_section(ThemeMode::Light, chat, details),
+            );
+            assert!(ui.find(count_label).is_ok(), "missing count {count_label}");
+        }
     }
 
     #[test]

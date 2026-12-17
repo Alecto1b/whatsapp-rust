@@ -1,3 +1,5 @@
+use crate::backend::audio_devices::AudioRouter;
+use crate::backend::playback;
 use crate::model::ChatId;
 use crate::state::notifications::NotificationRequest;
 use futures::StreamExt;
@@ -15,6 +17,8 @@ const MESSAGE_SOUND: &str = "message-new-instant";
 
 pub trait Notifier: Send + Sync {
     fn show(&self, request: NotificationRequest);
+    fn play_send_tone(&self) {}
+    fn invalidate_send_tones(&self) {}
     fn close_chat(&self, chat_id: &ChatId);
     fn clicks(&self) -> async_channel::Receiver<ChatId>;
 }
@@ -38,11 +42,12 @@ enum Command {
 
 pub struct SystemNotifier {
     commands: async_channel::Sender<Command>,
+    send_tones: playback::SendToneQueue,
     clicks: async_channel::Receiver<ChatId>,
 }
 
 impl SystemNotifier {
-    pub fn spawn() -> Self {
+    pub fn spawn(router: AudioRouter) -> Self {
         let (commands, command_rx) = async_channel::unbounded();
         let (click_tx, clicks) = async_channel::unbounded();
         let spawned = std::thread::Builder::new()
@@ -51,13 +56,25 @@ impl SystemNotifier {
         if let Err(err) = spawned {
             log::error!("could not start the notification thread: {err}");
         }
-        Self { commands, clicks }
+        Self {
+            commands,
+            clicks,
+            send_tones: playback::send_tone_worker(router),
+        }
     }
 }
 
 impl Notifier for SystemNotifier {
     fn show(&self, request: NotificationRequest) {
         let _ = self.commands.try_send(Command::Show(request));
+    }
+
+    fn play_send_tone(&self) {
+        self.send_tones.enqueue();
+    }
+
+    fn invalidate_send_tones(&self) {
+        self.send_tones.invalidate();
     }
 
     fn close_chat(&self, chat_id: &ChatId) {
