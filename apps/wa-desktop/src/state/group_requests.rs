@@ -1,7 +1,9 @@
 //! WhatsApp Web's Pending requests drawer: who asked to join a group and what an admin answered.
 
 use super::AppState;
-use crate::backend::api::{FeatureCommand, GroupCommand, JoinRequest, JoinRequestError};
+use crate::backend::api::{
+    FeatureCommand, GroupCommand, GroupControls, JoinRequest, JoinRequestError,
+};
 use crate::model::{BackendCommand, ChatDetails, ChatId, RightDrawerMode};
 use std::cmp::Reverse;
 
@@ -77,7 +79,7 @@ impl AppState {
     /// The count on the Pending requests row. Only admins see it, while approval is on.
     pub fn pending_request_count(&self, details: &ChatDetails) -> usize {
         let controls = self.group_controls(details);
-        if !controls.i_am_admin || !controls.approval {
+        if !controls.reviews_joiners() {
             return 0;
         }
         self.join_requests(&details.chat_id)
@@ -103,7 +105,7 @@ impl AppState {
         let Some(details) = self.active_group_details() else {
             return;
         };
-        if !self.group_controls(details).i_am_admin {
+        if !self.group_controls(details).reviews_joiners() {
             return;
         }
         let chat_id = details.chat_id.clone();
@@ -124,6 +126,14 @@ impl AppState {
         chat_id: ChatId,
         result: Result<Vec<JoinRequest>, String>,
     ) {
+        if !self
+            .groups
+            .controls
+            .get(&chat_id)
+            .is_some_and(GroupControls::reviews_joiners)
+        {
+            return;
+        }
         let requests = match result {
             Ok(requests) => requests,
             Err(error) => {
@@ -178,7 +188,7 @@ impl AppState {
         let Some(details) = self.active_group_details() else {
             return;
         };
-        if !self.group_controls(details).i_am_admin {
+        if !self.group_controls(details).reviews_joiners() {
             return;
         }
         let chat_id = details.chat_id.clone();

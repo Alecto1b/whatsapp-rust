@@ -20,6 +20,9 @@ impl AppState {
             FeatureEvent::PersonChatsLoaded(pairs) => {
                 self.person_chats = super::person_chats::PersonChats::new(pairs);
             }
+            FeatureEvent::ArchiveSettingLoaded { unarchive_chats } => {
+                self.unarchive_chats = unarchive_chats;
+            }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
             }
@@ -50,6 +53,7 @@ impl AppState {
                     self.library.media_index = Some(index);
                 }
             }
+            FeatureEvent::MediaHubLoaded { ticket, page } => self.media_hub_loaded(ticket, page),
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
             FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {

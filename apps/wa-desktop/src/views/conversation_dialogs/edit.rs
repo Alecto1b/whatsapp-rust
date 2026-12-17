@@ -1,5 +1,6 @@
 use super::super::composer::{editor_binding, message_editor};
-use super::super::overlays::{dialog_header, modal, round_action};
+use super::super::overlays::{dialog_header_with_close, modal, round_action};
+use super::edit_keys::{close_key, edit_scope, save_key};
 use crate::state::edit_draft::{EDIT_INPUT_ID, EditAction, EditDraft};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, palette, radius, spacing, styles, typography};
@@ -43,6 +44,7 @@ pub fn view<'a>(state: &'a AppState, draft: &'a EditDraft) -> Element<'a, Messag
         ..Default::default()
     });
 
+    let enter_is_send = state.account.chats.enter_is_send;
     let input = message_editor(
         mode,
         &draft.input,
@@ -50,17 +52,24 @@ pub fn view<'a>(state: &'a AppState, draft: &'a EditDraft) -> Element<'a, Messag
         "Edit message",
         |action| Message::Edit(EditAction::Input(action)),
     )
-    .key_binding(|press| editor_binding(press, Message::Edit(EditAction::Save)));
+    .key_binding(move |press| {
+        editor_binding(press, Message::Edit(EditAction::Save), enter_is_send)
+    });
 
+    let save = draft.can_save();
     let input_row = row![
         container(input)
             .width(Length::Fill)
             .padding(Padding::from([spacing::XS, spacing::SM]))
             .style(styles::composer_pill(mode)),
-        round_action(
-            mode,
-            Icon::CheckSingle,
-            draft.can_save().then_some(Message::Edit(EditAction::Save)),
+        save_key(
+            round_action(
+                mode,
+                Icon::CheckSingle,
+                save.then_some(Message::Edit(EditAction::Save))
+            ),
+            save,
+            p.on_accent,
         ),
     ]
     .spacing(spacing::SM)
@@ -69,11 +78,19 @@ pub fn view<'a>(state: &'a AppState, draft: &'a EditDraft) -> Element<'a, Messag
     modal(
         mode,
         EDIT_WIDTH,
-        column![
-            dialog_header(mode, "Edit message", Message::Edit(EditAction::Cancel)),
-            preview,
-            input_row,
-        ]
-        .spacing(spacing::MD),
+        edit_scope(
+            column![
+                dialog_header_with_close(
+                    mode,
+                    "Edit message",
+                    |close| close_key(close, p.accent),
+                    Message::Edit(EditAction::Cancel),
+                ),
+                preview,
+                input_row,
+            ]
+            .spacing(spacing::MD),
+            save,
+        ),
     )
 }

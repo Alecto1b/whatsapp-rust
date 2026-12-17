@@ -89,3 +89,83 @@ fn the_poll_dialog_adds_options_and_closes_on_cancel() {
     });
     assert!(state.drafts.poll.is_none());
 }
+
+#[test]
+fn shift_tab_then_enter_in_edit_dialog_activates_close_instead_of_saving() {
+    let mut state = demo_state("dialog_edit_keyboard_close");
+    let id = send_text(&mut state, "original");
+    let _ = state.update(Message::Edit(EditAction::Open(id.clone())));
+    state.type_edit("unsaved");
+
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(EDIT_INPUT_ID))
+            .expect("input");
+        let _ = ui.simulate(press(Named::Tab, Modifiers::SHIFT));
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+
+    let message = state.messages.iter().find(|m| m.id == id).expect("message");
+    assert_eq!(
+        message.content,
+        MessageContent::Text("original".into()),
+        "Shift+Tab must move focus to Close before Enter"
+    );
+    assert!(
+        state.edit_draft.is_none(),
+        "Close should dismiss the dialog"
+    );
+}
+
+#[test]
+fn tab_then_space_in_edit_dialog_activates_save() {
+    let mut state = demo_state("dialog_edit_keyboard_save");
+    let id = send_text(&mut state, "original");
+    let _ = state.update(Message::Edit(EditAction::Open(id.clone())));
+    state.type_edit("updated");
+
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(EDIT_INPUT_ID))
+            .expect("input");
+        let _ = ui.simulate(press(Named::Tab, Modifiers::empty()));
+        let _ = ui.simulate(press(Named::Space, Modifiers::empty()));
+    });
+
+    let message = state.messages.iter().find(|m| m.id == id).expect("message");
+    assert_eq!(
+        message.content,
+        MessageContent::Text("updated".into()),
+        "Tab must move focus to Save before Space"
+    );
+    assert!(state.edit_draft.is_none(), "Save should dismiss the dialog");
+}
+
+#[test]
+fn tab_skips_disabled_save_and_wraps_to_close() {
+    let mut state = demo_state("dialog_edit_keyboard_skip_disabled");
+    let id = send_text(&mut state, "original");
+    let _ = state.update(Message::Edit(EditAction::Open(id)));
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(EDIT_INPUT_ID))
+            .expect("input");
+        let _ = ui.simulate(press(Named::Tab, Modifiers::empty()));
+        let _ = ui.simulate(press(Named::Space, Modifiers::empty()));
+    });
+    assert!(state.edit_draft.is_none(), "Tab should wrap to Close");
+}
+
+#[test]
+fn clicking_editor_after_keyboard_focus_on_close_restores_editor_action() {
+    let mut state = demo_state("dialog_edit_keyboard_to_mouse");
+    let id = send_text(&mut state, "original");
+    let _ = state.update(Message::Edit(EditAction::Open(id.clone())));
+    state.type_edit("updated");
+    interact(&mut state, dialog, |ui| {
+        let editor = iced::widget::Id::new(EDIT_INPUT_ID);
+        ui.click(editor.clone()).expect("input");
+        let _ = ui.simulate(press(Named::Tab, Modifiers::SHIFT));
+        ui.click(editor).expect("refocus input");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+    let message = state.messages.iter().find(|m| m.id == id).expect("message");
+    assert_eq!(message.content, MessageContent::Text("updated".into()));
+}

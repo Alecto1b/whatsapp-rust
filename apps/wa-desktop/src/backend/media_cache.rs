@@ -161,6 +161,7 @@ pub struct MediaCache {
     avatars_dir: PathBuf,
     avatar_turns: AvatarTurns,
     lru: Arc<Mutex<MediaImageLru>>,
+    attachment_writer: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Taken when a chat's photo is asked for. Only the newest one may store it.
@@ -204,6 +205,7 @@ impl MediaCache {
             avatars_dir,
             avatar_turns: AvatarTurns::default(),
             lru: Arc::new(Mutex::new(MediaImageLru::new(MEDIA_LRU_BUDGET_BYTES))),
+            attachment_writer: Default::default(),
         })
     }
 
@@ -256,12 +258,16 @@ impl MediaCache {
         message_id: &str,
         attachment: &MediaAttachment,
     ) -> Result<DownloadedMedia, AppError> {
+        // Manual Downloads and Forward share the same final and partial
+        // filenames. Serialize them before testing or updating the cache.
+        let _writer = self.attachment_writer.lock().await;
         let ext = extension_for_mime(&attachment.mime_type, attachment.kind);
-        let safe_stem = format!(
-            "{}_{}",
-            sanitize_key(chat_id.as_str()),
-            sanitize_key(message_id)
-        );
+        let hash = attachment
+            .file_sha256
+            .as_deref()
+            .filter(|hash| hash.len() == 32)
+            .ok_or_else(|| AppError::Media("Invalid attachment SHA-256".into()))?;
+        let safe_stem = attachment_stem(chat_id, message_id, attachment.kind, hash);
         let final_path = self.files_dir.join(format!("{safe_stem}.{ext}"));
 
         if !final_path.exists() {
@@ -303,7 +309,7 @@ impl MediaCache {
             let dst = thumb_dest.clone();
             let key = MediaCacheKey::ChatPreview {
                 chat_id: chat_id.clone(),
-                message_id: Arc::from(message_id),
+                message_id: Arc::from(safe_stem.as_str()),
             };
             let lru = Arc::clone(&self.lru);
             match tokio::task::spawn_blocking(move || {
@@ -564,6 +570,27 @@ fn remove_pictures(dir: &Path, stem: &str, keep: Option<&Path>) {
                 log::debug!("old avatar not removed: {err}");
             }
         });
+}
+
+/// Originals, partial files and previews must not alias a replacement that
+/// reused a message ID. The store checks this same identity before publishing.
+pub(super) fn attachment_stem(
+    chat_id: &ChatId,
+    message_id: &str,
+    kind: MediaKind,
+    hash: &[u8],
+) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    digest.update(chat_id.as_str().as_bytes());
+    digest.update([0]);
+    digest.update(message_id.as_bytes());
+    digest.update([0]);
+    digest.update(kind.label().as_bytes());
+    digest.update(hash);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize())
 }
 
 fn sanitize_key(raw: &str) -> String {

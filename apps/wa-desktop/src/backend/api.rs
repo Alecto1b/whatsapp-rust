@@ -1,5 +1,6 @@
 use crate::model::{
-    ChannelSummary, ChatId, MediaAttachment, MessageContent, StatusItem, UiMessage,
+    ChannelSummary, ChatId, HubPage, HubQuery, HubTicket, MediaAttachment, MessageContent,
+    StatusItem, UiMessage,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -269,6 +270,10 @@ pub enum FeatureCommand {
     LoadMediaIndex {
         chat_id: ChatId,
     },
+    LoadMediaHub {
+        ticket: HubTicket,
+        query: HubQuery,
+    },
     LoadPrivacy,
     SetPrivacy {
         category: PrivacyCategory,
@@ -481,6 +486,12 @@ pub struct GroupControls {
     pub community_announcements: bool,
 }
 
+impl GroupControls {
+    pub(crate) const fn reviews_joiners(&self) -> bool {
+        self.i_am_admin && self.approval
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupEvent {
     Created {
@@ -550,6 +561,10 @@ pub enum FeatureEvent {
     ContactsLoaded(Vec<ContactEntry>),
     /// Each person's other address paired with the one-to-one chat they already have.
     PersonChatsLoaded(Vec<(Arc<str>, ChatId)>),
+    /// The synced `setting_unarchiveChats`; `None` until the phone sends it.
+    ArchiveSettingLoaded {
+        unarchive_chats: Option<bool>,
+    },
     NumberLookedUp {
         digits: String,
         chat_id: Result<Option<ChatId>, String>,
@@ -563,6 +578,10 @@ pub enum FeatureEvent {
     },
     ChannelPageLoaded(ChannelPage),
     MediaIndexLoaded(ChatMediaIndex),
+    MediaHubLoaded {
+        ticket: HubTicket,
+        page: Result<HubPage, String>,
+    },
     ReactorsLoaded {
         chat_id: ChatId,
         message_id: Arc<str>,

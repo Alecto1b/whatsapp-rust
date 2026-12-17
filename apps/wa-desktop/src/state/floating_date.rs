@@ -121,6 +121,17 @@ mod tests {
     fn the_floating_date_names_the_top_message_and_hides_three_seconds_after_scrolling() {
         let mut state = demo_state_with("floating_date", ThemeMode::Dark, true);
         let start = Instant::now();
+        // The demo timeline can place both messages on the same day just after midnight.
+        let fixture_noon = |day| {
+            NaiveDate::from_ymd_opt(2024, 1, day)
+                .expect("fixture date")
+                .and_hms_opt(12, 0, 0)
+                .expect("fixture time")
+                .and_utc()
+                .timestamp()
+        };
+        state.messages.first_mut().expect("message").timestamp = fixture_noon(10);
+        state.messages.last_mut().expect("message").timestamp = fixture_noon(12);
         let first = state.messages.first().cloned().expect("message");
         let last = state.messages.last().cloned().expect("message");
         let label_of = |timestamp: i64| {

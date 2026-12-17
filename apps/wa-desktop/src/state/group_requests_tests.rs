@@ -223,6 +223,50 @@ fn members_and_groups_without_approval_see_no_pending_requests() {
 }
 
 #[test]
+fn a_list_arriving_after_admin_rights_are_lost_does_not_restore_rows_or_request_photos() {
+    let (mut state, commands) = reviewing("join-requests-late-list");
+    controls(
+        &mut state,
+        GroupControls {
+            i_am_admin: false,
+            ..admin()
+        },
+    );
+    while commands.try_recv().is_ok() {}
+    loaded(&mut state, both());
+
+    assert!(state.join_requests(&rust_core()).is_empty());
+    assert!(
+        !std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|command| matches!(command, BackendCommand::LoadAvatars { .. }))
+    );
+}
+
+#[test]
+fn switching_approval_off_closes_review_and_ignores_late_list_and_actions() {
+    let (mut state, commands) = reviewing("join-requests-approval-off");
+    group(&mut state, GroupAction::OpenRequests);
+    assert_eq!(state.right_drawer, RightDrawerMode::GroupRequests);
+    controls(
+        &mut state,
+        GroupControls {
+            approval: false,
+            ..admin()
+        },
+    );
+    while commands.try_recv().is_ok() {}
+    loaded(&mut state, both());
+    group(&mut state, GroupAction::OpenRequests);
+    group(
+        &mut state,
+        GroupAction::AnswerRequest(ChatId::from(NOAH), true),
+    );
+    assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+    assert!(state.join_requests(&rust_core()).is_empty());
+    assert!(group_commands(&commands).is_empty());
+}
+
+#[test]
 fn losing_admin_rights_closes_the_drawer_and_ignores_the_late_answer() {
     let (mut state, _commands) = reviewing("join-requests-demoted");
     press(&mut state, "Pending requests");

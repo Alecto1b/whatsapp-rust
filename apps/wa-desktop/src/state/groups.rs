@@ -201,11 +201,11 @@ impl AppState {
                 Task::none()
             }
             GroupEvent::Controls { chat_id, controls } => {
-                if !controls.i_am_admin {
+                if !controls.reviews_joiners() {
                     self.forget_join_requests(&chat_id);
                 }
-                self.groups.controls.insert(chat_id, controls);
-                Task::none()
+                self.groups.controls.insert(chat_id.clone(), controls);
+                self.suspend_blocked_recording(&chat_id)
             }
             GroupEvent::IconAnswered {
                 chat_id,
@@ -262,12 +262,13 @@ impl AppState {
         if self.demo_store.is_none() {
             return known.unwrap_or_default();
         }
+        let me = details
+            .participants
+            .iter()
+            .find(|member| member.jid.as_ref() == DEMO_SELF_JID);
         GroupControls {
-            i_am_admin: details
-                .participants
-                .iter()
-                .any(|member| member.jid.as_ref() == DEMO_SELF_JID && member.is_admin),
-            me: Some(Arc::from(DEMO_SELF_JID)),
+            i_am_admin: me.is_some_and(|member| member.is_admin),
+            me: me.map(|member| Arc::clone(&member.jid)),
             ..known.unwrap_or_default()
         }
     }

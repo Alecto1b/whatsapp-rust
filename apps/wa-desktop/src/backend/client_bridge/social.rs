@@ -137,29 +137,21 @@ impl BridgeContext {
             .map_or(1, |highest| highest.saturating_add(1));
         client
             .labels()
-            .create_label(&next_id.to_string(), &name, 0)
+            .create_list(&next_id.to_string(), &name, 0)
             .await
             .map_err(protocol_failed)?;
         self.emit_lists().await
     }
 
-    /// Label edits are upserts by id, so a rename resends the list's current colour.
     pub(super) async fn rename_list(
         &self,
         list_id: Arc<str>,
         name: String,
     ) -> Result<(), AppError> {
         let client = self.connected()?;
-        let view = client.labels().view().await.map_err(protocol_failed)?;
-        let color = view
-            .labels
-            .iter()
-            .find(|label| *label.id == *list_id)
-            .and_then(|label| label.color)
-            .unwrap_or(0);
         client
             .labels()
-            .create_label(&list_id, &name, color)
+            .rename_label(&list_id, &name)
             .await
             .map_err(protocol_failed)?;
         self.emit_lists().await

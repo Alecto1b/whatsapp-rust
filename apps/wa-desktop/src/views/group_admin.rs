@@ -69,7 +69,7 @@ pub(super) fn member_actions<'a>(
     let invite = controls.i_am_admin.then(|| {
         drawer_action(
             mode,
-            Icon::Link,
+            Icon::InviteLink,
             "Invite to group via link",
             Message::Groups(GroupAction::OpenInvite),
         )
