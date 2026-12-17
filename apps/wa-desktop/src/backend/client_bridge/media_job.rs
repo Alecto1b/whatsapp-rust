@@ -217,6 +217,9 @@ async fn deliver(
         ReceiptStatus::Sent,
     );
     record_sent(deps, message.clone(), sent.message).await;
+    deps.emit(BackendEvent::OutgoingMessageSent {
+        owner: Arc::clone(&deps.own_jid),
+    });
     deps.emit(BackendEvent::MessageUpserted(Box::new(message)));
     Ok(())
 }

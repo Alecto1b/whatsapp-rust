@@ -104,11 +104,12 @@ impl BridgeContext {
         outbound: Outbound,
         payload: &wa::Message,
     ) -> Result<(), AppError> {
+        let connected_owner = self.own_jid_string();
         let own_jid: Arc<str> = Arc::from(
             outbound
                 .sender
                 .map(|jid| jid.to_non_ad_string())
-                .or_else(|| self.own_jid_string())
+                .or_else(|| connected_owner.clone())
                 .unwrap_or_else(|| "me".to_string()),
         );
         let message = UiMessage {
@@ -136,6 +137,11 @@ impl BridgeContext {
                 Ok(summary)
             })
             .await?;
+        if let Some(owner) = connected_owner {
+            self.emit(BackendEvent::OutgoingMessageSent {
+                owner: Arc::from(owner),
+            });
+        }
         self.emit(BackendEvent::MessageUpserted(Box::new(message)));
         self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
         Ok(())

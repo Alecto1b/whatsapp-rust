@@ -4,6 +4,7 @@
 use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
 use super::media_viewer::ViewerAction;
+use super::new_chat::NEW_CHAT_SEARCH_ID;
 use super::recording::CaptureAction;
 use super::selection::{ForwardAction, SelectionAction};
 use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message, SEARCH_IN_CHAT_ID};
@@ -172,7 +173,19 @@ impl AppState {
             Shortcut::Escape | Shortcut::MediaPrevious | Shortcut::MediaNext | Shortcut::Paste => {
                 Task::none()
             }
-            Shortcut::NewChat => self.update(Message::SelectNavTab(NavTab::NewChat)),
+            Shortcut::NewChat => {
+                // A compact or medium drawer still covers the new-chat panel
+                // after navigation. At narrow widths the panel replaces the chat.
+                let drawer_covers_panel = self.is_right_drawer_overlay()
+                    && !self.is_narrow_single_pane()
+                    && self.right_drawer != RightDrawerMode::Closed;
+                // Do not move focus beneath a dialog (notably the Edit focus scope).
+                if drawer_covers_panel || self.blocks_background_focus() {
+                    return Task::none();
+                }
+                self.handle_select_nav_tab(NavTab::NewChat);
+                iced::widget::operation::focus(NEW_CHAT_SEARCH_ID)
+            }
             Shortcut::SearchChats => {
                 if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) {
                     self.handle_select_nav_tab(NavTab::Chats);
@@ -206,6 +219,13 @@ impl AppState {
         }
     }
 
+    fn blocks_background_focus(&self) -> bool {
+        self.has_modal()
+            || self
+                .active_attach_preview()
+                .is_some_and(|preview| preview.prompt.is_some())
+    }
+
     /// Shortcuts that act on the open conversation.
     fn handle_chat_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
         let Some(chat_id) = self.active_chat_id.clone() else {
@@ -213,6 +233,10 @@ impl AppState {
         };
         match shortcut {
             Shortcut::SearchInChat => {
+                // Do not send typed input into a drawer beneath the active dialog.
+                if self.blocks_background_focus() {
+                    return Task::none();
+                }
                 if self.right_drawer != RightDrawerMode::SearchInChat {
                     self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
                 }
@@ -411,3 +435,7 @@ mod tests {
         assert_eq!(window("q", Modifiers::empty()), None);
     }
 }
+
+#[cfg(test)]
+#[path = "shortcut_keyboard_tests.rs"]
+mod keyboard_tests;

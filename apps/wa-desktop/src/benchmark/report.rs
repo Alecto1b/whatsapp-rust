@@ -19,6 +19,26 @@ fn passed_checks(checks: &[Value]) -> bool {
     }) && actual.next().is_none()
 }
 
+fn valid_frame_mark(mark: &Value) -> bool {
+    // Zeus counts continuous intervals, not every redraw or UI work sample.
+    // Its interval summary and frame count come from the same observations.
+    let intervals = &mark["interval_ms"];
+    let [Some(mean), Some(p50), Some(p95), Some(p99), Some(max)] =
+        ["mean", "p50", "p95", "p99", "max"].map(|key| intervals[key].as_f64())
+    else {
+        return false;
+    };
+    mark["frames"]
+        .as_u64()
+        .is_some_and(|n| n > 0 && intervals["count"].as_u64() == Some(n))
+        && mark["fps"].as_f64().is_some_and(|fps| fps > 0.0)
+        && (0.0..=max).contains(&mean)
+        && 0.0 <= p50
+        && p50 <= p95
+        && p95 <= p99
+        && p99 <= max
+}
+
 fn expected_window(app: &Value) -> bool {
     app["window"].as_array().is_some_and(|dims| {
         dims.len() == 2
@@ -189,13 +209,7 @@ impl Recorder {
             .phases
             .iter()
             .filter(|p| p.record_frames)
-            .any(|p| {
-                self.frames.get(p.name).is_none_or(|v| {
-                    v["frames"].as_u64().unwrap_or(0) == 0
-                        || v["fps"].as_f64().is_none_or(|n| n <= 0.0)
-                        || !v["interval_ms"].is_object()
-                })
-            })
+            .any(|p| !self.frames.get(p.name).is_some_and(valid_frame_mark))
         {
             "timed frame marks are incomplete"
         } else {
@@ -347,7 +361,13 @@ mod tests {
             if phase.record_frames {
                 recorder.frames.insert(
                     phase.name.into(),
-                    json!({"frames": 60, "fps":60.0, "interval_ms":{"p50":16.7}}),
+                    json!({
+                        "frames": 60, "fps": 60.0,
+                        "interval_ms": {
+                            "count": 60, "mean": 16.67, "p50": 16.67,
+                            "p95": 16.67, "p99": 16.67, "max": 16.67
+                        }
+                    }),
                 );
             }
             for (ms, end) in [(phase.from_ms + 2_000, false), (phase.until_ms, true)] {
@@ -362,6 +382,30 @@ mod tests {
             }
         }
         recorder
+    }
+
+    #[test]
+    fn incomplete_or_inconsistent_frame_intervals_cannot_be_compared() {
+        let mut empty = complete_recorder();
+        empty.frames.get_mut("scroll").unwrap()["interval_ms"] = json!({});
+        let report = empty.finish(meta());
+        assert_eq!(report.status, "invalid");
+        assert_eq!(report.frames["scroll"]["interval_ms"], json!({}));
+
+        for (phase, field, value) in [
+            ("scroll", "count", json!(59)),
+            ("churn", "mean", Value::Null),
+            ("picker", "p50", json!(-1)),
+            ("search", "p95", json!(20)),
+            ("scroll", "p99", json!("16.67")),
+            ("search", "max", json!(15)),
+        ] {
+            let mut recorder = complete_recorder();
+            recorder.frames.get_mut(phase).unwrap()["interval_ms"][field] = value;
+            let report = recorder.finish(meta());
+            assert_eq!(report.status, "invalid", "{phase} {field}");
+            assert_eq!(report.reason, "timed frame marks are incomplete");
+        }
     }
 
     #[test]

@@ -67,18 +67,19 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   produce the reference runner's success marks. A headless layout test separately
   exercises the actual Iced sensors, selectors and scroll operations on
   both page directions, without loading media or measuring renderer throughput.
-- The upstream search stage checks nonempty cross-chat **message** results
-  after typing each query in the sidebar. WA's current sidebar search filters
-  chat names and last-message previews, not historical message bodies. The
-  generated friends have video previews, while the matched text is earlier in
-  the transcript. The fixture has 181/120/60 generated text rows containing
-  `the`/`you`/`are` respectively (case-insensitive substring counts, not
-  expected UI result counts). Do not substitute matching chats, in-chat search,
-  or an internal store hit for visible global message results.
-- Leave the benchmark incomplete while these checks cannot be observed in the
-  running UI; do not emit a successful end or compare current phase timings as
-  equivalent. Record the engine and input differences for any separately
-  labelled exploratory run.
+- The upstream search stage checks cross-chat message results after typing
+  each query. Normal WA Desktop sidebar search still filters chat names and
+  previews. In the offline benchmark only, the sidebar instead renders a
+  cross-chat body search over the synthetic store, capped at 64 rendered rows.
+  The driver feeds characters through the normal input reducer rather than OS
+  key events. It checks focus, the results heading, and the first result's
+  widget bounds. These are layout observations, not display presentation or
+  evidence that normal-account global message search is implemented.
+- Keep exploratory runs distinct from matched comparisons. A tour can finish
+  its UI cue sequence and still produce an invalid timing report when required
+  frame marks are missing. The startup mark measures observation of the
+  tour-start event, not the first displayed frame. Do not substitute redraw
+  events or widget bounds for display presentation acknowledgements.
 
 ## Media migration gates
 

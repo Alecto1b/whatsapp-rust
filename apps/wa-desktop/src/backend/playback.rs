@@ -536,6 +536,67 @@ impl AudioOutput for CpalOutput {
     }
 }
 
+mod send_tone_queue;
+pub(super) use send_tone_queue::SendToneQueue;
+
+/// Keep tone playback separate from voice notes and coalesce bursts of sends.
+pub(super) fn send_tone_worker(router: AudioRouter) -> SendToneQueue {
+    let (queue, worker) = send_tone_queue::channel();
+    let started = std::thread::Builder::new()
+        .name("wa-send-tone".into())
+        .spawn(move || {
+            let output = CpalOutput(router);
+            while worker.run_one(|is_current| {
+                if let Err(error) = play_send_tone(&output, is_current) {
+                    log::debug!("outgoing tone unavailable: {error}");
+                }
+            }) {}
+        });
+    if let Err(error) = started {
+        log::debug!("outgoing tone thread unavailable: {error}");
+    }
+    queue
+}
+
+fn play_send_tone(
+    output: &dyn AudioOutput,
+    is_current: impl Fn() -> bool,
+) -> Result<(), PlaybackError> {
+    if !is_current() {
+        return Ok(());
+    }
+    let mut sink = output.open()?;
+    // Opening a device may block while the setting or linked account changes.
+    if !is_current() {
+        return Ok(());
+    }
+    let channels = sink.channels().count();
+    let frames = (sink.sample_rate() as usize * 72 / 1_000).max(1);
+    // Original short sine cue, with fade-in/out and quiet amplitude.
+    let pcm: Vec<i16> = (0..frames)
+        .flat_map(|frame| {
+            let phase = frame as f32 / frames as f32;
+            let envelope = (phase * std::f32::consts::PI).sin().powi(2);
+            let wave = (std::f32::consts::TAU * 48.0 * phase).sin();
+            std::iter::repeat_n((1_800.0 * envelope * wave) as i16, channels)
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_millis(180);
+    let mut consumed = 0;
+    while is_current() && Instant::now() < until {
+        if consumed < pcm.len() {
+            consumed += sink.write(&pcm[consumed..]);
+        }
+        if consumed == pcm.len() && sink.queued() == 0 {
+            // Let the host deliver the final buffered period.
+            std::thread::sleep(Duration::from_millis(50));
+            break;
+        }
+        std::thread::sleep(PUMP_INTERVAL);
+    }
+    Ok(())
+}
+
 fn open_sink(target: Option<&DeviceId>) -> Result<Box<dyn AudioSink>, PlaybackError> {
     let device = open_device(DeviceKind::Speaker, target)
         .ok_or_else(|| PlaybackError::Device("no speaker was found".to_string()))?;
@@ -740,6 +801,57 @@ mod tests {
                 Some(event)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_fresh_send_cue_plays_after_invalidation_during_device_open() {
+        struct DisablingOutput<'a> {
+            queue: &'a SendToneQueue,
+            opens: AtomicU64,
+        }
+
+        impl AudioOutput for DisablingOutput<'_> {
+            fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError> {
+                self.opens.fetch_add(1, Ordering::Relaxed);
+                self.queue.enqueue(); // Obsolete backlog while blocked on open.
+                self.queue.invalidate();
+                self.queue.enqueue(); // Re-enabled, new successful send.
+                Ok(Box::new(SilentUntilCancelled))
+            }
+        }
+
+        struct SilentUntilCancelled;
+        impl AudioSink for SilentUntilCancelled {
+            fn sample_rate(&self) -> u32 {
+                FAKE_RATE
+            }
+
+            fn write(&mut self, _: &[i16]) -> usize {
+                panic!("stale cue reached the audio sink");
+            }
+
+            fn queued(&self) -> usize {
+                0
+            }
+        }
+
+        let (queue, worker) = send_tone_queue::channel();
+        {
+            let output = DisablingOutput {
+                queue: &queue,
+                opens: AtomicU64::new(0),
+            };
+            queue.enqueue();
+            queue.invalidate();
+            queue.enqueue();
+            assert!(worker.run_one(|current| play_send_tone(&output, current).unwrap()));
+            assert_eq!(output.opens.load(Ordering::Relaxed), 1);
+        }
+        drop(queue);
+        // Close the sender before the next read so losing the wake would
+        // fail the assertion, not hang the regression test.
+        assert!(worker.run_one(|current| play_send_tone(&FakeOutput, current).unwrap()));
+        assert!(!worker.run_one(|_| panic!("old cue should never replay")));
     }
 
     #[test]

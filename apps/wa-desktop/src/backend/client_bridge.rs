@@ -30,8 +30,10 @@ use whatsapp_rust::{
 };
 
 mod account;
+mod archive_setting;
 mod avatars;
 mod dispatch;
+mod groups;
 mod inbound;
 mod media_download;
 mod media_hub;
@@ -91,6 +93,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::PinUpdate,
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
+    EventKind::UnarchiveChatsSettingUpdate,
     EventKind::LockChatUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
@@ -115,11 +118,23 @@ pub fn bridge_event_interest() -> EventInterest {
 
 struct BridgeEventHandler {
     tx: async_channel::Sender<Arc<Event>>,
+    archive: archive_setting::ArchiveProducer,
+}
+
+fn sdk_event_queue() -> (
+    async_channel::Sender<Arc<Event>>,
+    async_channel::Receiver<Arc<Event>>,
+) {
+    async_channel::bounded(256)
 }
 
 impl EventHandler for BridgeEventHandler {
     fn handle_event(&self, event: Arc<Event>) {
+        if self.archive.offer(event.as_ref()) {
+            return;
+        }
         if let Err(err) = self.tx.try_send(event) {
+            self.archive.note_regular_drop();
             log::warn!("bridge sdk event queue full/closed: {err}");
         }
     }
@@ -187,6 +202,7 @@ struct BridgeContext {
     pending_older_history: PendingOlderHistories,
     media_sends: tokio::task::JoinSet<()>,
     media_downloads: media_download::Downloads,
+    archive_lane: archive_setting::ArchiveLane,
     photo_tasks: avatars::PhotoTasks,
     account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
@@ -220,6 +236,7 @@ impl BridgeContext {
             pending_older_history: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
             media_downloads: Default::default(),
+            archive_lane: Default::default(),
             photo_tasks: Default::default(),
             account_kind_lookup: tokio::task::JoinSet::new(),
         }
@@ -280,6 +297,7 @@ impl BridgeContext {
             Ok(Ok(page)) => {
                 // A pending phone link can open as soon as the first chat page arrives.
                 self.emit_person_chats().await;
+                self.emit_archive_setting().await;
                 self.queue_avatars(&page.chats);
                 self.emit(BackendEvent::ChatsLoaded {
                     chats: page.chats,
@@ -343,6 +361,7 @@ impl BridgeContext {
             .with_cache_config(bounded_cache_config())
             .with_event_handler(BridgeEventHandler {
                 tx: self.sdk_evt_tx.clone(),
+                archive: self.archive_lane.producer(),
             });
 
         if let Some(ref phone) = self.config.phone_pair {
@@ -380,6 +399,7 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        self.stop_archive_lane().await;
         for key in self.media_downloads.drain_for_disconnect().await {
             self.emit(key.failed("Disconnected"));
         }
@@ -447,6 +467,7 @@ impl BridgeContext {
                 self.emit(BackendEvent::AuthChanged(self.connected_auth_state()));
                 self.emit_cached_account_kind().await;
                 self.refresh_own_photo();
+                self.resync_archive_setting().await;
                 self.emit_current_chats_page().await;
                 self.refresh_account_kind();
             }
@@ -845,19 +866,8 @@ impl BridgeContext {
                 };
                 self.emit(BackendEvent::PresenceUpdated { chat_id, presence });
             }
-            Event::ArchiveUpdate(upd) => {
-                let chat_id = ChatId::new(upd.jid.to_non_ad_string());
-                let archived = upd.action.archived.unwrap_or(false);
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if tokio::task::spawn_blocking(move || store.update_chat_archive(&cid, archived))
-                    .await
-                    .is_ok()
-                {
-                    self.emit_chat_upserted(&chat_id).await;
-                    self.emit_current_chats_page().await;
-                }
-            }
+            Event::UnarchiveChatsSettingUpdate(upd) => self.apply_unarchive_setting(upd).await,
+            Event::ArchiveUpdate(upd) => self.apply_archive_update(upd).await,
             Event::PinUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let pinned = upd.action.pinned.unwrap_or(false);
@@ -921,6 +931,9 @@ impl BridgeContext {
             Event::MarkChatAsReadUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let read = upd.action.read.unwrap_or(true);
+                if self.is_stale_read_replay(upd).await {
+                    return;
+                }
                 let store = self.store.clone();
                 let cid = chat_id.clone();
                 if tokio::task::spawn_blocking(move || store.update_chat_read(&cid, read))
@@ -1064,8 +1077,17 @@ impl BridgeContext {
         let Some(ref client) = self.client else {
             return;
         };
-        let Ok(meta) = client.groups().fetch_metadata(group_jid).await else {
-            return;
+        let meta = match client.groups().fetch_metadata(group_jid).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                if groups::refused_as_non_member(&err) {
+                    self.emit_group(crate::backend::api::GroupEvent::Controls {
+                        chat_id: chat_id.clone(),
+                        controls: crate::backend::api::GroupControls::default(),
+                    });
+                }
+                return;
+            }
         };
         let participants: Vec<GroupParticipantInfo> = meta
             .participants
@@ -1096,12 +1118,12 @@ impl BridgeContext {
         let subject = meta.subject.as_ref().map(|s| s.as_str().to_string());
         let description = meta.description.clone();
         let ephemeral_secs = meta.ephemeral.as_ref().and_then(|e| e.expiration);
-        let own = [client.pn(), client.lid()];
-        let is_me = |jid: &Jid| own.iter().flatten().any(|me| me.user == jid.user);
-        let can_change_settings = !meta.is_locked
-            || meta.participants.iter().any(|p| {
-                p.is_admin() && (is_me(&p.jid) || p.phone_number.as_ref().is_some_and(is_me))
-            });
+        let controls = groups::group_controls(&meta, &[client.pn(), client.lid()]);
+        let can_change_settings = !controls.locked || controls.i_am_admin;
+        self.emit_group(crate::backend::api::GroupEvent::Controls {
+            chat_id: chat_id.clone(),
+            controls,
+        });
 
         let store = self.store.clone();
         let cid = chat_id.clone();
@@ -1508,6 +1530,7 @@ impl BridgeContext {
                             )
                         })
                         .await;
+                        self.emit(BackendEvent::OutgoingMessageSent { owner: own_jid });
                         self.emit(BackendEvent::MessageSentConfirmed {
                             chat_id: chat_id.clone(),
                             temp_id,
@@ -1791,6 +1814,26 @@ impl BridgeContext {
             }
             BackendCommand::SetMute { chat_id, mute } => self.set_mute(chat_id, mute).await,
             BackendCommand::ToggleArchive { chat_id, archived } => {
+                let revision = crate::backend::store::ArchiveRevision::synced(
+                    wacore::time::now_millis(),
+                    false,
+                );
+                let cutoff = if archived {
+                    let key = chat_id.clone();
+                    match self
+                        .with_store(move |s| s.archive_message_cutoff(&key))
+                        .await
+                    {
+                        Ok(cutoff) => Some(cutoff),
+                        Err(err) => {
+                            self.emit_error(err);
+                            self.emit_chat_upserted(&chat_id).await;
+                            return true;
+                        }
+                    }
+                } else {
+                    None
+                };
                 if let Some(ref client) = self.client
                     && let Ok(jid) = chat_id.as_str().parse::<Jid>()
                 {
@@ -1801,14 +1844,18 @@ impl BridgeContext {
                     };
                     if let Err(err) = res {
                         self.emit_error(AppError::Protocol(format!("archive chat: {err}")));
+                        self.emit_chat_upserted(&chat_id).await;
+                        self.emit_current_chats_page().await;
                         return true;
                     }
                 }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_archive(&cid, archived))
-                        .await;
+                let key = chat_id.clone();
+                if let Err(err) = self
+                    .with_store(move |s| s.update_chat_archive_at(&key, archived, cutoff, revision))
+                    .await
+                {
+                    self.emit_error(err);
+                }
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
             }
@@ -2005,7 +2052,7 @@ pub async fn run_bridge(
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
-    let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
+    let (sdk_evt_tx, sdk_evt_rx) = sdk_event_queue();
     let mut ctx = BridgeContext::new(config, audio, store, media_cache, evt_tx, sdk_evt_tx);
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
@@ -2014,6 +2061,7 @@ pub async fn run_bridge(
     ctx.restore_own_photo().await;
 
     loop {
+        let archive_rx = ctx.archive_lane.rx.clone();
         tokio::select! {
             cmd = cmd_rx.recv() => {
                 match cmd {
@@ -2042,6 +2090,11 @@ pub async fn run_bridge(
             sdk_evt = sdk_evt_rx.recv() => {
                 if let Ok(event) = sdk_evt {
                     ctx.handle_sdk_event(event).await;
+                }
+            }
+            archive_message = archive_rx.recv() => {
+                if let Ok(message) = archive_message {
+                    ctx.handle_archive_envelope(message).await;
                 }
             }
         }

@@ -3,6 +3,7 @@ use crate::model::{AccountKind, ChatFilter};
 
 impl super::AppState {
     pub(super) fn forget_account(&mut self) {
+        self.notifier.invalidate_send_tones();
         self.account_kind = AccountKind::default();
         self.stop_playback();
         self.drop_all_drafts();
@@ -16,6 +17,7 @@ impl super::AppState {
         self.chats.clear();
         self.unlisted_chat = None;
         self.person_chats = Default::default();
+        self.unarchive_chats = None;
         self.number_lookup = None;
         self.security_code = None;
         self.pending_chat_timers.clear();
@@ -32,6 +34,7 @@ impl super::AppState {
         self.communities.clear();
         self.starred_messages.clear();
         self.library = Library::default();
+        self.groups = super::groups::Groups::default();
         self.profile_name_draft.clear();
         self.profile_about_draft.clear();
         self.account.privacy.clear();

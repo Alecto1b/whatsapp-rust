@@ -60,6 +60,8 @@ jobs:
             curl --proto '=https' --fail --silent --show-error --max-time 30 \
               "$source/$asset" --output "$fixture/$asset"
           done
+          manifest="$PWD/apps/wa-desktop/scripts/zeus-benchmark-fixture.sha256"
+          (cd "$fixture" && sha256sum --check --strict "$manifest")
           # Same build, fixture, resolution and timing in every fresh display/profile.
           # Lavapipe is CPU Vulkan, not a hardware GPU benchmark.
           cpu_icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
