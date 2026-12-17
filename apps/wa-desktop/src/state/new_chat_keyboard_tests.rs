@@ -1,0 +1,192 @@
+use super::{COMPOSER_ID, EditAction, Message, from_event};
+use crate::model::NavTab;
+use crate::theme::UI_FONT;
+use crate::views::test_support::{demo_state, press, send_text};
+use futures::{StreamExt, executor::block_on};
+use iced::advanced::renderer::Headless;
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{self, Key, Location, Modifiers};
+use iced::{Event, Pixels, Renderer, Size, Theme, mouse};
+use iced_test::core::{clipboard, input_method, widget::operation::focusable};
+use iced_test::runtime::{Action, UserInterface, task, user_interface};
+
+type DesktopUi<'a> = UserInterface<'a, Message, Theme, Renderer>;
+
+fn new_chat_key() -> Event {
+    let key = Key::Character("n".into());
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(Code::KeyN),
+        location: Location::Standard,
+        modifiers: Modifiers::CTRL | Modifiers::ALT,
+        repeat: false,
+        text: None,
+    })
+}
+
+fn apply_widget_tasks(ui: &mut DesktopUi<'_>, renderer: &Renderer, task: iced::Task<Message>) {
+    if let Some(mut actions) = task::into_stream(task) {
+        block_on(async {
+            while let Some(action) = actions.next().await {
+                if let Action::Widget(mut operation) = action {
+                    ui.operate(renderer, operation.as_mut());
+                }
+            }
+        });
+    }
+}
+
+fn run_keys(
+    ui: &mut DesktopUi<'_>,
+    renderer: &mut Renderer,
+    events: &[Event],
+) -> (Vec<iced::event::Status>, Vec<Message>) {
+    let mut messages = Vec::new();
+    let (_, statuses) = ui.update(
+        events,
+        mouse::Cursor::Unavailable,
+        renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    (statuses, messages)
+}
+
+#[test]
+fn new_chat_shortcut_routes_typing_and_ime_to_search_not_the_open_draft() {
+    let mut state = demo_state("keyboard-open-contact-search");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    state.type_draft("Keep this unsent draft.");
+    state.scrolled_from_bottom = 240.0;
+    let active = state.active_chat_id.clone();
+    let initial_messages = state.messages.len();
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = DesktopUi::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus(COMPOSER_ID.into()));
+    let event = new_chat_key();
+    let (statuses, _) = run_keys(&mut ui, &mut renderer, &[event.clone()]);
+    let cache = ui.into_cache();
+    let task = state.update(
+        from_event(event, statuses[0], iced::window::Id::unique())
+            .expect("documented New Chat shortcut"),
+    );
+    assert_eq!(state.nav_tab, NavTab::NewChat);
+
+    let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    apply_widget_tasks(&mut ui, &renderer, task);
+
+    let key = Key::Character("M".into());
+    let (_, typed) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &[Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(Code::KeyM),
+            location: Location::Standard,
+            modifiers: Modifiers::SHIFT,
+            repeat: false,
+            text: Some("M".into()),
+        })],
+    );
+    let (_, ime) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &[
+            Event::InputMethod(input_method::Event::Opened),
+            Event::InputMethod(input_method::Event::Preedit("候".to_string(), None)),
+            Event::InputMethod(input_method::Event::Preedit(String::new(), None)),
+            Event::InputMethod(input_method::Event::Commit("候".to_string())),
+            Event::InputMethod(input_method::Event::Closed),
+        ],
+    );
+    let (_, enter) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &press(Named::Enter, Modifiers::empty()),
+    );
+    let [escape] = press(Named::Escape, Modifiers::empty());
+    let (escaped, _) = run_keys(&mut ui, &mut renderer, &[escape.clone()]);
+    drop(ui);
+
+    for message in typed.into_iter().chain(ime).chain(enter) {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.active_chat_id, active);
+    assert_eq!(
+        state.new_chat_query,
+        "M候",
+        "New chat search never got focus; composer={:?}, messages sent={}",
+        state.composer.text(),
+        state.messages.len().saturating_sub(initial_messages),
+    );
+    assert!(
+        from_event(escape, escaped[0], iced::window::Id::unique()).is_none(),
+        "Escape must stay with the focused search input"
+    );
+    assert_eq!(state.composer.text(), "Keep this unsent draft.");
+    assert_eq!(state.scrolled_from_bottom, 240.0);
+    assert_eq!(
+        state.messages.len(),
+        initial_messages,
+        "Enter sent an old draft"
+    );
+}
+
+#[test]
+fn new_chat_shortcut_does_not_move_focus_behind_the_edit_dialog() {
+    let mut state = demo_state("keyboard-contact-shortcut-modal");
+    send_text(&mut state, "An editable message");
+    let _ = state.update(Message::Edit(EditAction::OpenLast));
+    assert!(state.edit_draft.is_some());
+
+    let _ = state.update(
+        from_event(
+            new_chat_key(),
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("documented New Chat shortcut"),
+    );
+    assert_eq!(state.nav_tab, NavTab::Chats);
+    assert!(state.edit_draft.is_some());
+}
+
+#[test]
+fn new_chat_shortcut_leaves_an_attachment_discard_prompt_in_front() {
+    use crate::backend::test_support::temp_dir;
+    use crate::model::SendAs;
+    use crate::state::attach_preview::{PreviewAction, PreviewPrompt, read_items};
+
+    let mut state = demo_state("keyboard-contact-attach-modal");
+    let chat_id = state.active_chat_id.clone().unwrap();
+    let file = temp_dir("keyboard-attachment").join("draft.txt");
+    std::fs::write(&file, "synthetic fixture").unwrap();
+    let _ = state.update(Message::AttachPreview(PreviewAction::Loaded {
+        chat_id,
+        send_as: SendAs::Document,
+        items: read_items(vec![file], SendAs::Document),
+    }));
+    let _ = state.update(Message::AttachPreview(PreviewAction::Close));
+    let prompt = |state: &crate::state::AppState| state.active_attach_preview().unwrap().prompt;
+    assert_eq!(prompt(&state), Some(PreviewPrompt::Discard));
+
+    let _ = state.update(
+        from_event(
+            new_chat_key(),
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("documented New Chat shortcut"),
+    );
+    assert_eq!(state.nav_tab, NavTab::Chats);
+    assert_eq!(prompt(&state), Some(PreviewPrompt::Discard));
+}
