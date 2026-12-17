@@ -36,6 +36,7 @@ pub(super) fn group_controls(meta: &GroupMetadata, own: &[Option<Jid>]) -> Group
         announce: meta.is_announcement,
         approval: meta.membership_approval,
         members_can_add: meta.member_add_mode == Some(MemberAddMode::AllMemberAdd),
+        community_announcements: meta.is_default_sub_group,
     }
 }
 
@@ -69,6 +70,32 @@ impl BridgeContext {
                 setting,
                 on,
             } => self.set_setting(chat_id, setting, on).await,
+            GroupCommand::SetIcon { chat_id, path } => {
+                self.set_group_icon(chat_id, path).await;
+                Ok(())
+            }
+            GroupCommand::SetMemberLabel {
+                chat_id,
+                member,
+                label,
+            } => {
+                self.set_member_label(chat_id, member, label).await;
+                Ok(())
+            }
+            GroupCommand::LoadJoinRequests { chat_id } => {
+                let group = parse_jid(&chat_id)?;
+                self.publish_join_requests(&chat_id, self.join_request_lookup(&group))
+                    .await;
+                Ok(())
+            }
+            GroupCommand::AnswerJoinRequest {
+                chat_id,
+                member,
+                approve,
+            } => {
+                self.answer_join_request(chat_id, member, approve).await;
+                Ok(())
+            }
         }
     }
 

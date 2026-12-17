@@ -2,11 +2,14 @@
 
 use super::demo_seed::DEMO_SELF_JID;
 use super::group_info::{InfoEdit, InfoField, InviteLink};
+use super::group_requests::RequestRow;
+use super::member_labels::LabelDraft;
 use super::{AppState, Message};
 use crate::backend::api::{GroupControls, GroupEvent, GroupSetting, MemberChange};
 use crate::model::{ChatDetails, ChatId, MessageContent, ReceiptStatus, UiMessage};
 use iced::Task;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +61,12 @@ pub struct AddMembers {
 /// A change WhatsApp Web asks about before applying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupConfirm {
+    RemoveIcon {
+        chat_id: ChatId,
+    },
+    DeleteLabel {
+        chat_id: ChatId,
+    },
     Add {
         chat_id: ChatId,
         members: Vec<PickedMember>,
@@ -82,6 +91,10 @@ pub struct Groups {
     pub invite: Option<InviteLink>,
     pub(super) controls: HashMap<ChatId, GroupControls>,
     pub(super) pending_settings: HashSet<(ChatId, GroupSetting)>,
+    pub(super) pending_icons: HashSet<ChatId>,
+    pub(super) requests: HashMap<ChatId, Vec<RequestRow>>,
+    pub(super) labels: HashMap<ChatId, HashMap<Arc<str>, Arc<str>>>,
+    pub label_draft: Option<LabelDraft>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +121,16 @@ pub enum GroupAction {
     ResetInviteLink,
     OpenPermissions,
     SetSetting(GroupSetting, bool),
+    PickIcon,
+    IconPicked(ChatId, Option<PathBuf>),
+    RemoveIcon,
+    OpenRequests,
+    AnswerRequest(ChatId, bool),
+    EditMemberLabel,
+    MemberLabelDraft(String),
+    SaveMemberLabel,
+    DeleteMemberLabel,
+    CloseMemberLabel,
 }
 
 impl AppState {
@@ -151,6 +174,18 @@ impl AppState {
             GroupAction::ResetInviteLink => self.ask_reset_invite_link(),
             GroupAction::OpenPermissions => self.open_group_permissions(),
             GroupAction::SetSetting(setting, on) => self.set_group_setting(setting, on),
+            GroupAction::PickIcon => return self.pick_group_icon(),
+            GroupAction::IconPicked(chat_id, path) => self.group_icon_picked(chat_id, path),
+            GroupAction::RemoveIcon => self.ask_remove_group_icon(),
+            GroupAction::OpenRequests => self.open_join_requests(),
+            GroupAction::AnswerRequest(member, approve) => {
+                self.answer_join_request(member, approve);
+            }
+            GroupAction::EditMemberLabel => self.edit_member_label(),
+            GroupAction::MemberLabelDraft(text) => self.type_member_label(&text),
+            GroupAction::SaveMemberLabel => self.save_member_label(),
+            GroupAction::DeleteMemberLabel => self.ask_delete_member_label(),
+            GroupAction::CloseMemberLabel => self.groups.label_draft = None,
         }
         Task::none()
     }
@@ -166,8 +201,40 @@ impl AppState {
                 Task::none()
             }
             GroupEvent::Controls { chat_id, controls } => {
+                if !controls.reviews_joiners() {
+                    self.forget_join_requests(&chat_id);
+                }
                 self.groups.controls.insert(chat_id.clone(), controls);
                 self.suspend_blocked_recording(&chat_id)
+            }
+            GroupEvent::IconAnswered {
+                chat_id,
+                removed,
+                result,
+            } => {
+                self.group_icon_answered(chat_id, removed, result);
+                Task::none()
+            }
+            GroupEvent::MemberLabels { chat_id, labels } => {
+                self.member_labels_loaded(chat_id, labels);
+                Task::none()
+            }
+            GroupEvent::MemberLabelAnswered { deleted, applied } => {
+                self.member_label_answered(deleted, applied);
+                Task::none()
+            }
+            GroupEvent::JoinRequestsLoaded { chat_id, requests } => {
+                self.join_requests_loaded(chat_id, requests);
+                Task::none()
+            }
+            GroupEvent::JoinRequestAnswered {
+                chat_id,
+                member,
+                approve,
+                result,
+            } => {
+                self.join_request_answered(chat_id, member, approve, result);
+                Task::none()
             }
             GroupEvent::InviteLink {
                 chat_id,
@@ -209,6 +276,7 @@ impl AppState {
     /// Escape closes a group confirmation before the Add member list or field edit under it.
     pub(super) fn dismiss_group_layer(&mut self) -> bool {
         self.groups.confirm.take().is_some()
+            || self.groups.label_draft.take().is_some()
             || self.groups.add_members.take().is_some()
             || self.groups.editing.take().is_some()
     }
@@ -217,6 +285,7 @@ impl AppState {
         self.groups.confirm = None;
         self.groups.add_members = None;
         self.groups.editing = None;
+        self.groups.label_draft = None;
     }
 
     fn active_picker(&mut self) -> Option<&mut MemberPicker> {
@@ -267,4 +336,4 @@ impl AppState {
 
 #[cfg(test)]
 #[path = "groups_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

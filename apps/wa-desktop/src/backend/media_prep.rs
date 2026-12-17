@@ -130,7 +130,7 @@ pub fn prepare_sticker(path: &Path) -> Result<PreparedSticker, AppError> {
 }
 
 pub fn prepare_profile_photo(path: &Path) -> Result<Vec<u8>, AppError> {
-    let source = decode(&read(path)?)?;
+    let source = decode_upright(&read(path)?)?;
     let side = source.width().min(source.height());
     let square = source.crop_imm(
         (source.width() - side) / 2,
@@ -233,24 +233,46 @@ mod tests {
     }
 
     fn sideways_jpeg(width: u32, height: u32) -> Vec<u8> {
+        quarter_turned(&RgbImage::from_pixel(width, height, Rgb([5, 50, 150])))
+    }
+
+    /// A camera JPEG whose EXIF says to turn the stored pixels a quarter clockwise.
+    fn quarter_turned(pixels: &RgbImage) -> Vec<u8> {
         use image::ImageEncoder;
         let rotate_90 = [
             b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0,
             0,
         ];
-        let pixels = RgbImage::from_pixel(width, height, Rgb([5, 50, 150]));
         let mut jpeg = Vec::new();
         let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
         encoder.set_exif_metadata(rotate_90.to_vec()).expect("exif");
         encoder
             .write_image(
                 pixels.as_raw(),
-                width,
-                height,
+                pixels.width(),
+                pixels.height(),
                 image::ExtendedColorType::Rgb8,
             )
             .expect("encode");
         jpeg
+    }
+
+    #[test]
+    fn a_sideways_profile_photo_is_uploaded_upright() {
+        let dir = crate::backend::test_support::temp_dir("sideways-photo");
+        let source = dir.join("camera.jpg");
+        let left_red = RgbImage::from_fn(400, 200, |x, _| {
+            Rgb(if x < 200 { [230, 0, 0] } else { [0, 0, 230] })
+        });
+        std::fs::write(&source, quarter_turned(&left_red)).expect("write source");
+
+        let jpeg = prepare_profile_photo(&source).expect("photo");
+        let uploaded = decode(&jpeg).expect("decode").to_rgb8();
+
+        let (top, bottom) = (uploaded.get_pixel(40, 20), uploaded.get_pixel(40, 180));
+        assert!(top[0] > 200 && top[2] < 60, "{top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 60, "{bottom:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

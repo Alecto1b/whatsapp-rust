@@ -88,10 +88,11 @@ pub use groups::{
     GroupLookupResult, GroupMessageReporter, GroupMetadata, GroupMetadataResult, GroupOverview,
     GroupOverviewResult, GroupParticipant, GroupParticipantDetails, GroupParticipantOptions,
     GroupPictureEntry, GroupProfilePicture, GroupProfilePictureOutcome, GroupSubject, Groups,
-    GrowthLockInfo, HistorySharePreparation, InviteInfoError, JoinGroupResult, MemberAddMode,
-    MemberLinkMode, MemberShareHistoryMode, MembershipApprovalMode, MembershipRequest,
-    ParticipantChangeResponse, ParticipantType, PictureType, PreparedGroupHistoryShare,
-    PreviousDescription, ReportedGroupMessage, ReportedGroupMessages, SubgroupKind,
+    GrowthLockInfo, HistorySharePreparation, IdentifiedMembershipRequest, InviteInfoError,
+    JoinGroupResult, MemberAddMode, MemberLinkMode, MemberShareHistoryMode, MembershipApprovalMode,
+    MembershipRequest, ParticipantChangeResponse, ParticipantType, PictureType,
+    PreparedGroupHistoryShare, PreviousDescription, ReportedGroupMessage, ReportedGroupMessages,
+    SubgroupKind,
 };
 
 pub use labels::{ChatLabelsRebuild, Labels};

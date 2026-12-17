@@ -74,7 +74,9 @@ pub(super) fn member_actions<'a>(
             Message::Groups(GroupAction::OpenInvite),
         )
     });
-    (add.is_some() || invite.is_some()).then(|| column![].push(add).push(invite).into())
+    let pending = super::group_requests::entry_row(state, details);
+    (add.is_some() || invite.is_some())
+        .then(|| column![].push(add).push(invite).push(pending).into())
 }
 
 /// A member row that opens WhatsApp Web's participant menu, offering only what this account may do.
@@ -137,6 +139,9 @@ pub(super) fn member_row<'a>(
 pub(super) fn dialog(state: &AppState) -> Option<Element<'_, Message>> {
     if let Some(confirm) = &state.groups.confirm {
         return Some(confirm_dialog(state, confirm));
+    }
+    if let Some(draft) = &state.groups.label_draft {
+        return Some(super::member_labels::dialog(state, draft));
     }
     let adding = state
         .groups
@@ -225,6 +230,14 @@ fn confirm_dialog<'a>(state: &AppState, confirm: &GroupConfirm) -> Element<'a, M
                 ),
             }
         }
+        GroupConfirm::RemoveIcon { .. } => {
+            ("Remove this group's icon?".to_string(), None, "Remove")
+        }
+        GroupConfirm::DeleteLabel { .. } => (
+            "Delete member tag?".to_string(),
+            Some("Your member tag will no longer appear in this group and will be deleted."),
+            "Delete",
+        ),
         GroupConfirm::ResetInvite { chat_id } => (
             format!(
                 "Reset invite link for \"{}\"?",

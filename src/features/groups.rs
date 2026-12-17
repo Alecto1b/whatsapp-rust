@@ -18,13 +18,14 @@ use wacore::iq::contacts::SetProfilePictureSpec;
 use wacore::iq::groups::{
     AcceptGroupInviteIq, AcceptGroupInviteV4Iq, AcknowledgeGroupIq, AddParticipantsIq,
     BatchGetGroupInfoIq, BatchGetGroupOverviewIq, CancelMembershipRequestsIq, DemoteParticipantsIq,
-    GetGroupInviteInfoIq, GetGroupInviteLinkIq, GetGroupProfilePicturesIq, GetMembershipRequestsIq,
-    GetReportedGroupMessagesIq, GroupCreateIq, GroupMetadataOutcome, GroupMetadataResponse,
-    GroupParticipantResponse, GroupParticipatingOverviewIq, GroupQueryIq, LeaveGroupIq,
-    MembershipRequestActionIq, PromoteParticipantsIq, RemoveParticipantsIncludingLinkedGroupsIq,
-    RemoveParticipantsIq, ReportGroupMessagesIq, RevokeRequestCodeIq, SetAllowAdminReportsIq,
-    SetGroupAnnouncementIq, SetGroupDescriptionIq, SetGroupEphemeralIq, SetGroupHistoryIq,
-    SetGroupLockedIq, SetGroupMembershipApprovalIq, SetGroupSubjectIq, SetMemberAddModeIq,
+    GetGroupInviteInfoIq, GetGroupInviteLinkIq, GetGroupProfilePicturesIq,
+    GetIdentifiedMembershipRequestsIq, GetMembershipRequestsIq, GetReportedGroupMessagesIq,
+    GroupCreateIq, GroupMetadataOutcome, GroupMetadataResponse, GroupParticipantResponse,
+    GroupParticipatingOverviewIq, GroupQueryIq, LeaveGroupIq, MembershipRequestActionIq,
+    PromoteParticipantsIq, RemoveParticipantsIncludingLinkedGroupsIq, RemoveParticipantsIq,
+    ReportGroupMessagesIq, RevokeRequestCodeIq, SetAllowAdminReportsIq, SetGroupAnnouncementIq,
+    SetGroupDescriptionIq, SetGroupEphemeralIq, SetGroupHistoryIq, SetGroupLockedIq,
+    SetGroupMembershipApprovalIq, SetGroupSubjectIq, SetMemberAddModeIq,
     SetNoFrequentlyForwardedIq, normalize_participants,
 };
 use wacore::iq::mex_operations::update_group_property;
@@ -42,9 +43,10 @@ pub use wacore::iq::groups::{
     GroupAppealStatus, GroupCreateOptions, GroupDescription, GroupEphemeralSettings,
     GroupJoinError, GroupMessageReporter, GroupParticipantDetails, GroupParticipantOptions,
     GroupPictureEntry, GroupProfilePicture, GroupProfilePictureOutcome, GroupSubject,
-    GrowthLockInfo, InviteInfoError, JoinGroupResult, MemberAddMode, MemberLinkMode,
-    MemberShareHistoryMode, MembershipApprovalMode, MembershipRequest, ParticipantChangeResponse,
-    ParticipantType, PictureType, ReportedGroupMessage, ReportedGroupMessages,
+    GrowthLockInfo, IdentifiedMembershipRequest, InviteInfoError, JoinGroupResult, MemberAddMode,
+    MemberLinkMode, MemberShareHistoryMode, MembershipApprovalMode, MembershipRequest,
+    ParticipantChangeResponse, ParticipantType, PictureType, ReportedGroupMessage,
+    ReportedGroupMessages,
 };
 
 /// Error returned by group operations (metadata queries, participant and
@@ -2897,6 +2899,41 @@ impl<'a> Groups<'a> {
             .client
             .execute(GetMembershipRequestsIq::new(jid))
             .await?)
+    }
+
+    /// Get pending membership approval requests with each requester's number and
+    /// username. Numbers sent beside hidden ids are learned as LID mappings.
+    pub async fn get_identified_membership_requests(
+        &self,
+        jid: impl Into<Jid>,
+    ) -> Result<Vec<IdentifiedMembershipRequest>, GroupError> {
+        let jid = &jid.into();
+        let requests = self
+            .client
+            .execute(GetIdentifiedMembershipRequestsIq(
+                GetMembershipRequestsIq::new(jid),
+            ))
+            .await?;
+        let mappings: Vec<(String, String)> = requests
+            .iter()
+            .filter_map(|identified| {
+                let lid = &identified.request.jid;
+                let pn = identified.phone_number.as_ref()?;
+                (lid.is_lid() && pn.is_pn()).then(|| (lid.user.to_string(), pn.user.to_string()))
+            })
+            .collect();
+        if !mappings.is_empty()
+            && let Some(client) = self.client.self_weak.get().and_then(|weak| weak.upgrade())
+        {
+            client
+                .learn_lid_pn_mappings_batch(
+                    mappings,
+                    crate::lid_pn_cache::LearningSource::Other,
+                    false,
+                )
+                .await;
+        }
+        Ok(requests)
     }
 
     /// Report messages to the group's admins.

@@ -15,13 +15,16 @@ mod drafts;
 pub mod edit_draft;
 mod feature_events;
 pub mod floating_date;
+pub mod group_icon;
 pub mod group_info;
 pub mod group_members;
 pub mod group_permissions;
+pub mod group_requests;
 pub mod groups;
 pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
+pub mod member_labels;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
@@ -1224,6 +1227,7 @@ impl AppState {
         if self.loading_older_messages
             || self.has_media_upload_in_flight()
             || !self.pending_chat_timers.is_empty()
+            || self.group_work_pending()
         {
             subs.push(
                 iced::time::every(Duration::from_millis(SPINNER_FRAME_MS))
@@ -1486,6 +1490,7 @@ impl AppState {
                 | RightDrawerMode::Disappearing
                 | RightDrawerMode::GroupInvite
                 | RightDrawerMode::GroupPermissions
+                | RightDrawerMode::GroupRequests
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }

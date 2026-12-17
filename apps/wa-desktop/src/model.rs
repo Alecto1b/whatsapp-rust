@@ -93,6 +93,7 @@ pub enum Popup {
     ListChipMenu(Arc<str>),
     /// A group participant's menu in the info drawer, by participant address.
     ParticipantMenu(Arc<str>),
+    GroupIconMenu,
     /// The microphone and speaker menu of the call card.
     CallAudio,
     MediaHubSort,
@@ -190,6 +191,7 @@ pub enum RightDrawerMode {
     Encryption,
     GroupInvite,
     GroupPermissions,
+    GroupRequests,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

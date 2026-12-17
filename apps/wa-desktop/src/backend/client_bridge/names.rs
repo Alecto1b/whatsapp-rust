@@ -18,6 +18,22 @@ async fn mapping_for(client: Arc<Client>, lid: String) -> Option<(String, String
     }
 }
 
+/// Records the numbers of hidden ids the library already knows.
+pub(super) async fn learn_numbers(
+    client: Arc<Client>,
+    store: UiCacheStore,
+    lids: Vec<String>,
+) -> Result<(), AppError> {
+    let pairs: Vec<(String, String)> = futures::stream::iter(lids)
+        .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
+        .collect()
+        .await;
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    off_thread(move || store.save_lid_numbers(&pairs)).await
+}
+
 /// `None` when WhatsApp did not give a usable answer about our own number.
 async fn own_business_answer(client: &Client) -> Option<bool> {
     let own = client.pn().or_else(|| client.lid())?.to_non_ad();
@@ -162,19 +178,16 @@ impl BridgeContext {
 
     /// Copies the library's LID mappings into the UI cache so chats get names.
     pub(super) async fn learn_lid_numbers(&self) -> Result<(), AppError> {
+        let unmapped = self.with_store(|store| store.unmapped_lid_jids()).await?;
+        self.learn_numbers_of(unmapped).await
+    }
+
+    /// Records the numbers of hidden ids the library already knows.
+    pub(super) async fn learn_numbers_of(&self, lids: Vec<String>) -> Result<(), AppError> {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        let unmapped = self.with_store(|store| store.unmapped_lid_jids()).await?;
-        let pairs: Vec<(String, String)> = futures::stream::iter(unmapped)
-            .filter_map(|lid| mapping_for(Arc::clone(&client), lid))
-            .collect()
-            .await;
-        if pairs.is_empty() {
-            return Ok(());
-        }
-        self.with_store(move |store| store.save_lid_numbers(&pairs))
-            .await
+        learn_numbers(client, self.store.clone(), lids).await
     }
 
     /// WhatsApp Web themes a Business account differently. It learns that from the platform the

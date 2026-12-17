@@ -327,6 +327,100 @@ pub enum GroupCommand {
         setting: GroupSetting,
         on: bool,
     },
+    /// `None` removes the icon.
+    SetIcon {
+        chat_id: ChatId,
+        path: Option<PathBuf>,
+    },
+    /// This account's member tag. An empty one removes it.
+    SetMemberLabel {
+        chat_id: ChatId,
+        member: ChatId,
+        label: String,
+    },
+    LoadJoinRequests {
+        chat_id: ChatId,
+    },
+    AnswerJoinRequest {
+        chat_id: ChatId,
+        member: ChatId,
+        approve: bool,
+    },
+}
+
+/// Member tags of a group, each by participant address.
+pub type ParticipantLabels = Vec<(Arc<str>, Arc<str>)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub member: ChatId,
+    /// The saved or business name, else the number.
+    pub name: Arc<str>,
+    pub push_name: Option<Arc<str>>,
+    pub requested_at: Option<i64>,
+}
+
+/// Why a join request was not answered, with the server's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinRequestError {
+    /// The request was accepted by the server and refused for this person.
+    Person(u16),
+    /// The whole request was refused for the group.
+    Group(u16),
+    Unknown,
+}
+
+pub const MEMBER_LABEL_MAX_CHARS: usize = 30;
+
+/// Someone else's tag as it may be drawn, or `None` when nothing visible is left. The
+/// direction marks, zero-width characters and separators go, which WhatsApp Web refuses
+/// and which can panic the text shaper.
+pub fn visible_member_label(label: &str) -> Option<String> {
+    let kept: String = label
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+        })
+        .collect();
+    let kept = kept.trim();
+    (!kept.is_empty()).then(|| kept.to_string())
+}
+
+/// The start of `text` that fits a member tag, counting UTF-16 units as the rule does.
+pub fn capped_member_label(text: &str) -> String {
+    text.chars()
+        .scan(0, |units, c| {
+            *units += c.len_utf16();
+            (*units <= MEMBER_LABEL_MAX_CHARS).then_some(c)
+        })
+        .collect()
+}
+
+/// Characters WhatsApp Web refuses in a member tag.
+pub fn has_unsupported_label_char(label: &str) -> bool {
+    label
+        .chars()
+        .any(|c| c.is_control() || "·@#$%/~\\^`".contains(c))
+}
+
+/// WhatsApp Web's rule for a member tag that is not empty, counting UTF-16 units as it does.
+pub fn is_valid_member_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && (2..=MEMBER_LABEL_MAX_CHARS).contains(&label.encode_utf16().count())
+        && !has_unsupported_label_char(label)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconError {
+    TooSmall,
+    Failed,
 }
 
 /// The switches of WhatsApp Web's Group permissions drawer. The first three grant members a
@@ -388,6 +482,14 @@ pub struct GroupControls {
     pub announce: bool,
     pub approval: bool,
     pub members_can_add: bool,
+    /// A community's announcement group, whose icon is the community's.
+    pub community_announcements: bool,
+}
+
+impl GroupControls {
+    pub(crate) const fn reviews_joiners(&self) -> bool {
+        self.i_am_admin && self.approval
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,6 +502,29 @@ pub enum GroupEvent {
     Controls {
         chat_id: ChatId,
         controls: GroupControls,
+    },
+    IconAnswered {
+        chat_id: ChatId,
+        removed: bool,
+        result: Result<(), IconError>,
+    },
+    MemberLabels {
+        chat_id: ChatId,
+        labels: ParticipantLabels,
+    },
+    MemberLabelAnswered {
+        deleted: bool,
+        applied: bool,
+    },
+    JoinRequestsLoaded {
+        chat_id: ChatId,
+        requests: Result<Vec<JoinRequest>, String>,
+    },
+    JoinRequestAnswered {
+        chat_id: ChatId,
+        member: ChatId,
+        approve: bool,
+        result: Result<(), JoinRequestError>,
     },
     InviteLink {
         chat_id: ChatId,

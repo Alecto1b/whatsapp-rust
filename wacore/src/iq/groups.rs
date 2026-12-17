@@ -3750,24 +3750,68 @@ impl IqSpec for GetMembershipRequestsIq {
     }
 
     fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, Self::Error> {
-        let requests_node = response
-            .get_optional_child("membership_approval_requests")
-            .ok_or(GroupNodeError::MissingMembershipRequests)?;
+        Ok(parse_membership_requests(response)?
+            .into_iter()
+            .map(|identified| identified.request)
+            .collect())
+    }
+}
 
-        let mut requests = Vec::new();
-        for child in requests_node.get_children_by_tag("membership_approval_request") {
-            let jid_str = required_attr(child, "jid")?;
-            let jid: Jid = jid_str
+/// A [`MembershipRequest`] with the number and username of who asked, which the
+/// server sends beside a hidden id, as it does on `<requested_user>`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
+pub struct IdentifiedMembershipRequest {
+    pub request: MembershipRequest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<Jid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
+/// [`GetMembershipRequestsIq`], keeping who each requester is.
+#[derive(Debug, Clone)]
+pub struct GetIdentifiedMembershipRequestsIq(pub GetMembershipRequestsIq);
+
+impl IqSpec for GetIdentifiedMembershipRequestsIq {
+    type Response = Vec<IdentifiedMembershipRequest>;
+    type Error = GroupNodeError;
+
+    fn build_iq(&self) -> InfoQuery<'static> {
+        self.0.build_iq()
+    }
+
+    fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, Self::Error> {
+        parse_membership_requests(response)
+    }
+}
+
+fn parse_membership_requests(
+    response: &NodeRef<'_>,
+) -> Result<Vec<IdentifiedMembershipRequest>, GroupNodeError> {
+    let requests_node = response
+        .get_optional_child("membership_approval_requests")
+        .ok_or(GroupNodeError::MissingMembershipRequests)?;
+
+    requests_node
+        .get_children_by_tag("membership_approval_request")
+        .map(|child| {
+            let jid: Jid = required_attr(child, "jid")?
                 .parse()
                 .map_err(GroupNodeError::InvalidMembershipJid)?;
-            let request_time = child
-                .attrs()
+            let mut attrs = child.attrs();
+            let request_time = attrs
                 .optional_string("request_time")
                 .and_then(|s| s.parse::<u64>().ok());
-            requests.push(MembershipRequest { jid, request_time });
-        }
-        Ok(requests)
-    }
+            Ok(IdentifiedMembershipRequest {
+                request: MembershipRequest { jid, request_time },
+                phone_number: attrs.optional_jid("phone_number"),
+                username: attrs
+                    .optional_string("username")
+                    .map(|username| username.into_owned()),
+            })
+        })
+        .collect()
 }
 
 /// Approve or reject pending membership requests.
@@ -5772,6 +5816,39 @@ mod tests {
         } else {
             panic!("expected nodes content");
         }
+    }
+
+    #[test]
+    fn membership_requests_say_who_asked() {
+        let group: Jid = "120363000000000001@g.us".parse().unwrap();
+        let response = NodeBuilder::new("iq")
+            .children([NodeBuilder::new("membership_approval_requests")
+                .children([
+                    NodeBuilder::new("membership_approval_request")
+                        .attr("jid", "100000000000001@lid")
+                        .attr("request_time", "1700000000")
+                        .attr("phone_number", "15550100001@s.whatsapp.net")
+                        .attr("username", "noah.vale")
+                        .build(),
+                    NodeBuilder::new("membership_approval_request")
+                        .attr("jid", "100000000000002@lid")
+                        .build(),
+                ])
+                .build()])
+            .build();
+
+        let requests = GetIdentifiedMembershipRequestsIq(GetMembershipRequestsIq::new(&group))
+            .parse_response(&response.as_node_ref())
+            .unwrap();
+
+        assert_eq!(requests[0].request.request_time, Some(1_700_000_000));
+        assert_eq!(
+            requests[0].phone_number,
+            Some("15550100001@s.whatsapp.net".parse().unwrap())
+        );
+        assert_eq!(requests[0].username.as_deref(), Some("noah.vale"));
+        assert_eq!(requests[1].phone_number, None);
+        assert_eq!(requests[1].username, None);
     }
 
     // -----------------------------------------------------------------------

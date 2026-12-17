@@ -1,3 +1,4 @@
+use crate::backend::api::JoinRequest;
 use crate::backend::audio_devices::AudioRouter;
 use crate::backend::bounded_cache_config;
 use crate::backend::calls::{self, CallController};
@@ -26,21 +27,25 @@ use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use whatsapp_rust::{
-    ClearChatOptions, Client, EditRequest, MessageId, MessageRef, SendRequest, TextStatusExpiry,
+    ClearChatOptions, Client, EditRequest, GroupMetadata, MessageId, MessageRef, SendRequest,
+    TextStatusExpiry,
 };
 
 mod account;
 mod archive_setting;
 mod avatars;
 mod dispatch;
+mod group_icon;
 mod groups;
 mod inbound;
+mod join_requests;
 mod media_download;
 mod media_hub;
 mod media_job;
 #[cfg(test)]
 mod media_job_tests;
 mod media_send;
+mod member_labels;
 mod mute;
 mod names;
 mod older_history;
@@ -204,6 +209,7 @@ struct BridgeContext {
     media_downloads: media_download::Downloads,
     archive_lane: archive_setting::ArchiveLane,
     photo_tasks: avatars::PhotoTasks,
+    request_lookups: join_requests::RequestLookups,
     account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
 
@@ -238,6 +244,7 @@ impl BridgeContext {
             media_downloads: Default::default(),
             archive_lane: Default::default(),
             photo_tasks: Default::default(),
+            request_lookups: Default::default(),
             account_kind_lookup: tokio::task::JoinSet::new(),
         }
     }
@@ -407,6 +414,7 @@ impl BridgeContext {
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
         }
+        self.request_lookups.stop_all().await;
         self.client = None;
         if let Some(handle) = self.bot_handle.take() {
             let report = handle.shutdown().await;
@@ -616,6 +624,13 @@ impl BridgeContext {
                         .is_set()
                     {
                         self.apply_poll_vote(chat_id, inbound).await;
+                        continue;
+                    }
+                    if chat_id.is_group()
+                        && let Some(change) = member_labels::member_label_change(&inbound.message)
+                    {
+                        let member = inbound.info.source.sender.to_non_ad_string();
+                        self.apply_member_label(&chat_id, member, change).await;
                         continue;
                     }
                     let sender_jid: Arc<str> =
@@ -1089,6 +1104,18 @@ impl BridgeContext {
                 return;
             }
         };
+        let own = [client.pn(), client.lid()];
+        let lookup = self.join_request_lookup(group_jid);
+        self.keep_group_metadata(chat_id, meta, &own, lookup).await;
+    }
+
+    async fn keep_group_metadata(
+        &self,
+        chat_id: &ChatId,
+        meta: GroupMetadata,
+        own: &[Option<Jid>],
+        lookup: impl Future<Output = Result<Vec<JoinRequest>, AppError>> + Send + 'static,
+    ) {
         let participants: Vec<GroupParticipantInfo> = meta
             .participants
             .iter()
@@ -1118,8 +1145,12 @@ impl BridgeContext {
         let subject = meta.subject.as_ref().map(|s| s.as_str().to_string());
         let description = meta.description.clone();
         let ephemeral_secs = meta.ephemeral.as_ref().and_then(|e| e.expiration);
-        let controls = groups::group_controls(&meta, &[client.pn(), client.lid()]);
+        let controls = groups::group_controls(&meta, own);
         let can_change_settings = !controls.locked || controls.i_am_admin;
+        let reviews_joiners = controls.reviews_joiners();
+        if !reviews_joiners {
+            self.request_lookups.cancel(chat_id).await;
+        }
         self.emit_group(crate::backend::api::GroupEvent::Controls {
             chat_id: chat_id.clone(),
             controls,
@@ -1139,6 +1170,10 @@ impl BridgeContext {
                 .and_then(|()| store.set_group_settings_access(&cid, can_change_settings))
         })
         .await;
+        self.publish_member_labels(chat_id).await;
+        if reviews_joiners {
+            self.publish_join_requests(chat_id, lookup).await;
+        }
     }
 
     async fn handle_command(&mut self, cmd: BackendCommand) -> bool {
@@ -1340,6 +1375,9 @@ impl BridgeContext {
                     tokio::task::spawn_blocking(move || store.load_chat_details(&cid)).await
                 {
                     self.emit(BackendEvent::ChatDetailsLoaded(Box::new(details)));
+                }
+                if chat_id.is_group() {
+                    self.publish_member_labels(&chat_id).await;
                 }
                 if let Some(ref client) = self.client
                     && let Ok(jid) = chat_id.as_str().parse::<Jid>()
