@@ -119,7 +119,7 @@ mod tests {
             chat_id: group.clone(),
             messages: messages.clone(),
             has_more_local: false,
-            prepend: false,
+            before_ts: None,
         }));
         assert!(asked(&commands).contains(&member));
 
@@ -134,7 +134,7 @@ mod tests {
             chat_id: group,
             messages,
             has_more_local: false,
-            prepend: false,
+            before_ts: None,
         }));
         assert!(!asked(&commands).contains(&member));
     }

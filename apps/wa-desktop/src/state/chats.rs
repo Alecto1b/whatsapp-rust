@@ -230,6 +230,7 @@ impl AppState {
         match self.popup {
             Popup::ChatMenu | Popup::ChatRowMenu(_) => self.load_contacts(),
             Popup::ListFilter => self.load_lists(),
+            Popup::DatePicker => self.open_date_picker(),
             Popup::None
             | Popup::ListMenu
             | Popup::ListChipMenu(_)

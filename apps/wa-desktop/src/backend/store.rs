@@ -1,10 +1,10 @@
 use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
-    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
-    GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState, QuotedMessage,
-    ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, ClearScope,
+    CommunitySummary, GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState,
+    MediaKind, MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState,
+    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
     avatar_color_index_for,
 };
 use diesel::connection::SimpleConnection;
@@ -22,10 +22,12 @@ use waproto::whatsapp as wa;
 mod business;
 mod chat_settings;
 mod extras;
+mod history;
 mod identity;
 mod link_preview;
 mod media_hub;
 mod message_limits;
+mod message_removals;
 mod reactions;
 
 pub use extras::{
@@ -1047,15 +1049,7 @@ impl UiCacheStore {
         }
         rows.reverse();
 
-        let reactions_map = load_reactions_for_chat(&mut conn, chat_id.as_str())?;
-        let messages = rows
-            .into_iter()
-            .map(|row| {
-                identity::label_group_sender_tx(&mut conn, row_to_ui_message(row, &reactions_map))
-            })
-            .collect::<QueryResult<Vec<_>>>()
-            .map_err(|e| crate::model::AppError::Database(format!("label senders: {e}")))?;
-        Ok((messages, has_more))
+        Ok((hydrate_rows(&mut conn, chat_id, rows)?, has_more))
     }
 
     pub fn search_messages_in_chat(
@@ -1547,38 +1541,90 @@ impl UiCacheStore {
         .map_err(|e| crate::model::AppError::Database(format!("replace_favorites: {e}")))
     }
 
+    /// Clear the covered rows and report whether a covered star was kept.
     pub fn clear_chat(
         &self,
         chat_id: &ChatId,
-        delete_starred: bool,
-    ) -> Result<(), crate::model::AppError> {
+        scope: ClearScope,
+    ) -> Result<bool, crate::model::AppError> {
+        // `ClearScope::takes`, in SQL.
+        const TAKEN: &str = "chat_jid = ?1 AND timestamp <= ?2 AND NOT (?3 AND is_starred = 1)
+             AND NOT (from_me = 1 AND receipt = ?4)";
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
-            if delete_starred {
-                sql_query("DELETE FROM reactions WHERE chat_jid = ?1")
-                    .bind::<Text, _>(chat_id.as_str())
-                    .execute(conn)?;
-                sql_query("DELETE FROM messages WHERE chat_jid = ?1")
-                    .bind::<Text, _>(chat_id.as_str())
-                    .execute(conn)?;
-            } else {
-                sql_query(
-                    "DELETE FROM reactions WHERE chat_jid = ?1
-                     AND message_id IN (SELECT id FROM messages WHERE chat_jid = ?1 AND is_starred = 0)",
+            let kept_starred = scope.keep_starred
+                && sql_query(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM messages
+                         WHERE chat_jid = ?1 AND timestamp <= ?2 AND is_starred = 1
+                           AND NOT (from_me = 1 AND receipt = ?3)
+                     ) AS val",
                 )
                 .bind::<Text, _>(chat_id.as_str())
-                .execute(conn)?;
-                sql_query("DELETE FROM messages WHERE chat_jid = ?1 AND is_starred = 0")
+                .bind::<BigInt, _>(scope.through)
+                .bind::<Text, _>(receipt_to_str(ReceiptStatus::Pending))
+                .get_result::<CountRow>(conn)?
+                .val != 0;
+            for delete in [
+                format!(
+                    "DELETE FROM reactions WHERE chat_jid = ?1
+                     AND message_id IN (SELECT id FROM messages WHERE {TAKEN})"
+                ),
+                format!("DELETE FROM messages WHERE {TAKEN}"),
+            ] {
+                sql_query(delete)
                     .bind::<Text, _>(chat_id.as_str())
+                    .bind::<BigInt, _>(scope.through)
+                    .bind::<Integer, _>(i32::from(scope.keep_starred))
+                    .bind::<Text, _>(receipt_to_str(ReceiptStatus::Pending))
                     .execute(conn)?;
             }
             refresh_chat_last_message_tx(conn, chat_id.as_str())?;
-            sql_query("UPDATE chats SET unread_count = 0 WHERE jid = ?1")
-                .bind::<Text, _>(chat_id.as_str())
-                .execute(conn)?;
-            Ok(())
+            sql_query(
+                "UPDATE chats SET unread_count = MIN(unread_count,
+                    (SELECT COUNT(*) FROM messages
+                     WHERE chat_jid = ?1 AND from_me = 0 AND timestamp > ?2))
+                 WHERE jid = ?1",
+            )
+            .bind::<Text, _>(chat_id.as_str())
+            .bind::<BigInt, _>(scope.through)
+            .execute(conn)?;
+            Ok(kept_starred)
         })
         .map_err(|e| crate::model::AppError::Database(format!("clear_chat: {e}")))
+    }
+
+    /// Retire the list entries only if every alias is still empty. Check and retire
+    /// under the same writer lock so a just-committed message is never removed.
+    pub(super) fn retire_empty_chat_aliases(
+        &self,
+        aliases: &[ChatId],
+    ) -> Result<bool, crate::model::AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            for chat in aliases {
+                let has_messages =
+                    sql_query("SELECT EXISTS (SELECT 1 FROM messages WHERE chat_jid = ?1) AS val")
+                        .bind::<Text, _>(chat.as_str())
+                        .get_result::<CountRow>(conn)?;
+                if has_messages.val != 0 {
+                    return Ok(false);
+                }
+            }
+            for chat in aliases {
+                for stmt in [
+                    "DELETE FROM reactions WHERE chat_jid = ?1",
+                    "DELETE FROM group_participants WHERE group_jid = ?1",
+                    "DELETE FROM chats WHERE jid = ?1",
+                ] {
+                    sql_query(stmt)
+                        .bind::<Text, _>(chat.as_str())
+                        .execute(conn)?;
+                }
+            }
+            Ok(true)
+        })
+        .map_err(|e| crate::model::AppError::Database(format!("retire_empty_chat_aliases: {e}")))
     }
 
     pub fn delete_chat(&self, chat_id: &ChatId) -> Result<(), crate::model::AppError> {
@@ -2555,6 +2601,19 @@ fn load_reactions_for_message_tx(
         .collect();
     summaries.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.emoji.cmp(&b.emoji)));
     Ok(summaries)
+}
+
+/// Rows of one chat, oldest first, with their reactions and group sender names.
+fn hydrate_rows(
+    conn: &mut SqliteConnection,
+    chat_id: &ChatId,
+    rows: Vec<MessageRow>,
+) -> Result<Vec<UiMessage>, crate::model::AppError> {
+    let reactions_map = load_reactions_for_chat(conn, chat_id.as_str())?;
+    rows.into_iter()
+        .map(|row| identity::label_group_sender_tx(conn, row_to_ui_message(row, &reactions_map)))
+        .collect::<QueryResult<Vec<_>>>()
+        .map_err(|e| crate::model::AppError::Database(format!("label senders: {e}")))
 }
 
 fn row_to_ui_message(
@@ -3759,10 +3818,50 @@ mod tests {
         assert_eq!(after_ops[0].content, MessageContent::Revoked);
         assert_eq!(after_ops[1].reactions.len(), 1);
 
-        store.clear_chat(&chat, false).unwrap();
+        let everything_but_starred = ClearScope {
+            through: i64::MAX,
+            keep_starred: true,
+        };
+        assert!(store.clear_chat(&chat, everything_but_starred).unwrap());
         let (remaining, _) = store.query_messages(&chat, None, 10).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id.as_ref(), "id-5");
+    }
+
+    #[test]
+    fn a_message_committed_after_a_scoped_clear_keeps_all_chat_aliases() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let phone = ChatId::new("15550002001@s.whatsapp.net");
+        let hidden = ChatId::new("123456789012340@lid");
+        let aliases = [phone.clone(), hidden.clone()];
+        let scope = ClearScope {
+            through: 10,
+            keep_starred: false,
+        };
+        for chat in &aliases {
+            store
+                .upsert_message(&sample_msg(chat.as_str(), "old", 10, false, "old"), false)
+                .unwrap();
+            store.clear_chat(chat, scope).unwrap();
+        }
+
+        // A worker can commit between applying the removal and retiring the list entry.
+        store
+            .upsert_message(&sample_msg(hidden.as_str(), "new", 11, false, "new"), false)
+            .unwrap();
+        assert!(!store.retire_empty_chat_aliases(&aliases).unwrap());
+        for chat in &aliases {
+            assert!(store.get_chat_summary(chat).unwrap().is_some());
+        }
+        let (survivors, _) = store.query_messages(&hidden, None, 2).unwrap();
+        assert_eq!(survivors.len(), 1);
+        assert_eq!(survivors[0].id.as_ref(), "new");
+
+        store.delete_message(&hidden, "new").unwrap();
+        assert!(store.retire_empty_chat_aliases(&aliases).unwrap());
+        for chat in &aliases {
+            assert!(store.get_chat_summary(chat).unwrap().is_none());
+        }
     }
 
     #[test]

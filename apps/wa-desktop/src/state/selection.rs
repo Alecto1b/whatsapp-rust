@@ -262,10 +262,12 @@ impl AppState {
         };
         self.selection = None;
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::Forward {
+            let targets = draft.targets.clone();
+            let command = FeatureCommand::Forward {
                 sources: draft.sources,
                 targets: draft.targets,
-            });
+            };
+            self.send_new_message(&targets, command);
             return;
         }
         for target in &draft.targets {

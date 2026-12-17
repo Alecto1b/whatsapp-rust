@@ -451,7 +451,7 @@ fn go_to_message_waits_for_the_page_of_a_chat_that_is_not_loaded() {
                 MessageContent::Text("here".to_string()),
             )],
             has_more_local: false,
-            prepend: false,
+            before_ts: None,
         },
     )));
 

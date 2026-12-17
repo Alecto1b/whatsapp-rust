@@ -19,6 +19,7 @@ pub mod group_info;
 pub mod group_members;
 pub mod group_permissions;
 pub mod groups;
+pub mod history_jump;
 pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
@@ -38,6 +39,7 @@ pub mod quote_jump;
 pub mod reactions;
 pub(crate) mod read_receipts;
 pub mod recording;
+mod removals;
 pub mod security_code;
 pub mod selection;
 mod session_end;
@@ -62,10 +64,10 @@ use crate::backend::{BackendHandle, baseline_memory_stats, sample_process_memory
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AccountKind, AppConfig, AttachKind, AuthState, BackendCommand,
     BackendEvent, CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary,
-    CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState,
-    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
-    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
-    ThemeMode, UiMessage, avatar_color_index_for,
+    ClearScope, CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge,
+    MediaDownloadState, MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState,
+    QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem,
+    StatusItem, ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -246,6 +248,7 @@ pub enum Message {
     SetChatTimer(ChatId, crate::backend::api::DisappearingTimer),
     SearchInChatChanged(String),
     SubmitSearchInChat,
+    HistoryJump(history_jump::HistoryJumpAction),
     TogglePinChat(ChatId),
     ToggleMuteChat(ChatId),
     Mute(mute::MuteAction),
@@ -319,6 +322,10 @@ pub struct AppState {
     pub active_chat_id: Option<ChatId>,
     pub messages: Vec<UiMessage>,
     pub has_more_local_messages: bool,
+    /// The timeline stops short of the newest message, after opening an old one.
+    pub has_newer_local_messages: bool,
+    pub date_picker: history_jump::DatePicker,
+    history_nav: history_jump::HistoryNav,
     pub loading_older_messages: bool,
     older_history_deadline: Option<Instant>,
     pub spinner_frame: u8,
@@ -573,6 +580,9 @@ impl AppState {
             active_chat_id: None,
             messages: Vec::new(),
             has_more_local_messages: false,
+            has_newer_local_messages: false,
+            date_picker: history_jump::DatePicker::default(),
+            history_nav: history_jump::HistoryNav::default(),
             loading_older_messages: false,
             older_history_deadline: None,
             spinner_frame: 0,
@@ -996,7 +1006,9 @@ impl AppState {
             }
             Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
             Message::QuoteJump(action) => return self.handle_quote_jump(action),
+            Message::HistoryJump(action) => self.handle_history_jump(action),
             Message::JumpToBottom => {
+                self.return_to_latest();
                 self.scrolled_from_bottom = 0.0;
                 self.flush_pending_reads();
                 return iced::widget::operation::snap_to(
@@ -1262,8 +1274,10 @@ impl AppState {
             std::mem::take(&mut self.messages),
             self.has_more_local_messages,
             self.loading_older_messages,
-        );
+        )
+        .with_newer(self.has_newer_local_messages);
         let result = f(&mut window);
+        self.has_newer_local_messages = window.has_newer();
         let (chat_id, messages, has_more_local, loading_older) = window.into_parts();
         self.active_chat_id = chat_id;
         self.messages = messages;
@@ -1571,7 +1585,11 @@ impl AppState {
         let same_chat = self.active_chat_id.as_ref() == Some(&chat_id);
         self.stop_typing_if_needed();
 
-        if !same_chat {
+        if same_chat {
+            self.show_latest();
+        } else {
+            self.supersede_history();
+            self.forget_latest_reload();
             self.keep_draft();
             self.stash_open_chat();
             self.reset_chat_scoped_features();
@@ -1641,6 +1659,7 @@ impl AppState {
         self.stop_typing_if_needed();
         self.keep_draft();
         self.stash_open_chat();
+        self.supersede_history();
         self.reset_chat_scoped_features();
         self.with_chat_window(|win| win.switch_chat(None));
         self.composer.clear();
@@ -1763,6 +1782,7 @@ impl AppState {
         reply_to: Option<QuotedMessage>,
     ) {
         let (sender_jid, sender_name) = self.self_sender();
+        let reload = self.show_latest_for(std::slice::from_ref(&chat_id));
 
         let is_demo = self.demo_store.is_some();
         let msg_id = if let Some(store) = &mut self.demo_store {
@@ -1829,6 +1849,7 @@ impl AppState {
                 temp_id: msg_id,
             });
         }
+        self.reload_latest(reload);
     }
 
     fn handle_send_reaction(&mut self, message_id: Arc<str>, emoji: String) {
@@ -1918,9 +1939,7 @@ impl AppState {
             return;
         };
 
-        self.with_chat_window(|win| {
-            win.remove_message(&chat_id, message_id.as_ref());
-        });
+        self.drop_message(&chat_id, &message_id);
         self.refresh_local_memory_stats();
 
         if let Some(store) = &mut self.demo_store {
@@ -2205,10 +2224,11 @@ impl AppState {
     }
 
     fn handle_clear_chat(&mut self, chat_id: ChatId) {
-        if self.active_chat_id.as_ref() == Some(&chat_id) {
-            self.with_chat_window(ChatWindow::clear);
-            self.search_in_chat_results.clear();
-        }
+        let scope = ClearScope {
+            through: i64::MAX,
+            keep_starred: false,
+        };
+        self.drop_chat_messages(&chat_id, scope);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview.clear();
             chat.last_message_media_tag = None;
@@ -2549,16 +2569,8 @@ impl AppState {
                 self.media_hub_outdated();
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                self.handle_chat_removed(&chat_id);
                 self.media_hub_outdated();
-                if self.active_chat_id.as_ref() == Some(&chat_id) {
-                    self.handle_close_active_chat();
-                }
-                self.forget_attach_preview(&chat_id);
-                self.drop_draft(&chat_id);
-                self.chats.retain(|c| c.id != chat_id);
-                self.warm.remove(&chat_id);
-                self.recompute_chat_counters();
-                self.refresh_local_memory_stats();
             }
             BackendEvent::MessagesPreloaded(pages) => {
                 for page in pages {
@@ -2569,29 +2581,8 @@ impl AppState {
                 chat_id,
                 messages,
                 has_more_local,
-                prepend,
-            } => {
-                if !prepend {
-                    self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
-                }
-                let loaded = self.with_chat_window(|win| {
-                    win.load_page(&chat_id, messages, has_more_local, prepend)
-                });
-                if loaded {
-                    self.refresh_local_memory_stats();
-                }
-                if loaded && !prepend {
-                    self.report_unread_on_open(chat_id.clone());
-                }
-                if loaded && prepend {
-                    self.continue_quote_jump();
-                } else if loaded {
-                    self.quote_jump_chat_opened();
-                }
-                if loaded {
-                    self.ask_group_sender_photos(&chat_id);
-                }
-            }
+                before_ts,
+            } => self.handle_messages_loaded(chat_id, messages, has_more_local, before_ts),
             BackendEvent::MessageUpserted(msg) => {
                 let incoming = *msg;
                 let chat_id = incoming.chat_id.clone();
@@ -2674,6 +2665,10 @@ impl AppState {
                 server_id,
                 receipt,
             } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    let server_id = Arc::clone(&server_id);
+                    kept.reconcile_optimistic(&chat_id, temp_id.as_ref(), server_id, receipt);
+                }
                 self.with_chat_window(|win| {
                     win.reconcile_optimistic(&chat_id, temp_id.as_ref(), server_id, receipt);
                 });
@@ -2691,6 +2686,9 @@ impl AppState {
                 temp_id,
                 error,
             } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    kept.mark_send_failed(&chat_id, temp_id.as_ref());
+                }
                 self.with_chat_window(|win| {
                     win.mark_send_failed(&chat_id, temp_id.as_ref());
                 });
@@ -2701,10 +2699,7 @@ impl AppState {
                 message_id,
                 receipt,
             } => {
-                let is_newest = self
-                    .messages
-                    .last()
-                    .is_some_and(|m| m.chat_id == chat_id && m.id == message_id);
+                let is_newest = self.is_newest_message(&chat_id, &message_id);
                 self.with_chat_window(|win| {
                     win.patch_receipt(&chat_id, message_id.as_ref(), receipt);
                 });
@@ -2741,9 +2736,23 @@ impl AppState {
                 chat_id,
                 message_id,
             } => {
+                if let Some(kept) = self.warm.get_mut(&chat_id) {
+                    kept.patch_revoke(&chat_id, message_id.as_ref());
+                }
                 self.with_chat_window(|win| {
                     win.patch_revoke(&chat_id, message_id.as_ref());
                 });
+                self.media_hub_outdated();
+            }
+            BackendEvent::MessageRemoved {
+                chat_id,
+                message_id,
+            } => {
+                self.drop_message(&chat_id, &message_id);
+                self.media_hub_outdated();
+            }
+            BackendEvent::ChatCleared { chat_id, scope } => {
+                self.handle_chat_cleared(&chat_id, scope);
                 self.media_hub_outdated();
             }
             BackendEvent::MessageStarred {
@@ -2769,6 +2778,7 @@ impl AppState {
                     self.search_in_chat_results = results;
                 }
             }
+            BackendEvent::History(reply) => self.handle_history_reply(*reply),
             BackendEvent::ChatDetailsLoaded(details) => {
                 let details = *details;
                 if self.active_chat_id.as_ref() == Some(&details.chat_id) {

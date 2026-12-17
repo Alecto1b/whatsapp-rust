@@ -1,5 +1,6 @@
 use super::root;
 use super::test_support::demo_state_with;
+use crate::backend::api::{Arrival, HistoryAnchor, HistoryPage, HistoryReply};
 use crate::backend::audio_devices::fake::FakeCatalog;
 use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
@@ -831,6 +832,70 @@ fn render_parity_snapshots_timeline_cues() {
             size.0, size.1
         ));
         render_png(&state, size, &path).expect("render");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_search_date_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    let history = |state: &mut AppState, reply: HistoryReply| {
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::History(
+            Box::new(reply),
+        ))));
+    };
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let save = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let mut state = sized_demo_state("parity_search_date", theme, true, size);
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
+        save(&state, "search_before_query");
+
+        let _ = state.update(Message::TogglePopup(Popup::DatePicker));
+        let earliest = wacore::time::now_secs() - 45 * 86_400;
+        history(&mut state, HistoryReply::Earliest(Some(earliest)));
+        save(&state, "search_calendar");
+        let _ = state.update(Message::ClosePopup);
+
+        let _ = state.update(Message::SearchInChatChanged("the".to_string()));
+        save(&state, "search_results");
+        let _ = state.update(Message::SearchInChatChanged("zebra".to_string()));
+        save(&state, "search_no_results");
+
+        let messages: Vec<UiMessage> = state
+            .messages
+            .iter()
+            .map(|msg| UiMessage {
+                timestamp: msg.timestamp - 30 * 86_400,
+                ..msg.clone()
+            })
+            .collect();
+        let target = messages.first().map(|msg| Arc::clone(&msg.id));
+        let ticket = state.history_ticket();
+        history(
+            &mut state,
+            HistoryReply::Around {
+                ticket,
+                chat_id: ChatId::from(CHAT_MAYA),
+                anchor: HistoryAnchor::Since(earliest),
+                arrival: Arrival::Highlight,
+                page: target.map(|target| HistoryPage {
+                    target,
+                    messages,
+                    has_older: true,
+                    has_newer: true,
+                }),
+            },
+        );
+        save(&state, "search_after_date_jump");
     }
 }
 

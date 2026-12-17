@@ -23,7 +23,7 @@ const CHAT: &str = "15550100001@s.whatsapp.net";
 /// Each upload waits for the gate opened for its file contents. Message ids are
 /// handed out in order as `srv-1`, `srv-2`, ...
 #[derive(Default)]
-struct GatedUploader {
+pub(super) struct GatedUploader {
     calls: AtomicUsize,
     ids: AtomicUsize,
     gates: Mutex<HashMap<Vec<u8>, oneshot::Receiver<()>>>,
@@ -31,7 +31,7 @@ struct GatedUploader {
 }
 
 impl GatedUploader {
-    fn gate(&self, contents: &[u8]) -> oneshot::Sender<()> {
+    pub(super) fn gate(&self, contents: &[u8]) -> oneshot::Sender<()> {
         let (open, wait) = oneshot::channel();
         self.gates
             .lock()
@@ -75,7 +75,7 @@ impl MediaUploader for GatedUploader {
     }
 }
 
-fn deps(account: &Account, uploader: &Arc<GatedUploader>) -> MediaSendDeps {
+pub(super) fn deps(account: &Account, uploader: &Arc<GatedUploader>) -> MediaSendDeps {
     MediaSendDeps {
         uploader: Arc::clone(uploader) as Arc<dyn MediaUploader>,
         store: account.ctx.store.clone(),
