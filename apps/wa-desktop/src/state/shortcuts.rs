@@ -174,8 +174,14 @@ impl AppState {
                 Task::none()
             }
             Shortcut::NewChat => {
+                // A compact or medium drawer still covers the new-chat panel
+                // after navigation. At narrow widths the panel replaces the chat.
+                let drawer_covers_panel = self.is_right_drawer_overlay()
+                    && !self.is_narrow_single_pane()
+                    && self.right_drawer != RightDrawerMode::Closed;
                 // Do not move focus beneath a dialog (notably the Edit focus scope).
-                if self.has_modal()
+                if drawer_covers_panel
+                    || self.has_modal()
                     || self
                         .active_attach_preview()
                         .is_some_and(|p| p.prompt.is_some())

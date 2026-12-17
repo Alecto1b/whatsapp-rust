@@ -190,3 +190,46 @@ fn new_chat_shortcut_leaves_an_attachment_discard_prompt_in_front() {
     assert_eq!(state.nav_tab, NavTab::Chats);
     assert_eq!(prompt(&state), Some(PreviewPrompt::Discard));
 }
+
+#[test]
+fn new_chat_shortcut_leaves_a_compact_chat_info_overlay_in_front() {
+    use crate::model::RightDrawerMode;
+
+    let mut state = demo_state("keyboard-contact-info-overlay");
+    let _ = state.update(Message::WindowResized(820.0, 720.0));
+    assert!(state.is_right_drawer_overlay());
+    assert!(!state.is_narrow_single_pane());
+    let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+
+    let _ = state.update(
+        from_event(
+            new_chat_key(),
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("documented New Chat shortcut"),
+    );
+    assert_eq!(state.nav_tab, NavTab::Chats);
+    assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+}
+
+#[test]
+fn new_chat_shortcut_keeps_wide_chat_info_as_a_side_by_side_panel() {
+    use crate::model::RightDrawerMode;
+
+    let mut state = demo_state("keyboard-contact-info-side-by-side");
+    let _ = state.update(Message::WindowResized(1440.0, 900.0));
+    assert!(!state.is_right_drawer_overlay());
+    let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+
+    let _ = state.update(
+        from_event(
+            new_chat_key(),
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("documented New Chat shortcut"),
+    );
+    assert_eq!(state.nav_tab, NavTab::NewChat);
+    assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+}
