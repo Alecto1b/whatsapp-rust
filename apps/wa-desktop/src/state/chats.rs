@@ -1,3 +1,8 @@
+mod contact_focus;
+
+pub(super) use contact_focus::contact_tab_event;
+pub(crate) use contact_focus::{CONTACT_FIRST_ID, CONTACT_LAST_ID, CONTACT_PHONE_ID};
+
 use super::calls::{CallsMessage, can_call};
 use super::{AppState, Message};
 use crate::backend::api::{ChatList, ContactEntry, FeatureCommand};
@@ -84,6 +89,9 @@ pub enum ChatsAction {
     ContactFirstNameChanged(String),
     ContactLastNameChanged(String),
     ContactPhoneChanged(String),
+    FocusNewContactField {
+        backwards: bool,
+    },
     ToggleContactSync,
     SubmitContactForm,
     CancelContactForm,
@@ -231,6 +239,7 @@ impl AppState {
             | Popup::MessageMenu(_)
             | Popup::ReactionPicker(_)
             | Popup::Reactions(_)
+            | Popup::CallAudio
             | Popup::MediaHubSort
             | Popup::MediaHubItem(..) => {}
         }
@@ -280,6 +289,9 @@ impl AppState {
             }
             ChatsAction::ContactPhoneChanged(value) => {
                 self.edit_contact_form(|form| form.phone = value);
+            }
+            ChatsAction::FocusNewContactField { backwards } => {
+                return self.focus_new_contact_field(backwards);
             }
             ChatsAction::ToggleContactSync => {
                 self.edit_contact_form(|form| form.sync_to_phone = !form.sync_to_phone);

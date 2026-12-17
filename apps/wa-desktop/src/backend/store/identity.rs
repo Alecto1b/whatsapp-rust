@@ -215,7 +215,10 @@ pub(super) fn retitle_all_tx(conn: &mut SqliteConnection) -> QueryResult<()> {
     chats.iter().try_for_each(|chat| retitle_tx(conn, chat))
 }
 
-fn chats_of_contact_tx(conn: &mut SqliteConnection, jid: &str) -> QueryResult<Vec<String>> {
+pub(super) fn chats_of_contact_tx(
+    conn: &mut SqliteConnection,
+    jid: &str,
+) -> QueryResult<Vec<String>> {
     let lids: Vec<TextRow> =
         sql_query("SELECT lid_jid AS val FROM lid_numbers WHERE pn_jid = ?1 ORDER BY lid_jid")
             .bind::<Text, _>(jid)
@@ -238,7 +241,7 @@ pub(super) fn retitle_contact_chats_tx(conn: &mut SqliteConnection, jid: &str) -
         })
 }
 
-fn phone_jid_tx(conn: &mut SqliteConnection, jid: &str) -> QueryResult<Option<String>> {
+pub(super) fn phone_jid_tx(conn: &mut SqliteConnection, jid: &str) -> QueryResult<Option<String>> {
     if phone_display_from_jid(jid).is_some() {
         return Ok(Some(jid.to_string()));
     }

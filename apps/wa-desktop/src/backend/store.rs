@@ -27,6 +27,7 @@ mod identity;
 mod link_preview;
 mod media_hub;
 mod message_limits;
+mod message_removals;
 mod reactions;
 
 pub use extras::{
@@ -1540,16 +1541,30 @@ impl UiCacheStore {
         .map_err(|e| crate::model::AppError::Database(format!("replace_favorites: {e}")))
     }
 
+    /// Clear the covered rows and report whether a covered star was kept.
     pub fn clear_chat(
         &self,
         chat_id: &ChatId,
         scope: ClearScope,
-    ) -> Result<(), crate::model::AppError> {
+    ) -> Result<bool, crate::model::AppError> {
         // `ClearScope::takes`, in SQL.
         const TAKEN: &str = "chat_jid = ?1 AND timestamp <= ?2 AND NOT (?3 AND is_starred = 1)
              AND NOT (from_me = 1 AND receipt = ?4)";
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            let kept_starred = scope.keep_starred
+                && sql_query(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM messages
+                         WHERE chat_jid = ?1 AND timestamp <= ?2 AND is_starred = 1
+                           AND NOT (from_me = 1 AND receipt = ?3)
+                     ) AS val",
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(scope.through)
+                .bind::<Text, _>(receipt_to_str(ReceiptStatus::Pending))
+                .get_result::<CountRow>(conn)?
+                .val != 0;
             for delete in [
                 format!(
                     "DELETE FROM reactions WHERE chat_jid = ?1
@@ -1574,9 +1589,42 @@ impl UiCacheStore {
             .bind::<Text, _>(chat_id.as_str())
             .bind::<BigInt, _>(scope.through)
             .execute(conn)?;
-            Ok(())
+            Ok(kept_starred)
         })
         .map_err(|e| crate::model::AppError::Database(format!("clear_chat: {e}")))
+    }
+
+    /// Retire the list entries only if every alias is still empty. Check and retire
+    /// under the same writer lock so a just-committed message is never removed.
+    pub(super) fn retire_empty_chat_aliases(
+        &self,
+        aliases: &[ChatId],
+    ) -> Result<bool, crate::model::AppError> {
+        let mut conn = self.conn()?;
+        conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
+            for chat in aliases {
+                let has_messages =
+                    sql_query("SELECT EXISTS (SELECT 1 FROM messages WHERE chat_jid = ?1) AS val")
+                        .bind::<Text, _>(chat.as_str())
+                        .get_result::<CountRow>(conn)?;
+                if has_messages.val != 0 {
+                    return Ok(false);
+                }
+            }
+            for chat in aliases {
+                for stmt in [
+                    "DELETE FROM reactions WHERE chat_jid = ?1",
+                    "DELETE FROM group_participants WHERE group_jid = ?1",
+                    "DELETE FROM chats WHERE jid = ?1",
+                ] {
+                    sql_query(stmt)
+                        .bind::<Text, _>(chat.as_str())
+                        .execute(conn)?;
+                }
+            }
+            Ok(true)
+        })
+        .map_err(|e| crate::model::AppError::Database(format!("retire_empty_chat_aliases: {e}")))
     }
 
     pub fn delete_chat(&self, chat_id: &ChatId) -> Result<(), crate::model::AppError> {
@@ -1686,7 +1734,7 @@ impl UiCacheStore {
         message_id: &str,
         local_path: &Path,
         thumb_path: Option<&Path>,
-    ) -> Result<(), crate::model::AppError> {
+    ) -> Result<bool, crate::model::AppError> {
         let mut conn = self.conn()?;
         conn.immediate_transaction::<_, diesel::result::Error, _>(|conn| {
             let row: Option<MessageRow> = sql_query(
@@ -1700,7 +1748,7 @@ impl UiCacheStore {
             .get_result(conn)
             .optional()?;
             let Some(row) = row else {
-                return Ok(());
+                return Ok(false);
             };
             let mut content = decode_message_content(
                 &row.content_kind,
@@ -1711,10 +1759,20 @@ impl UiCacheStore {
                 ref mut attachment, ..
             } = content
             {
-                attachment.local_path = Some(local_path.to_path_buf());
-                if let Some(tp) = thumb_path {
-                    attachment.thumb_path = Some(tp.to_path_buf());
+                let Some(hash) = attachment.file_sha256.as_deref().filter(|h| h.len() == 32) else {
+                    return Ok(false);
+                };
+                let stem = crate::backend::media_cache::attachment_stem(
+                    chat_id,
+                    message_id,
+                    attachment.kind,
+                    hash,
+                );
+                if local_path.file_stem().and_then(|s| s.to_str()) != Some(stem.as_str()) {
+                    return Ok(false);
                 }
+                attachment.local_path = Some(local_path.to_path_buf());
+                attachment.thumb_path = thumb_path.map(Path::to_path_buf);
                 attachment.download_state = MediaDownloadState::Ready;
                 let (kind, body, json) = encode_message_content(&content);
                 sql_query(
@@ -1727,8 +1785,9 @@ impl UiCacheStore {
                 .bind::<Nullable<Text>, _>(body.as_deref())
                 .bind::<Nullable<Text>, _>(json.as_deref())
                 .execute(conn)?;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         })
         .map_err(|e| crate::model::AppError::Database(format!("update_message_media_paths: {e}")))
     }
@@ -3379,7 +3438,16 @@ mod tests {
         message.content = extract_content_and_context(&proto).0.unwrap();
 
         store.upsert_message(&message, true).unwrap();
-        let local = dir.join("image.png");
+        let path_for = |hash: u8| {
+            let stem = crate::backend::media_cache::attachment_stem(
+                &message.chat_id,
+                &message.id,
+                MediaKind::Image,
+                &[hash; 32],
+            );
+            dir.join(format!("{stem}.png"))
+        };
+        let local = path_for(7);
         let thumb = dir.join("image_thumb.png");
         std::fs::write(&local, b"existing cached image").unwrap();
         std::fs::write(&thumb, b"existing cached thumbnail").unwrap();
@@ -3444,9 +3512,32 @@ mod tests {
         assert!(changed.local_path.is_none());
         assert_eq!(changed.download_state, MediaDownloadState::RemoteAvailable);
 
-        store
-            .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+        // The first transfer can finish after a replacement with the same ID.
+        // Neither its file nor its thumbnail belongs to the new row.
+        assert!(
+            !store
+                .update_message_media_paths(&message.chat_id, &message.id, &local, Some(&thumb))
+                .unwrap()
+        );
+        let replacement = store
+            .get_message_media_attachment(&message.chat_id, &message.id)
+            .unwrap()
             .unwrap();
+        assert!(replacement.local_path.is_none());
+        assert!(replacement.thumb_path.is_none());
+        assert_eq!(
+            replacement.download_state,
+            MediaDownloadState::RemoteAvailable
+        );
+
+        let new_local = path_for(8);
+        assert_ne!(new_local, local);
+        std::fs::write(&new_local, b"replacement").unwrap();
+        assert!(
+            store
+                .update_message_media_paths(&message.chat_id, &message.id, &new_local, None)
+                .unwrap()
+        );
         proto.image_message.as_option_mut().unwrap().view_once = Some(true);
         let (_, published) = store
             .upsert_message_with_cached_media(&message, false, Some(&proto))
@@ -3731,10 +3822,46 @@ mod tests {
             through: i64::MAX,
             keep_starred: true,
         };
-        store.clear_chat(&chat, everything_but_starred).unwrap();
+        assert!(store.clear_chat(&chat, everything_but_starred).unwrap());
         let (remaining, _) = store.query_messages(&chat, None, 10).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id.as_ref(), "id-5");
+    }
+
+    #[test]
+    fn a_message_committed_after_a_scoped_clear_keeps_all_chat_aliases() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let phone = ChatId::new("15550002001@s.whatsapp.net");
+        let hidden = ChatId::new("123456789012340@lid");
+        let aliases = [phone.clone(), hidden.clone()];
+        let scope = ClearScope {
+            through: 10,
+            keep_starred: false,
+        };
+        for chat in &aliases {
+            store
+                .upsert_message(&sample_msg(chat.as_str(), "old", 10, false, "old"), false)
+                .unwrap();
+            store.clear_chat(chat, scope).unwrap();
+        }
+
+        // A worker can commit between applying the removal and retiring the list entry.
+        store
+            .upsert_message(&sample_msg(hidden.as_str(), "new", 11, false, "new"), false)
+            .unwrap();
+        assert!(!store.retire_empty_chat_aliases(&aliases).unwrap());
+        for chat in &aliases {
+            assert!(store.get_chat_summary(chat).unwrap().is_some());
+        }
+        let (survivors, _) = store.query_messages(&hidden, None, 2).unwrap();
+        assert_eq!(survivors.len(), 1);
+        assert_eq!(survivors[0].id.as_ref(), "new");
+
+        store.delete_message(&hidden, "new").unwrap();
+        assert!(store.retire_empty_chat_aliases(&aliases).unwrap());
+        for chat in &aliases {
+            assert!(store.get_chat_summary(chat).unwrap().is_none());
+        }
     }
 
     #[test]

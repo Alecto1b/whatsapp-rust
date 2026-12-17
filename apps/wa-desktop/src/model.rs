@@ -92,6 +92,8 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    /// The microphone and speaker menu of the call card.
+    CallAudio,
     MediaHubSort,
     MediaHubItem(ChatId, Arc<str>),
 }
@@ -157,6 +159,7 @@ pub enum SettingsPage {
     MediaUploadQuality,
     Notifications,
     Shortcuts,
+    AudioDevices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -494,6 +497,14 @@ pub struct QuotedMessage {
     /// Set when the quote comes from another chat, as with a private reply to a group message.
     #[serde(default)]
     pub origin_chat: Option<ChatId>,
+}
+
+/// Someone else reacted live to a stored message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionAlert {
+    pub target: Box<UiMessage>,
+    pub reactor: Arc<str>,
+    pub emoji: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -903,6 +914,11 @@ pub enum BackendEvent {
     LiveMessageReceived {
         message: Box<UiMessage>,
         mentions_me: bool,
+    },
+    LiveReactionReceived(ReactionAlert),
+    /// A local send succeeded. Never emitted by replay, optimistic rows or receipts.
+    OutgoingMessageSent {
+        owner: Arc<str>,
     },
     StatusRemoved(Arc<str>),
     AccountKindLoaded(AccountKind),

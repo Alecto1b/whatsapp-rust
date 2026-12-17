@@ -48,6 +48,7 @@ members = [
     "wacore/noise",
     "waproto",
 ]
+exclude = ["vendor/cosmic-text", "vendor/iced_graphics"]
 default-members = [
     ".",
     "http_clients/ureq-client",
@@ -522,6 +523,20 @@ required-features = ["bench-harness", "sqlite-storage"]
 name = "client_cache_maint"
 harness = false
 required-features = ["bench-harness"]
+
+# Both locked versions panic on some bidirectional text, and cosmic-text takes
+# quadratic time on a line of many paragraphs and shapes every font again for
+# each run holding a character no font has. Each copy differs from upstream
+# only in the fixes. In cosmic-text these are `ShapeLine::build`,
+# `adjust_levels`, `reorder`, the fallback loop in `shape_run`, the new
+# `font/coverage.rs` with its `mod coverage` line in `font/mod.rs`,
+# `FontFallbackIter::no_face_draws`, and in `FontSystem` the
+# `codepoint_mapped_cache` field with its size cap, its clearing in `db_mut`,
+# `no_face_draws` and `some_face_may_map`. In iced_graphics it is the editor
+# caret in `text/editor.rs`. Drop a copy once a usable release has them.
+[patch.crates-io]
+cosmic-text = { path = "vendor/cosmic-text" }
+iced_graphics = { path = "vendor/iced_graphics" }
 
 [profile.release]
 opt-level = 3

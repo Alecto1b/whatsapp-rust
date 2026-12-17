@@ -66,6 +66,7 @@ pub struct Popover<'a> {
     anchor: Anchor,
     width: f32,
     on_right_click: Option<Message>,
+    on_escape: Option<Message>,
     reveal: f32,
 }
 
@@ -82,6 +83,7 @@ pub fn popover<'a>(
         anchor,
         width,
         on_right_click: None,
+        on_escape: None,
         reveal: 1.0,
     }
 }
@@ -110,6 +112,13 @@ impl Popover<'_> {
     pub fn on_right_click(self, message: Message) -> Self {
         Self {
             on_right_click: Some(message),
+            ..self
+        }
+    }
+
+    pub fn on_escape(self, message: Message) -> Self {
+        Self {
+            on_escape: Some(message),
             ..self
         }
     }
@@ -260,6 +269,7 @@ impl Widget<Message, Theme, Renderer> for Popover<'_> {
                 width: self.width,
                 underlay: layout.bounds() + translation,
                 press,
+                on_escape: self.on_escape.clone(),
                 reveal: self.reveal,
             }))),
             (_, [underlay_tree, ..]) => self.underlay.as_widget_mut().overlay(
@@ -287,6 +297,7 @@ struct PopupOverlay<'a, 'b> {
     width: f32,
     underlay: Rectangle,
     press: Vector,
+    on_escape: Option<Message>,
     reveal: f32,
 }
 
@@ -359,7 +370,7 @@ impl overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_> {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
             }) => {
-                shell.publish(Message::ClosePopup);
+                shell.publish(self.on_escape.clone().unwrap_or(Message::ClosePopup));
                 shell.capture_event();
                 return;
             }

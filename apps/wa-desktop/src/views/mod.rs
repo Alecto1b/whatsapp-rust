@@ -1,4 +1,5 @@
 mod account_settings;
+mod audio_devices;
 mod avatar;
 pub mod calls;
 mod channels;
@@ -24,6 +25,7 @@ mod menus;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
+mod notification_settings;
 mod overlays;
 pub mod pairing;
 #[cfg(test)]
@@ -39,6 +41,8 @@ mod spinner;
 mod status_compose;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod text_layout_tests;
 mod video_viewer;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
@@ -107,9 +111,10 @@ pub fn root(state: &AppState) -> Element<'_, Message> {
         .as_deref()
         .map(|message| overlays::toast(mode, message));
 
-    let call = calls::overlay(&state.calls, mode, &state.chats)
-        .map(|card| card.map(Message::Calls))
-        .filter(|_| shell);
+    let call = calls::overlay(&state.calls, mode, &state.chats, || {
+        audio_devices::call_button(state)
+    })
+    .filter(|_| shell);
 
     // The shell stays the first stack layer so opening a modal keeps its scroll positions.
     stack(std::iter::once(base).chain(modals).chain(call).chain(toast))

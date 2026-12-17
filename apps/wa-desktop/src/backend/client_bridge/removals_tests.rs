@@ -329,11 +329,21 @@ fn cleared(delete_starred: bool) -> Event {
 }
 
 fn deleted_for_me_at(address: &str, message_id: &str) -> Event {
+    scoped_delete_for_me(address, message_id, false, None)
+}
+
+fn scoped_delete_for_me(
+    address: &str,
+    message_id: &str,
+    from_me: bool,
+    participant: Option<Jid>,
+) -> Event {
     Event::DeleteMessageForMeUpdate(
         DeleteMessageForMeUpdate::builder()
             .chat_jid(jid(address))
             .message_id(message_id.to_string())
-            .from_me(false)
+            .from_me(from_me)
+            .maybe_participant_jid(participant)
             .timestamp(wacore::time::now_utc())
             .action(Box::default())
             .from_full_sync(false)
@@ -367,7 +377,7 @@ fn chat_deleted(address: &str) -> Event {
 
 #[test]
 fn a_clear_made_on_another_device_leaves_the_open_chat_with_what_the_store_kept() {
-    for (delete_starred, kept) in [(false, vec![STARRED]), (true, Vec::new())] {
+    for delete_starred in [false, true] {
         let mut desk = Desk::open(&format!("remote_clear_{delete_starred}"));
         desk.search();
         desk.settle();
@@ -375,8 +385,107 @@ fn a_clear_made_on_another_device_leaves_the_open_chat_with_what_the_store_kept(
 
         desk.another_device(cleared(delete_starred));
 
-        assert_eq!(desk.shown(), kept, "delete starred: {delete_starred}");
-        assert_eq!(desk.found(), kept, "delete starred: {delete_starred}");
+        assert_eq!(desk.shown(), [STARRED], "delete starred: {delete_starred}");
+        assert_eq!(desk.found(), [STARRED], "delete starred: {delete_starred}");
+        let warned = desk
+            .state
+            .toast_error
+            .as_deref()
+            .is_some_and(|error| error.contains("star times"));
+        assert_eq!(warned, delete_starred);
+    }
+}
+
+#[test]
+fn a_delayed_clear_keeps_messages_starred_after_it_on_both_chat_addresses() {
+    use wacore::types::events::StarUpdate;
+
+    let mut desk = Desk::open_at("late_star_across_addresses", HIDDEN);
+    desk.know_both_addresses();
+    desk.arrive(desk.message("late-star-lid", THROUGH - 1));
+    desk.file_away(CHAT, desk.message("late-star-phone", THROUGH - 1));
+    desk.file_away(CHAT, desk.message("unstarred-phone", THROUGH - 1));
+
+    let cleared_at_time = THROUGH + 2;
+    let starred_at = wacore::time::from_secs(cleared_at_time + 1).unwrap();
+    for (address, message_id) in [(HIDDEN, "late-star-lid"), (CHAT, "late-star-phone")] {
+        let mut action = wa::sync_action_value::StarAction::default();
+        action.starred = Some(true);
+        desk.another_device(Event::StarUpdate(
+            StarUpdate::builder()
+                .chat_jid(jid(address))
+                .message_id(message_id.to_string())
+                .from_me(false)
+                .timestamp(starred_at)
+                .action_timestamp(starred_at)
+                .from_full_sync(false)
+                .action(Box::new(action))
+                .build(),
+        ));
+    }
+
+    desk.another_device(cleared_at(CHAT, true, Some(THROUGH), cleared_at_time));
+
+    assert_eq!(desk.stored_at(HIDDEN), ["late-star-lid", STARRED]);
+    assert_eq!(desk.stored_at(CHAT), ["late-star-phone"]);
+    assert_eq!(desk.shown(), ["late-star-lid", STARRED]);
+    assert!(desk.state.messages.iter().all(|message| message.is_starred));
+    assert!(
+        desk.state
+            .toast_error
+            .as_deref()
+            .is_some_and(|error| error.contains("star times"))
+    );
+}
+
+#[test]
+fn a_removal_without_representable_coverage_preserves_both_addresses_and_the_open_window() {
+    use wa::sync_action_value::{SyncActionMessage, SyncActionMessageRange};
+
+    for kind in ["clear", "delete"] {
+        for shape in ["absent", "empty", "system", "keys"] {
+            let mut desk = Desk::open(&format!("uncertain_remote_{kind}_{shape}"));
+            desk.know_both_addresses();
+            desk.file_away(HIDDEN, desk.message("other-address", THROUGH));
+            desk.arrive(desk.message("later", LATER));
+            let original = desk.stored_at(CHAT);
+            let mut event = if kind == "clear" {
+                cleared_at(CHAT, true, None, LATER + 100)
+            } else {
+                chat_deleted_at(CHAT, None, LATER + 100)
+            };
+            let mut range = SyncActionMessageRange::default();
+            match shape {
+                "absent" | "empty" => {}
+                "system" => {
+                    range.last_message_timestamp = Some(LATER);
+                    range.last_system_message_timestamp = Some(THROUGH);
+                }
+                "keys" => {
+                    range.last_message_timestamp = Some(LATER);
+                    let mut key = wa::MessageKey::default();
+                    key.remote_jid = Some(CHAT.into());
+                    key.id = Some(PLAIN.into());
+                    key.from_me = Some(false);
+                    let mut item = SyncActionMessage::default();
+                    item.key = Some(key).into();
+                    item.timestamp = Some(THROUGH);
+                    range.messages.push(item);
+                }
+                _ => unreachable!(),
+            }
+            let scope = (shape != "absent").then_some(range);
+            match &mut event {
+                Event::ClearChatUpdate(update) => update.action.message_range = scope.into(),
+                Event::DeleteChatUpdate(update) => update.action.message_range = scope.into(),
+                _ => unreachable!(),
+            }
+            desk.another_device(event);
+            assert_eq!(desk.stored_at(CHAT), original, "{kind}/{shape}");
+            assert_eq!(desk.stored_at(HIDDEN), ["other-address"], "{kind}/{shape}");
+            assert_eq!(desk.shown(), [PLAIN, STARRED, "later"], "{kind}/{shape}");
+            assert_eq!(desk.state.active_chat_id.as_ref(), Some(&desk.chat));
+        }
     }
 }
 
@@ -384,7 +493,7 @@ fn a_clear_made_on_another_device_leaves_the_open_chat_with_what_the_store_kept(
 fn a_clear_takes_nothing_newer_than_what_it_covered() {
     let ways = [
         ("range", Some(THROUGH), LATER + 1),
-        ("mutation_time", None, THROUGH),
+        ("range_not_mutation_time", Some(THROUGH), THROUGH - 1),
     ];
     for (way, range, mutated) in ways {
         let mut desk = Desk::open(&format!("remote_clear_bound_{way}"));
@@ -402,8 +511,12 @@ fn a_clear_takes_nothing_newer_than_what_it_covered() {
 
         desk.another_device(cleared_at(CHAT, true, range, mutated));
 
-        assert_eq!(desk.shown(), ["m-3"], "{way}");
-        assert_eq!(desk.state.messages[0].reactions.len(), 1, "{way}");
+        assert_eq!(desk.shown(), [STARRED, "m-3"], "{way}");
+        assert_eq!(
+            desk.state.messages.last().unwrap().reactions.len(),
+            1,
+            "{way}"
+        );
         let chat = desk.account.ctx.store.get_chat_summary(&desk.chat);
         let unread = chat.expect("chat").map(|chat| chat.unread_count);
         assert_eq!(unread, Some(1), "{way}");
@@ -420,8 +533,8 @@ fn messages_still_being_sent_outlive_a_clear_made_elsewhere() {
 
     desk.another_device(cleared(true));
 
-    assert_eq!(desk.shown(), ["temp-1", "up-1"]);
-    assert_eq!(desk.stored(), ["up-1"]);
+    assert_eq!(desk.shown(), [STARRED, "temp-1", "up-1"]);
+    assert_eq!(desk.stored(), [STARRED, "up-1"]);
 }
 
 #[test]
@@ -498,13 +611,13 @@ fn what_another_device_deletes_leaves_the_media_panel_and_the_starred_list() {
 }
 
 #[test]
-fn a_clear_made_elsewhere_empties_the_media_panel_and_the_starred_list() {
-    for (delete_starred, starred) in [(false, vec![STARRED]), (true, Vec::new())] {
+fn a_clear_made_elsewhere_empties_the_media_panel_but_keeps_the_starred_list() {
+    for delete_starred in [false, true] {
         let mut desk = with_listed_messages(&format!("remote_clear_listed_{delete_starred}"));
 
         desk.another_device(cleared(delete_starred));
 
-        assert_eq!(desk.listed(), [vec![], vec![], vec![], starred]);
+        assert_eq!(desk.listed(), [vec![], vec![], vec![], vec![STARRED]]);
     }
 }
 
@@ -521,7 +634,7 @@ fn a_chat_deleted_elsewhere_leaves_the_starred_list() {
 fn a_chat_deleted_elsewhere_keeps_what_it_did_not_cover_under_the_other_address() {
     let ways = [
         ("range", Some(THROUGH), LATER + 1),
-        ("mutation_time", None, THROUGH),
+        ("range_not_mutation_time", Some(THROUGH), THROUGH - 1),
     ];
     for (way, range, mutated) in ways {
         let mut desk = Desk::open(&format!("remote_delete_chat_bound_{way}"));
@@ -669,8 +782,8 @@ fn a_removal_addressed_by_the_other_address_of_a_chat_applies_to_it() {
 
         let mut desk = open("other_address_clear");
         desk.another_device(cleared_at(addressed, true, Some(THROUGH), THROUGH));
-        assert!(desk.shown().is_empty(), "{label}");
-        assert!(desk.stored().is_empty(), "{label}");
+        assert_eq!(desk.shown(), [STARRED], "{label}");
+        assert_eq!(desk.stored(), [STARRED], "{label}");
 
         let mut desk = open("other_address_delete_chat");
         desk.another_device(chat_deleted(addressed));
@@ -709,7 +822,7 @@ fn a_delete_confirmation_closes_once_nothing_selected_is_left() {
 }
 
 #[test]
-fn answers_still_on_the_way_when_another_device_clears_the_chat_list_nothing_old() {
+fn answers_already_in_flight_do_not_restore_cleared_nonstarred_messages() {
     let mut desk = Desk::open("remote_clear_in_flight");
     desk.search();
     let today = crate::timefmt::wall_clock(wacore::time::now_secs()).date();
@@ -720,8 +833,8 @@ fn answers_still_on_the_way_when_another_device_clears_the_chat_list_nothing_old
 
     desk.another_device(cleared(true));
 
-    assert!(desk.shown().is_empty());
-    assert!(desk.found().is_empty());
+    assert_eq!(desk.shown(), [STARRED]);
+    assert_eq!(desk.found(), [STARRED]);
 }
 
 #[test]
@@ -758,4 +871,53 @@ fn a_delete_for_me_made_on_another_device_takes_the_message_off_screen() {
             .as_ref()
             .is_none_or(|selection| selection.ids.is_empty())
     );
+}
+
+#[test]
+fn a_remote_delete_for_me_with_the_wrong_ownership_keeps_the_message() {
+    let mut desk = Desk::open("remote_delete_wrong_ownership");
+    desk.search();
+    desk.serve();
+
+    desk.another_device(scoped_delete_for_me(CHAT, PLAIN, true, None));
+
+    assert_eq!(desk.shown(), [PLAIN, STARRED]);
+    let mut found = desk.found();
+    found.sort_unstable();
+    assert_eq!(found, [PLAIN, STARRED]);
+}
+
+#[test]
+fn a_remote_delete_for_me_without_a_cached_match_does_not_remove_a_visible_message() {
+    let mut desk = Desk::open("remote_delete_no_cached_match");
+    let visible_only = desk.message("only-on-screen", LATER);
+    desk.show(visible_only);
+
+    desk.another_device(deleted_for_me("only-on-screen"));
+
+    assert_eq!(desk.shown(), [PLAIN, STARRED, "only-on-screen"]);
+}
+
+#[test]
+fn a_remote_group_delete_for_me_requires_the_cached_author_or_its_known_alias() {
+    const GROUP: &str = "120363000000001@g.us";
+    const UNRELATED: &str = "15550100099@s.whatsapp.net";
+    let mut desk = Desk::open_at("remote_delete_group_author", GROUP);
+    let message = UiMessage {
+        sender_jid: Arc::from(CHAT),
+        ..desk.state.messages[0].clone()
+    };
+    desk.account
+        .ctx
+        .store
+        .upsert_message(&message, false)
+        .expect("store author");
+
+    for participant in [None, Some(jid(UNRELATED)), Some(jid(HIDDEN))] {
+        desk.another_device(scoped_delete_for_me(GROUP, PLAIN, false, participant));
+        assert_eq!(desk.shown(), [PLAIN, STARRED]);
+    }
+    desk.know_both_addresses();
+    desk.another_device(scoped_delete_for_me(GROUP, PLAIN, false, Some(jid(HIDDEN))));
+    assert_eq!(desk.shown(), [STARRED]);
 }

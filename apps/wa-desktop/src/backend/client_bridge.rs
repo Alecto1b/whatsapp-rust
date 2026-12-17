@@ -1,3 +1,4 @@
+use crate::backend::audio_devices::AudioRouter;
 use crate::backend::bounded_cache_config;
 use crate::backend::calls::{self, CallController};
 use crate::backend::media_cache::MediaCache;
@@ -33,6 +34,7 @@ mod avatars;
 mod dispatch;
 mod history_jump;
 mod inbound;
+mod media_download;
 mod media_hub;
 mod media_job;
 #[cfg(test)]
@@ -42,6 +44,7 @@ mod mute;
 mod names;
 mod older_history;
 mod own_photo;
+mod reaction_alert;
 mod read_receipts;
 mod removals;
 mod send;
@@ -181,9 +184,11 @@ struct BridgeContext {
     active_search: String,
     active_archived: bool,
     calls: Option<CallController>,
+    audio: AudioRouter,
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
     media_sends: tokio::task::JoinSet<()>,
+    media_downloads: media_download::Downloads,
     photo_tasks: avatars::PhotoTasks,
     account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
 }
@@ -191,6 +196,7 @@ struct BridgeContext {
 impl BridgeContext {
     fn new(
         config: AppConfig,
+        audio: AudioRouter,
         store: UiCacheStore,
         media_cache: MediaCache,
         evt_tx: async_channel::Sender<BackendEvent>,
@@ -198,6 +204,7 @@ impl BridgeContext {
     ) -> Self {
         Self {
             config,
+            audio,
             store,
             media_cache,
             http_client: Arc::new(UreqHttpClient::new()),
@@ -214,6 +221,7 @@ impl BridgeContext {
             requested_avatars: Default::default(),
             pending_older_history: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
+            media_downloads: Default::default(),
             photo_tasks: Default::default(),
             account_kind_lookup: tokio::task::JoinSet::new(),
         }
@@ -354,6 +362,7 @@ impl BridgeContext {
                 self.calls = Some(calls::live_controller(
                     client.clone(),
                     &self.config.data_dir,
+                    self.audio.clone(),
                     move |event| {
                         if let Err(err) = events.try_send(BackendEvent::Call(Box::new(event))) {
                             log::warn!("call event dropped: {err}");
@@ -373,6 +382,9 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        for key in self.media_downloads.drain_for_disconnect().await {
+            self.emit(key.failed("Disconnected"));
+        }
         self.account_kind_lookup.shutdown().await;
         if let Some(calls) = self.calls.take() {
             calls.shutdown().await;
@@ -720,6 +732,8 @@ impl BridgeContext {
                             let store = self.store.clone();
                             let cid = chat_id.clone();
                             let tid = Arc::clone(&target_id);
+                            let alert = (inbound::alerts_user(&inbound.info) && !emoji.is_empty())
+                                .then(|| (chat_id.clone(), Arc::clone(&target_id), emoji.clone()));
                             if let Ok(Ok(reactions)) = tokio::task::spawn_blocking(move || {
                                 store.upsert_reaction(
                                     &cid,
@@ -737,6 +751,15 @@ impl BridgeContext {
                                     message_id: target_id,
                                     reactions,
                                 });
+                                if let Some((chat_id, target_id, emoji)) = alert {
+                                    self.alert_reaction(
+                                        chat_id,
+                                        target_id,
+                                        Arc::clone(&sender_name),
+                                        emoji,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         ExtractedProtoAction::Ignore => {}
@@ -1454,6 +1477,7 @@ impl BridgeContext {
                             )
                         })
                         .await;
+                        self.emit(BackendEvent::OutgoingMessageSent { owner: own_jid });
                         self.emit(BackendEvent::MessageSentConfirmed {
                             chat_id: chat_id.clone(),
                             temp_id,
@@ -1655,81 +1679,7 @@ impl BridgeContext {
             BackendCommand::DownloadMedia {
                 chat_id,
                 message_id,
-            } => {
-                let Some(ref client) = self.client else {
-                    self.emit(BackendEvent::MediaFailed {
-                        chat_id,
-                        message_id,
-                        error: "Not connected".to_string(),
-                    });
-                    return true;
-                };
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let mid = message_id.to_string();
-                let attachment = match tokio::task::spawn_blocking(move || {
-                    store.get_message_media_attachment(&cid, &mid)
-                })
-                .await
-                {
-                    Ok(Ok(Some(att))) => att,
-                    Ok(Ok(None)) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: "Attachment metadata not found".to_string(),
-                        });
-                        return true;
-                    }
-                    Ok(Err(err)) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                        return true;
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                        return true;
-                    }
-                };
-
-                match self
-                    .media_cache
-                    .download_attachment(client, &chat_id, message_id.as_ref(), &attachment)
-                    .await
-                {
-                    Ok(downloaded) => {
-                        let store = self.store.clone();
-                        let cid = chat_id.clone();
-                        let mid = Arc::clone(&message_id);
-                        let lp = downloaded.local_path.clone();
-                        let tp = downloaded.thumb_path.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            store.update_message_media_paths(&cid, mid.as_ref(), &lp, tp.as_deref())
-                        })
-                        .await;
-                        self.emit(BackendEvent::MediaReady {
-                            chat_id,
-                            message_id,
-                            local_path: downloaded.local_path,
-                            thumb_path: downloaded.thumb_path,
-                        });
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::MediaFailed {
-                            chat_id,
-                            message_id,
-                            error: err.to_string(),
-                        });
-                    }
-                }
-            }
+            } => self.queue_media_download(chat_id, message_id),
             BackendCommand::MarkChatRead {
                 chat_id,
                 message_ids,
@@ -1907,7 +1857,8 @@ impl BridgeContext {
                     through: i64::MAX,
                     keep_starred: true,
                 };
-                self.clear_cached_chat(&chat_id, everything_but_starred)
+                let _ = self
+                    .clear_cached_chat(&chat_id, everything_but_starred)
                     .await;
                 self.emit_chat_upserted(&chat_id).await;
             }
@@ -2012,13 +1963,14 @@ impl BridgeContext {
 
 pub async fn run_bridge(
     config: AppConfig,
+    audio: AudioRouter,
     store: UiCacheStore,
     media_cache: MediaCache,
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
     let (sdk_evt_tx, sdk_evt_rx) = async_channel::bounded::<Arc<Event>>(256);
-    let mut ctx = BridgeContext::new(config, store, media_cache, evt_tx, sdk_evt_tx);
+    let mut ctx = BridgeContext::new(config, audio, store, media_cache, evt_tx, sdk_evt_tx);
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
         log::warn!("{err}");
@@ -2038,6 +1990,12 @@ pub async fn run_bridge(
                         ctx.shutdown_bot().await;
                         break;
                     }
+                }
+            }
+            event = ctx.media_downloads.next(), if ctx.media_downloads.has_work() => {
+                if let Some(event) = event {
+                    let event = media_download::finish_download(ctx.store.clone(), event).await;
+                    ctx.emit(event);
                 }
             }
             answer = ctx.account_kind_lookup.join_next(), if !ctx.account_kind_lookup.is_empty() => {

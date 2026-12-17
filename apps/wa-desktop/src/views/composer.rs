@@ -97,7 +97,8 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::EmojiPanel).then(|| emoji_panel::view(state, window)),
         Anchor::Above,
         emoji_panel::panel_size(window).width,
-    );
+    )
+    .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
@@ -169,6 +170,15 @@ pub fn editor_binding(
         } else {
             Some(Binding::Enter)
         };
+    }
+    // Leave ordinary text paste in Iced; the app subscription separately checks for images.
+    if press.modifiers == iced::keyboard::Modifiers::COMMAND
+        && press
+            .key
+            .to_latin(press.physical_key)
+            .is_some_and(|key| key.eq_ignore_ascii_case(&'v'))
+    {
+        return Some(Binding::Paste);
     }
     let shortcut = shortcut_for(&press.key, press.physical_key, press.modifiers);
     if shortcut.is_some_and(|shortcut| !shortcut.is_plain()) {
