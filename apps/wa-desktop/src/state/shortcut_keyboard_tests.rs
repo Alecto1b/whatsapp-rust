@@ -1,5 +1,6 @@
 use super::{COMPOSER_ID, EditAction, Message, from_event};
-use crate::model::NavTab;
+use crate::model::{NavTab, RightDrawerMode};
+use crate::state::selection::ForwardAction;
 use crate::theme::UI_FONT;
 use crate::views::test_support::{demo_state, press, send_text};
 use futures::{StreamExt, executor::block_on};
@@ -193,8 +194,6 @@ fn new_chat_shortcut_leaves_an_attachment_discard_prompt_in_front() {
 
 #[test]
 fn new_chat_shortcut_leaves_a_compact_chat_info_overlay_in_front() {
-    use crate::model::RightDrawerMode;
-
     let mut state = demo_state("keyboard-contact-info-overlay");
     let _ = state.update(Message::WindowResized(820.0, 720.0));
     assert!(state.is_right_drawer_overlay());
@@ -215,8 +214,6 @@ fn new_chat_shortcut_leaves_a_compact_chat_info_overlay_in_front() {
 
 #[test]
 fn new_chat_shortcut_keeps_wide_chat_info_as_a_side_by_side_panel() {
-    use crate::model::RightDrawerMode;
-
     let mut state = demo_state("keyboard-contact-info-side-by-side");
     let _ = state.update(Message::WindowResized(1440.0, 900.0));
     assert!(!state.is_right_drawer_overlay());
@@ -232,4 +229,104 @@ fn new_chat_shortcut_keeps_wide_chat_info_as_a_side_by_side_panel() {
     );
     assert_eq!(state.nav_tab, NavTab::NewChat);
     assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+}
+
+fn key_character(value: &str, code: Code, modifiers: Modifiers, typed: bool) -> Event {
+    let key = Key::Character(value.into());
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(code),
+        location: Location::Standard,
+        modifiers,
+        repeat: false,
+        text: typed.then(|| value.into()),
+    })
+}
+
+#[test]
+fn chat_search_shortcut_keeps_keyboard_input_in_the_forward_dialog() {
+    let mut state = demo_state("keyboard-search-behind-forward");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let source = send_text(&mut state, "A forwardable fixture");
+    state.type_draft("Keep this unsent draft.");
+    let focus = state.update(Message::Forward(ForwardAction::Open(vec![source])));
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = DesktopUi::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    apply_widget_tasks(&mut ui, &renderer, focus);
+
+    let shortcuts = [
+        (Modifiers::CTRL | Modifiers::SHIFT, "a"),
+        (Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT, "b"),
+    ];
+    let mut expected = String::new();
+    for (chord, letter) in shortcuts {
+        let key = key_character("f", Code::KeyF, chord, false);
+        let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&key));
+        let cache = ui.into_cache();
+        let focus = state.update(
+            from_event(key, statuses[0], iced::window::Id::unique()).expect("search shortcut"),
+        );
+        assert_eq!(
+            state.right_drawer,
+            RightDrawerMode::Closed,
+            "covered drawer must stay closed"
+        );
+        ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        apply_widget_tasks(&mut ui, &renderer, focus);
+
+        let code = if letter == "a" {
+            Code::KeyA
+        } else {
+            Code::KeyB
+        };
+        let (_, messages) = run_keys(
+            &mut ui,
+            &mut renderer,
+            &[key_character(letter, code, Modifiers::empty(), true)],
+        );
+        expected.push_str(letter);
+        assert!(
+            matches!(messages.as_slice(), [Message::Forward(ForwardAction::QueryChanged(query))] if query == &expected),
+            "keyboard input went outside the forward dialog: {messages:?}"
+        );
+        let cache = ui.into_cache();
+        for message in messages {
+            let _ = state.update(message);
+        }
+        ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    }
+
+    let cache = ui.into_cache();
+    assert_eq!(state.forward.as_ref().unwrap().query, "ab");
+    assert!(state.search_in_chat_query.is_empty());
+    assert_eq!(state.composer.text(), "Keep this unsent draft.");
+
+    // Closing the dialog restores ordinary shortcut routing to the drawer.
+    let _ = state.update(Message::Forward(ForwardAction::Cancel));
+    let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    let key = key_character("f", Code::KeyF, shortcuts[0].0, false);
+    let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&key));
+    let cache = ui.into_cache();
+    let focus = state
+        .update(from_event(key, statuses[0], iced::window::Id::unique()).expect("search shortcut"));
+    assert_eq!(state.right_drawer, RightDrawerMode::SearchInChat);
+    let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    apply_widget_tasks(&mut ui, &renderer, focus);
+    let (_, messages) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &[key_character("c", Code::KeyC, Modifiers::empty(), true)],
+    );
+    assert!(
+        matches!(messages.as_slice(), [Message::SearchInChatChanged(query)] if query == "c"),
+        "ordinary drawer search should receive keyboard input: {messages:?}"
+    );
 }
