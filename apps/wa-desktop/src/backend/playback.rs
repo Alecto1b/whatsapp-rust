@@ -8,7 +8,7 @@ use ringbuf::{HeapProd, HeapRb};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use wacore::time::Instant;
 
@@ -536,15 +536,35 @@ impl AudioOutput for CpalOutput {
     }
 }
 
+pub(super) struct SendToneQueue {
+    sender: mpsc::SyncSender<u64>,
+    generation: Arc<AtomicU64>,
+}
+
+impl SendToneQueue {
+    pub(super) fn enqueue(&self) {
+        let _ = self
+            .sender
+            .try_send(self.generation.load(Ordering::Acquire));
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 /// Keep tone playback separate from voice notes and coalesce bursts of sends.
-pub(super) fn send_tone_worker(router: AudioRouter) -> mpsc::SyncSender<()> {
-    let (tx, rx) = mpsc::sync_channel(1);
+pub(super) fn send_tone_worker(router: AudioRouter) -> SendToneQueue {
+    let (sender, rx) = mpsc::sync_channel(1);
+    let generation = Arc::new(AtomicU64::new(1));
+    let worker_generation = Arc::clone(&generation);
     let started = std::thread::Builder::new()
         .name("wa-send-tone".into())
         .spawn(move || {
             let output = CpalOutput(router);
-            while rx.recv().is_ok() {
-                if let Err(error) = play_send_tone(&output) {
+            while let Ok(ticket) = rx.recv() {
+                let is_current = || worker_generation.load(Ordering::Acquire) == ticket;
+                if let Err(error) = play_send_tone(&output, is_current) {
                     log::debug!("outgoing tone unavailable: {error}");
                 }
                 // Do not replay a backlog after a slow device open.
@@ -554,11 +574,21 @@ pub(super) fn send_tone_worker(router: AudioRouter) -> mpsc::SyncSender<()> {
     if let Err(error) = started {
         log::debug!("outgoing tone thread unavailable: {error}");
     }
-    tx
+    SendToneQueue { sender, generation }
 }
 
-fn play_send_tone(output: &dyn AudioOutput) -> Result<(), PlaybackError> {
+fn play_send_tone(
+    output: &dyn AudioOutput,
+    is_current: impl Fn() -> bool,
+) -> Result<(), PlaybackError> {
+    if !is_current() {
+        return Ok(());
+    }
     let mut sink = output.open()?;
+    // Opening a device may block while the setting or linked account changes.
+    if !is_current() {
+        return Ok(());
+    }
     let channels = sink.channels().count();
     let frames = (sink.sample_rate() as usize * 72 / 1_000).max(1);
     // Original short sine cue, with fade-in/out and quiet amplitude.
@@ -572,7 +602,7 @@ fn play_send_tone(output: &dyn AudioOutput) -> Result<(), PlaybackError> {
         .collect();
     let until = Instant::now() + Duration::from_millis(180);
     let mut consumed = 0;
-    while Instant::now() < until {
+    while is_current() && Instant::now() < until {
         if consumed < pcm.len() {
             consumed += sink.write(&pcm[consumed..]);
         }
@@ -790,6 +820,65 @@ mod tests {
                 Some(event)
             })
             .collect()
+    }
+
+    #[test]
+    fn invalidated_send_cue_never_opens_output_or_writes_after_an_open_race() {
+        struct DisablingOutput {
+            epoch: Arc<AtomicU64>,
+            opens: AtomicU64,
+        }
+
+        impl AudioOutput for DisablingOutput {
+            fn open(&self) -> Result<Box<dyn AudioSink>, PlaybackError> {
+                self.opens.fetch_add(1, Ordering::Relaxed);
+                self.epoch.fetch_add(1, Ordering::AcqRel);
+                Ok(Box::new(SilentUntilCancelled))
+            }
+        }
+
+        struct SilentUntilCancelled;
+        impl AudioSink for SilentUntilCancelled {
+            fn sample_rate(&self) -> u32 {
+                FAKE_RATE
+            }
+
+            fn write(&mut self, _: &[i16]) -> usize {
+                panic!("stale cue reached the audio sink");
+            }
+
+            fn queued(&self) -> usize {
+                0
+            }
+        }
+
+        let (sender, tickets) = mpsc::sync_channel(1);
+        let generation = Arc::new(AtomicU64::new(1));
+        let queue = SendToneQueue {
+            sender,
+            generation: Arc::clone(&generation),
+        };
+        let output = DisablingOutput {
+            epoch: generation,
+            opens: AtomicU64::new(0),
+        };
+        queue.enqueue();
+        queue.invalidate();
+        let queued_before_disable = tickets.recv().unwrap();
+        assert_eq!(queued_before_disable, 1);
+        play_send_tone(&output, || {
+            output.epoch.load(Ordering::Acquire) == queued_before_disable
+        })
+        .unwrap();
+        assert_eq!(output.opens.load(Ordering::Relaxed), 0);
+
+        queue.enqueue();
+        let queued_before_open = tickets.recv().unwrap();
+        play_send_tone(&output, || {
+            output.epoch.load(Ordering::Acquire) == queued_before_open
+        })
+        .unwrap();
+        assert_eq!(output.opens.load(Ordering::Relaxed), 1);
     }
 
     #[test]

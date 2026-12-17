@@ -18,6 +18,7 @@ const MESSAGE_SOUND: &str = "message-new-instant";
 pub trait Notifier: Send + Sync {
     fn show(&self, request: NotificationRequest);
     fn play_send_tone(&self) {}
+    fn invalidate_send_tones(&self) {}
     fn close_chat(&self, chat_id: &ChatId);
     fn clicks(&self) -> async_channel::Receiver<ChatId>;
 }
@@ -41,7 +42,7 @@ enum Command {
 
 pub struct SystemNotifier {
     commands: async_channel::Sender<Command>,
-    send_tones: std::sync::mpsc::SyncSender<()>,
+    send_tones: playback::SendToneQueue,
     clicks: async_channel::Receiver<ChatId>,
 }
 
@@ -69,7 +70,11 @@ impl Notifier for SystemNotifier {
     }
 
     fn play_send_tone(&self) {
-        let _ = self.send_tones.try_send(());
+        self.send_tones.enqueue();
+    }
+
+    fn invalidate_send_tones(&self) {
+        self.send_tones.invalidate();
     }
 
     fn close_chat(&self, chat_id: &ChatId) {

@@ -2379,6 +2379,7 @@ impl AppState {
     }
 
     fn handle_logout(&mut self) {
+        self.notifier.invalidate_send_tones();
         self.handle_close_active_chat();
         self.stop_playback();
         self.played_notes.clear();
@@ -2445,6 +2446,13 @@ impl AppState {
     fn handle_backend_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::AuthChanged(auth) => {
+                if let AuthState::Connected {
+                    self_jid: current, ..
+                } = &self.auth
+                    && !matches!(&auth, AuthState::Connected { self_jid: next, .. } if current == next)
+                {
+                    self.notifier.invalidate_send_tones();
+                }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
                 if let AuthState::Connected {

@@ -6,6 +6,8 @@ use iced::Task;
 use std::borrow::Cow;
 use std::time::Duration;
 
+pub const NEW_CHAT_SEARCH_ID: &str = "new-chat-search";
+
 const MIN_NUMBER_DIGITS: usize = 7;
 const MAX_NUMBER_DIGITS: usize = 15;
 /// Each lookup asks WhatsApp about a number, so only the one the user stops at is checked.
