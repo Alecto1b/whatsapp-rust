@@ -72,7 +72,7 @@ fn new_chat_shortcut_routes_typing_and_ime_to_search_not_the_open_draft() {
     );
     ui.operate(&renderer, &mut focusable::focus(COMPOSER_ID.into()));
     let event = new_chat_key();
-    let (statuses, _) = run_keys(&mut ui, &mut renderer, &[event.clone()]);
+    let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
     let cache = ui.into_cache();
     let task = state.update(
         from_event(event, statuses[0], iced::window::Id::unique())
@@ -114,7 +114,7 @@ fn new_chat_shortcut_routes_typing_and_ime_to_search_not_the_open_draft() {
         &press(Named::Enter, Modifiers::empty()),
     );
     let [escape] = press(Named::Escape, Modifiers::empty());
-    let (escaped, _) = run_keys(&mut ui, &mut renderer, &[escape.clone()]);
+    let (escaped, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&escape));
     drop(ui);
 
     for message in typed.into_iter().chain(ime).chain(enter) {
