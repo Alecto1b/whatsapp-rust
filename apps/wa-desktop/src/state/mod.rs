@@ -1170,6 +1170,9 @@ impl AppState {
             );
         }
         subs.push(iced::event::listen_with(shortcuts::from_event));
+        if self.new_contact_field_navigation() {
+            subs.push(iced::event::listen_with(chats::contact_tab_event));
+        }
         subs.extend(self.desktop_subscriptions());
         subs.extend(self.call_ticks());
         subs.extend(self.audio_device_subscriptions());
