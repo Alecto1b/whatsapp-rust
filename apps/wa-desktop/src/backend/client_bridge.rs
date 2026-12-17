@@ -1508,6 +1508,7 @@ impl BridgeContext {
                             )
                         })
                         .await;
+                        self.emit(BackendEvent::OutgoingMessageSent { owner: own_jid });
                         self.emit(BackendEvent::MessageSentConfirmed {
                             chat_id: chat_id.clone(),
                             temp_id,

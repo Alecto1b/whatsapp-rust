@@ -523,15 +523,15 @@ impl AppState {
             played_notes: HashSet::new(),
             resume_positions: HashMap::new(),
             playback_engine: PlaybackEngine::system(audio.router().clone()),
-            audio,
             video: None,
             video_decoder: VideoDecoder::default(),
             video_sessions: 0,
             launcher: Arc::new(SystemLauncher),
             notifier: match config.demo_mode {
-                DemoMode::Live => Arc::new(SystemNotifier::spawn()),
+                DemoMode::Live => Arc::new(SystemNotifier::spawn(audio.router().clone())),
                 DemoMode::DemoChats | DemoMode::DemoPairing => Arc::new(NoopNotifier),
             },
+            audio,
             window_focused: true,
             desktop: desktop::DesktopShell::default(),
             pending_reads: read_receipts::PendingReads::default(),
@@ -2382,6 +2382,7 @@ impl AppState {
     }
 
     fn handle_logout(&mut self) {
+        self.notifier.invalidate_send_tones();
         self.handle_close_active_chat();
         self.stop_playback();
         self.played_notes.clear();
@@ -2448,6 +2449,13 @@ impl AppState {
     fn handle_backend_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::AuthChanged(auth) => {
+                if let AuthState::Connected {
+                    self_jid: current, ..
+                } = &self.auth
+                    && !matches!(&auth, AuthState::Connected { self_jid: next, .. } if current == next)
+                {
+                    self.notifier.invalidate_send_tones();
+                }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
                 if let AuthState::Connected {
@@ -2619,6 +2627,13 @@ impl AppState {
                 self.notify_incoming(&message);
             }
             BackendEvent::LiveReactionReceived(reaction) => self.notify_reaction(&reaction),
+            BackendEvent::OutgoingMessageSent { owner } => {
+                if self.account.notifications.outgoing_sounds
+                    && matches!(&self.auth, AuthState::Connected { self_jid, .. } if *self_jid == owner)
+                {
+                    self.notifier.play_send_tone();
+                }
+            }
             BackendEvent::AccountKindLoaded(kind) => self.account_kind = kind,
             BackendEvent::AccountRemoved => self.forget_account(),
             BackendEvent::StatusRemoved(status_id) => {

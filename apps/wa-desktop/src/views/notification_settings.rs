@@ -74,16 +74,28 @@ pub(super) fn page<'a>(state: &AppState) -> Element<'a, Message> {
             },
         },
     ];
-    let tones = [Choice {
-        title: "Incoming sounds",
-        detail: Some("Play sounds for incoming messages"),
-        checked: prefs.sounds,
-        enabled: true,
-        changed: NotificationPrefs {
-            sounds: !prefs.sounds,
-            ..prefs
+    let tones = [
+        Choice {
+            title: "Incoming sounds",
+            detail: Some("Play sounds for incoming messages"),
+            checked: prefs.sounds,
+            enabled: true,
+            changed: NotificationPrefs {
+                sounds: !prefs.sounds,
+                ..prefs
+            },
         },
-    }];
+        Choice {
+            title: "Outgoing sounds",
+            detail: Some("Play sounds for outgoing messages"),
+            checked: prefs.outgoing_sounds,
+            enabled: true,
+            changed: NotificationPrefs {
+                outgoing_sounds: !prefs.outgoing_sounds,
+                ..prefs
+            },
+        },
+    ];
     column![
         section(mode, "Messages", messages),
         section(mode, "Calls", calls),
@@ -173,6 +185,8 @@ mod tests {
             "Notification tones",
             "Incoming sounds",
             "Play sounds for incoming messages",
+            "Outgoing sounds",
+            "Play sounds for outgoing messages",
         ] {
             assert!(shows(&state, label), "{label}");
         }
@@ -191,6 +205,21 @@ mod tests {
             changed.as_slice(),
             [Message::Account(AccountAction::SetNotifications(prefs))]
                 if *prefs == NotificationPrefs { reactions: false, ..NotificationPrefs::default() }
+        ));
+    }
+
+    #[test]
+    fn outgoing_tones_can_be_enabled_independently_of_incoming_alerts() {
+        let (mut state, _) = test_state("notification_settings_outgoing");
+        state.account.notifications.messages = false;
+        state.account.notifications.sounds = false;
+        let mut ui = iced_test::simulator(page(&state));
+        ui.click("Outgoing sounds").expect("outgoing option");
+        let changed: Vec<_> = ui.into_messages().collect();
+        assert!(matches!(
+            changed.as_slice(),
+            [Message::Account(AccountAction::SetNotifications(prefs))]
+                if *prefs == NotificationPrefs { outgoing_sounds: true, ..state.account.notifications }
         ));
     }
 
