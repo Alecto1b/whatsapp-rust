@@ -14,6 +14,7 @@ use crate::model::{ChatId, MediaDownloadState, MediaKind, MessageContent, UiMess
 pub enum ViewerSource {
     Chat,
     Library,
+    Hub,
 }
 
 #[derive(Debug, Clone)]
@@ -110,8 +111,8 @@ fn shown(message: &UiMessage) -> Option<Shown> {
     }
     match attachment.kind {
         MediaKind::Image => on_disk(attachment.local_path.as_deref())
-            .or_else(|| on_disk(attachment.thumb_path.as_deref()))
-            .map(|path| Shown::Photo(path.to_path_buf())),
+            .map(|path| Shown::Photo(path.to_path_buf()))
+            .or_else(|| on_disk(attachment.thumb_path.as_deref()).map(|_| Shown::PhotoPending)),
         MediaKind::Video => Some(Shown::Video {
             poster: on_disk(attachment.thumb_path.as_deref()).map(Path::to_path_buf),
         }),
@@ -166,15 +167,16 @@ impl AppState {
     pub(super) fn handle_media_viewer(&mut self, action: ViewerAction) -> Task<Message> {
         match action {
             ViewerAction::Open { message_id, source } => {
-                let messages = match source {
-                    ViewerSource::Chat => self.messages.as_slice(),
-                    ViewerSource::Library => self
-                        .library
-                        .media_index
-                        .as_ref()
-                        .map_or(&[][..], |index| index.media.as_slice()),
+                let items = match source {
+                    ViewerSource::Chat => viewable(&self.messages),
+                    ViewerSource::Library => viewable(
+                        self.library
+                            .media_index
+                            .as_ref()
+                            .map_or(&[][..], |index| index.media.as_slice()),
+                    ),
+                    ViewerSource::Hub => viewable(&self.hub_media_messages()),
                 };
-                let items = viewable(messages);
                 let opened = items.iter().position(|item| {
                     item.message
                         .as_ref()

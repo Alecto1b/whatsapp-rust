@@ -1,4 +1,4 @@
-use super::preferences::{NotificationPrefs, Preferences};
+use super::preferences::{ChatPrefs, NotificationPrefs, Preferences};
 use super::{AppState, Message};
 use crate::backend::api::{
     BlockedContact, DisappearingTimer, FeatureCommand, PrivacyCategory, PrivacyValue,
@@ -13,6 +13,7 @@ pub struct AccountState {
     pub blocked: Vec<BlockedContact>,
     pub default_timer: DisappearingTimer,
     pub notifications: NotificationPrefs,
+    pub chats: ChatPrefs,
     pub profile_photo: Option<PathBuf>,
     pub view_once_intro_seen: bool,
 }
@@ -73,8 +74,11 @@ impl AppState {
             SettingsPage::Root
             | SettingsPage::Profile
             | SettingsPage::Account
+            | SettingsPage::Chats
+            | SettingsPage::MediaUploadQuality
             | SettingsPage::Notifications
-            | SettingsPage::Shortcuts => {}
+            | SettingsPage::Shortcuts
+            | SettingsPage::AudioDevices => {}
         }
     }
 
@@ -115,6 +119,9 @@ impl AppState {
                 }
             }
             AccountAction::SetNotifications(notifications) => {
+                if self.account.notifications.outgoing_sounds != notifications.outgoing_sounds {
+                    self.notifier.invalidate_send_tones();
+                }
                 self.account.notifications = notifications;
                 self.save_preferences();
             }
@@ -167,6 +174,7 @@ impl AppState {
             default_timer: self.account.default_timer,
             reduce_motion: self.motion.preference(),
             view_once_intro_seen: self.account.view_once_intro_seen,
+            chats: self.account.chats,
         };
         if let Err(err) = preferences.save(&self.config.data_dir) {
             self.toast_error = Some(err.to_string());

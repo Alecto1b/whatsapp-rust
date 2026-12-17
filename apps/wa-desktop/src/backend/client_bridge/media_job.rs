@@ -223,7 +223,7 @@ async fn deliver(
     );
     let store = deps.store.clone();
     let stored = pending.clone();
-    let summary = off_thread(move || store.upsert_message(&stored, false))
+    let summary = off_thread(move || store.upsert_sent_message(&stored))
         .await
         .map_err(before_rename)?;
     if job.temp_id != message_id {
@@ -263,6 +263,9 @@ async fn deliver(
         ReceiptStatus::Sent,
     );
     message.receipt = record_sent(deps, message.clone(), sent.message, sent.audience).await;
+    deps.emit(BackendEvent::OutgoingMessageSent {
+        owner: Arc::clone(&deps.own_jid),
+    });
     deps.emit(BackendEvent::MessageUpserted(Box::new(message)));
     Ok(())
 }

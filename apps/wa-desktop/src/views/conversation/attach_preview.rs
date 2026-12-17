@@ -343,7 +343,7 @@ fn caption_row<'a>(state: &'a AppState, item: &'a PreviewItem) -> Element<'a, Me
             .padding(Padding::ZERO.right(CAPTION_EMOJI_INSET)),
     ])
     .width(Length::Fixed(width));
-    let content: Element<'a, Message> = if item.can_view_once() {
+    let content: Element<'a, Message> = if state.active_preview_item_can_view_once(item) {
         row![
             field,
             space::horizontal(),
@@ -354,7 +354,7 @@ fn caption_row<'a>(state: &'a AppState, item: &'a PreviewItem) -> Element<'a, Me
     } else {
         field.into()
     };
-    container(container(content).width(Length::Fixed(DOCUMENT_CAPTION_WIDTH)))
+    container(container(content).center_x(Length::Fixed(DOCUMENT_CAPTION_WIDTH)))
         .width(Length::Fill)
         .center_x(Length::Fill)
         .padding(Padding::from([CAPTION_ROW_PADDING, 0.0]))

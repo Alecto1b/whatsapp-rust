@@ -160,6 +160,7 @@ pub struct MediaCache {
     thumbs_dir: PathBuf,
     avatars_dir: PathBuf,
     lru: Arc<Mutex<MediaImageLru>>,
+    attachment_writer: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +188,7 @@ impl MediaCache {
             thumbs_dir,
             avatars_dir,
             lru: Arc::new(Mutex::new(MediaImageLru::new(MEDIA_LRU_BUDGET_BYTES))),
+            attachment_writer: Default::default(),
         })
     }
 
@@ -239,12 +241,20 @@ impl MediaCache {
         message_id: &str,
         attachment: &MediaAttachment,
     ) -> Result<DownloadedMedia, AppError> {
+        // This cache provides persistent paths for Downloads and Forward only.
+        if attachment.view_once {
+            return Err(AppError::Media("View Once media cannot be cached".into()));
+        }
+        // Manual Downloads and Forward share the same final and partial
+        // filenames. Serialize them before testing or updating the cache.
+        let _writer = self.attachment_writer.lock().await;
         let ext = extension_for_mime(&attachment.mime_type, attachment.kind);
-        let safe_stem = format!(
-            "{}_{}",
-            sanitize_key(chat_id.as_str()),
-            sanitize_key(message_id)
-        );
+        let hash = attachment
+            .file_sha256
+            .as_deref()
+            .filter(|hash| hash.len() == 32)
+            .ok_or_else(|| AppError::Media("Invalid attachment SHA-256".into()))?;
+        let safe_stem = attachment_stem(chat_id, message_id, attachment.kind, hash);
         let final_path = self.files_dir.join(format!("{safe_stem}.{ext}"));
 
         if !final_path.exists() {
@@ -286,7 +296,7 @@ impl MediaCache {
             let dst = thumb_dest.clone();
             let key = MediaCacheKey::ChatPreview {
                 chat_id: chat_id.clone(),
-                message_id: Arc::from(message_id),
+                message_id: Arc::from(safe_stem.as_str()),
             };
             let lru = Arc::clone(&self.lru);
             match tokio::task::spawn_blocking(move || {
@@ -468,6 +478,27 @@ fn downscale_bytes_to_png(
     Ok((w, h, rgba.into_raw()))
 }
 
+/// Originals, partial files and previews must not alias a replacement that
+/// reused a message ID. The store checks this same identity before publishing.
+pub(super) fn attachment_stem(
+    chat_id: &ChatId,
+    message_id: &str,
+    kind: MediaKind,
+    hash: &[u8],
+) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    digest.update(chat_id.as_str().as_bytes());
+    digest.update([0]);
+    digest.update(message_id.as_bytes());
+    digest.update([0]);
+    digest.update(kind.label().as_bytes());
+    digest.update(hash);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize())
+}
+
 fn sanitize_key(raw: &str) -> String {
     raw.chars()
         .map(|c| {
@@ -508,6 +539,55 @@ fn extension_for_mime(mime: &str, kind: MediaKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_cache_never_returns_view_once_media() {
+        use crate::backend::client_bridge::local_attachment;
+        use crate::backend::test_support::temp_dir;
+        use crate::model::SendAs;
+        use whatsapp_rust::bot::Bot;
+        use whatsapp_rust::http::UreqHttpClient;
+        use whatsapp_rust::store::SqliteStore;
+        use whatsapp_rust::transport::TokioWebSocketTransportFactory;
+
+        let dir = temp_dir("persistent-view-once");
+        let cache = MediaCache::new(&dir).expect("media cache");
+        let database = dir.join("offline.sqlite");
+        let store = SqliteStore::open(database.to_str().expect("database path"))
+            .await
+            .expect("offline store");
+        let bot = Bot::builder()
+            .with_backend(store)
+            .with_transport_factory(TokioWebSocketTransportFactory::new())
+            .with_http_client(UreqHttpClient::new())
+            .build()
+            .await
+            .expect("offline bot");
+        let client = bot.client();
+
+        let chat = ChatId::new("15550100001@s.whatsapp.net");
+        let id = "synthetic-video";
+        let mut attachment = local_attachment(Path::new("sample.mp4"), SendAs::Detect, None);
+        assert_eq!(attachment.kind, MediaKind::Video);
+        let hash = [7; 32];
+        attachment.file_sha256 = Some(hash.to_vec());
+        let stem = attachment_stem(&chat, id, attachment.kind, &hash);
+        let extension = extension_for_mime(&attachment.mime_type, attachment.kind);
+        let cached = cache.files_dir.join(format!("{stem}.{extension}"));
+        // Both calls exercise a cache hit; the bot is never started.
+        std::fs::write(&cached, b"synthetic local fixture").expect("cached fixture");
+
+        let ordinary = cache
+            .download_attachment(&client, &chat, id, &attachment)
+            .await
+            .expect("ordinary media still uses the cache");
+        assert_eq!(ordinary.local_path, cached);
+        attachment.view_once = true;
+        assert!(matches!(
+            cache.download_attachment(&client, &chat, id, &attachment).await,
+            Err(AppError::Media(ref reason)) if reason == "View Once media cannot be cached"
+        ));
+    }
 
     #[test]
     fn lru_enforces_eight_mib_budget_and_evicts_oldest() {

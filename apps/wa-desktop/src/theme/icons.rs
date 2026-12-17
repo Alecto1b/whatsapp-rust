@@ -73,9 +73,14 @@ pub enum Icon {
     Key,
     FileShape,
     Person,
+    ArrowForward,
+    InviteLink,
     ViewOnce,
     ViewOnceFilled,
     ViewOnceOpened,
+    MediaLibrary,
+    Sort,
+    Link,
 }
 
 impl Icon {
@@ -148,9 +153,14 @@ impl Icon {
         Self::Key,
         Self::FileShape,
         Self::Person,
+        Self::ArrowForward,
+        Self::InviteLink,
         Self::ViewOnce,
         Self::ViewOnceFilled,
         Self::ViewOnceOpened,
+        Self::MediaLibrary,
+        Self::Sort,
+        Self::Link,
     ];
 
     pub const fn svg_bytes(self) -> &'static [u8] {
@@ -223,9 +233,14 @@ impl Icon {
             Self::Key => SVG_KEY,
             Self::FileShape => SVG_FILE_SHAPE,
             Self::Person => SVG_PERSON,
+            Self::ArrowForward => SVG_ARROW_FORWARD,
+            Self::InviteLink => SVG_INVITE_LINK,
             Self::ViewOnce => SVG_VIEW_ONCE,
             Self::ViewOnceFilled => SVG_VIEW_ONCE_FILLED,
             Self::ViewOnceOpened => SVG_VIEW_ONCE_OPENED,
+            Self::MediaLibrary => SVG_MEDIA_LIBRARY,
+            Self::Sort => SVG_SORT,
+            Self::Link => SVG_LINK,
         }
     }
 
@@ -331,6 +346,15 @@ const SVG_AUDIO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const SVG_DOCUMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h6"/></svg>"##;
 
 const SVG_FILE_SHAPE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4.5 0H14v6a2 2 0 0 0 2 2h6v13.5a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 21.5v-19A2.5 2.5 0 0 1 4.5 0z" fill="#FFFFFF"/><path d="M15 0l7 7h-5.5A1.5 1.5 0 0 1 15 5.5z" fill="#FFFFFF" fill-opacity="0.6"/></svg>"##;
+
+const SVG_INVITE_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M7 17a4.82 4.82 0 0 1-3.54-1.46A4.82 4.82 0 0 1 2 12c0-1.38.49-2.56 1.46-3.54A4.82 4.82 0 0 1 7 7h3c.28 0 .52.1.71.29.2.19.29.43.29.71 0 .28-.1.52-.29.71A.94.94 0 0 1 10 9H7c-.83 0-1.54.3-2.13.88A2.9 2.9 0 0 0 4 12c0 .83.3 1.54.88 2.13.58.58 1.29.87 2.12.87h3c.28 0 .52.1.71.29.2.19.29.43.29.71 0 .28-.1.52-.29.71A.94.94 0 0 1 10 17H7Zm2-4a.97.97 0 0 1-.71-.29A.97.97 0 0 1 8 12c0-.28.1-.52.29-.71.19-.2.43-.29.71-.29h6c.28 0 .52.1.71.29.2.19.29.43.29.71 0 .28-.1.52-.29.71A.94.94 0 0 1 15 13H9Zm5 4a.97.97 0 0 1-.71-.29A.97.97 0 0 1 13 16c0-.28.1-.52.29-.71.19-.2.43-.29.71-.29h3c.83 0 1.54-.3 2.13-.88.58-.58.87-1.29.87-2.12 0-.83-.3-1.54-.88-2.13A2.9 2.9 0 0 0 17 9h-3a.97.97 0 0 1-.71-.29A.97.97 0 0 1 13 8c0-.28.1-.52.29-.71.19-.2.43-.29.71-.29h3c1.38 0 2.56.49 3.54 1.46A4.82 4.82 0 0 1 22 12c0 1.38-.49 2.56-1.46 3.54A4.82 4.82 0 0 1 17 17h-3Z"/></svg>"##;
+const SVG_ARROW_FORWARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>"##;
+
+const SVG_MEDIA_LIBRARY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M13.25 12.5 12.1 11a.48.48 0 0 0-.4-.2c-.17 0-.3.07-.4.2l-1.68 2.2a.47.47 0 0 0-.06.53c.1.18.25.27.46.27h7.96c.21 0 .37-.1.46-.28.09-.18.07-.35-.07-.52l-2.42-3.17a.48.48 0 0 0-.4-.2c-.17 0-.3.06-.4.2l-1.9 2.47ZM8 18c-.55 0-1.02-.2-1.41-.59-.4-.39-.59-.86-.59-1.41V4c0-.55.2-1.02.59-1.41C6.98 2.19 7.45 2 8 2h12c.55 0 1.02.2 1.41.59.4.39.59.86.59 1.41v12c0 .55-.2 1.02-.59 1.41-.39.4-.86.59-1.41.59H8Zm0-2h12V4H8v12Zm-4 6c-.55 0-1.02-.2-1.41-.59-.4-.39-.59-.86-.59-1.41V7c0-.28.1-.52.29-.71.19-.2.43-.29.71-.29.28 0 .52.1.71.29.2.19.29.43.29.71v13h13c.28 0 .52.1.71.29.2.19.29.43.29.71 0 .28-.1.52-.29.71A.94.94 0 0 1 17 22H4Z"/></svg>"##;
+
+const SVG_SORT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M7 12h10M10 17h4"/></svg>"##;
+
+const SVG_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3A4 4 0 0 0 11 18.66l1-1"/></svg>"##;
 
 const SVG_PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1z"/></svg>"##;
 

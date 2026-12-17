@@ -266,6 +266,42 @@ fn an_album_opens_on_a_cold_photo_keeps_its_order_and_refreshes_in_place() {
 }
 
 #[test]
+fn an_album_thumbnail_is_not_a_downloaded_photo() {
+    let mut state = chat_with_photos("viewer-preview-only");
+    let dir = temp_dir("viewer-preview-only-files");
+    let template = state.messages[0].clone();
+    let original = dir.join("original.png");
+    let thumb = photo(&dir, "thumb.png");
+    let mut message = photo_message(&template, "preview-only", &original);
+    let MessageContent::Media { attachment, .. } = &mut message.content else {
+        panic!("a photo message");
+    };
+    attachment.local_path = None;
+    attachment.thumb_path = Some(thumb.clone());
+    attachment.download_state = crate::model::MediaDownloadState::RemoteAvailable;
+    state.messages.push(message);
+    act(
+        &mut state,
+        ViewerAction::OpenAlbum {
+            message_ids: ["preview-only", "two"].map(Arc::from).to_vec(),
+        },
+    );
+    let item = state.media_viewer.as_ref().unwrap().current().unwrap();
+    assert_eq!(
+        item.saved_file(),
+        None,
+        "never save a thumbnail as the original"
+    );
+    assert!(matches!(item.shown, super::Shown::PhotoPending));
+
+    let original = photo(&dir, "original.png");
+    state.patch_viewer_media_ready(&template.chat_id, "preview-only", &original, Some(&thumb));
+    let item = state.media_viewer.as_ref().unwrap().current().unwrap();
+    assert_eq!(item.saved_file(), Some(original.as_path()));
+    assert_eq!(shown(&state), Some("preview-only"));
+}
+
+#[test]
 fn a_view_once_item_with_a_cached_file_is_excluded_from_album_navigation() {
     let mut state = chat_with_photos("album-view-once");
     let private = state
@@ -288,4 +324,56 @@ fn a_view_once_item_with_a_cached_file_is_excluded_from_album_navigation() {
     assert_eq!(shown(&state), Some("one"));
     act(&mut state, ViewerAction::Step(1));
     assert_eq!(shown(&state), Some("three"));
+}
+
+#[test]
+fn manual_download_can_retry_when_command_receiver_is_closed() {
+    use crate::backend::BackendHandle;
+    use crate::model::{BackendCommand, MediaDownloadState};
+
+    let mut state = chat_with_photos("viewer-download-closed");
+    let dir = temp_dir("viewer-download-closed-files");
+    let mut cold = photo_message(&state.messages[0], "cold-queue", &dir.join("cold.png"));
+    let MessageContent::Media { attachment, .. } = &mut cold.content else {
+        panic!("a photo message");
+    };
+    attachment.local_path = None;
+    attachment.thumb_path = None;
+    attachment.download_state = MediaDownloadState::RemoteAvailable;
+    let id = Arc::clone(&cold.id);
+    state.messages.push(cold);
+    act(
+        &mut state,
+        ViewerAction::Open {
+            message_id: Arc::clone(&id),
+            source: ViewerSource::Chat,
+        },
+    );
+    let (backend, rx) = BackendHandle::with_command_receiver(&dir).expect("backend");
+    state.demo_store = None;
+    state.backend = Some(backend);
+    assert!(rx.close());
+
+    let status = |state: &AppState| {
+        let Some(MessageContent::Media { attachment, .. }) = state
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .map(|message| &message.content)
+        else {
+            panic!("message missing");
+        };
+        attachment.download_state.clone()
+    };
+
+    let _ = state.update(Message::DownloadMedia(Arc::clone(&id)));
+    assert_ne!(status(&state), MediaDownloadState::Downloading);
+
+    let (replacement, rx) = BackendHandle::with_command_receiver(&dir).expect("retry backend");
+    state.backend = Some(replacement);
+    let _ = state.update(Message::DownloadMedia(Arc::clone(&id)));
+    assert_eq!(status(&state), MediaDownloadState::Downloading);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::DownloadMedia { message_id, .. }) if message_id == id)
+    );
 }

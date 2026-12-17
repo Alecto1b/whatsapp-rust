@@ -269,6 +269,40 @@ fn hd_is_offered_only_from_2560_pixels_and_travels_with_the_send() {
 }
 
 #[test]
+fn with_hd_uploads_chosen_every_hd_sized_photo_starts_in_hd() {
+    let mut live = live_chat("preview_hd_default");
+    live.state.account.chats.hd_uploads = true;
+    let small = live.photo("small.png", (2559, 4));
+    let large = live.photo("large.png", (4, 2560));
+    live.load(SendAs::Detect, vec![small.clone(), large.clone()]);
+    let later = live.photo("later.png", (2560, 4));
+    let items = read_items(vec![later.clone()], SendAs::Detect);
+    live.act(PreviewAction::Added {
+        chat_id: ChatId::from(CHAT_MAYA),
+        items,
+    });
+    live.act(PreviewAction::Send);
+
+    assert_eq!(
+        live.sends(),
+        vec![
+            (small, None, MediaQuality::Standard),
+            (large, None, MediaQuality::Hd),
+            (later, None, MediaQuality::Hd),
+        ]
+    );
+
+    let big_scan = live.photo("scan.png", (2560, 4));
+    live.load(SendAs::Document, vec![big_scan.clone()]);
+    live.act(PreviewAction::Send);
+    assert_eq!(
+        live.sends(),
+        vec![(big_scan, None, MediaQuality::Standard)],
+        "a photo sent as a document is never re-encoded"
+    );
+}
+
+#[test]
 fn files_from_the_document_menu_preview_as_documents() {
     let live = live_chat("preview_documents");
     let photo = live.photo("scan.png", (10, 10));
@@ -295,6 +329,35 @@ fn a_file_dropped_on_an_open_chat_starts_loading_its_preview() {
 
 fn prompt(live: &Live) -> Option<PreviewPrompt> {
     live.state.active_attach_preview().and_then(|p| p.prompt)
+}
+
+#[test]
+fn self_chat_photo_rejects_view_once_for_direct_and_mapped_chat_ids() {
+    use crate::state::demo_seed::DEMO_SELF_JID;
+    use std::sync::Arc;
+
+    for destination in [DEMO_SELF_JID, "15550100042@lid"] {
+        let mut live = live_chat("preview_self_photo");
+        let chat_id = ChatId::from(destination);
+        if destination != DEMO_SELF_JID {
+            live.state.person_chats = crate::state::person_chats::PersonChats::new(vec![(
+                Arc::from(DEMO_SELF_JID),
+                chat_id.clone(),
+            )]);
+        }
+        live.state.active_chat_id = Some(chat_id.clone());
+        let photo = live.photo("self.png", (40, 30));
+        live.act(PreviewAction::Loaded {
+            chat_id,
+            send_as: SendAs::Detect,
+            items: read_items(vec![photo], SendAs::Detect),
+        });
+        live.act(PreviewAction::ToggleViewOnce);
+        let preview = live.state.active_attach_preview().expect("self preview");
+        assert!(!preview.items[0].view_once, "{destination}");
+        assert_eq!(preview.prompt, None, "{destination}");
+        assert!(!live.state.account.view_once_intro_seen);
+    }
 }
 
 #[test]

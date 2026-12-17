@@ -5,6 +5,7 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::secondary::sender_photo;
 use crate::model::{MediaAttachment, MediaDownloadState, MessageContent, ThemeMode, UiMessage};
+use crate::state::media_hub::HubAction;
 use crate::state::media_viewer::{MediaViewer, Shown, ViewerAction, ViewerItem};
 use crate::state::selection::ForwardAction;
 use crate::state::video::VideoAction;
@@ -44,7 +45,7 @@ pub fn view<'a>(state: &'a AppState, viewer: &'a MediaViewer) -> Element<'a, Mes
         state
             .messages
             .iter()
-            .find(|m| m.id == shown.id)
+            .find(|m| m.id == shown.id && m.chat_id == shown.chat_id)
             .unwrap_or(shown)
     });
 
@@ -142,10 +143,18 @@ fn video_picture(
     })
 }
 
+fn photo_preview(message: Option<&UiMessage>) -> Option<image::Handle> {
+    let path = message
+        .and_then(attachment_of)
+        .and_then(|attachment| attachment.thumb_path.as_deref())
+        .filter(|path| path.is_file());
+    video_picture(path, message)
+}
+
 fn thumbnail(item: &ViewerItem) -> Option<image::Handle> {
     match &item.shown {
         Shown::Photo(path) => Some(image::Handle::from_path(path)),
-        Shown::PhotoPending => video_picture(None, item.message.as_ref()),
+        Shown::PhotoPending => photo_preview(item.message.as_ref()),
         Shown::Video { poster } => video_picture(poster.as_deref(), item.message.as_ref()),
     }
 }
@@ -157,7 +166,7 @@ fn pending_photo_stage<'a>(mode: ThemeMode, live: Option<&'a UiMessage>) -> Elem
     };
     let downloading = attachment_of(message)
         .is_some_and(|attachment| attachment.download_state == MediaDownloadState::Downloading);
-    let preview = video_picture(None, live).map(|handle| {
+    let preview = photo_preview(live).map(|handle| {
         image(handle)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -276,7 +285,18 @@ fn header<'a>(
         .into(),
     };
 
-    let actions = live.map(|message| {
+    // From the Media hub the message may be in any chat, so the viewer only offers
+    // to go to it: the other actions work on the open chat.
+    let from_hub = state.library.media_hub.is_some();
+    let go_to = live.filter(|_| from_hub).map(|message| {
+        button(text("Go to message").size(typography::FILTER_CHIP))
+            .style(styles::secondary_pill_button(mode))
+            .on_press(Message::MediaHub(HubAction::GoToMessage {
+                chat_id: message.chat_id.clone(),
+                message_id: Arc::clone(&message.id),
+            }))
+    });
+    let actions = live.filter(|_| !from_hub).map(|message| {
         let then = |next: Message| Message::MediaViewer(ViewerAction::Then(Box::new(next)));
         row![
             action_button(
@@ -318,6 +338,7 @@ fn header<'a>(
         row![
             container(author).width(Length::Fill),
             row![]
+                .push(go_to)
                 .push(actions)
                 .push(download)
                 .push(close)

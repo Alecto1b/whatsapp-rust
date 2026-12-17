@@ -2,6 +2,7 @@
 
 mod camera;
 mod edit;
+mod edit_keys;
 mod event;
 mod picker;
 mod poll;
@@ -53,6 +54,9 @@ pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
     }
     if let Some(draft) = &state.drafts.contacts {
         return Some(picker::contacts(state, draft));
+    }
+    if !state.camera_visible() {
+        return None;
     }
     match &state.camera {
         CameraState::Idle => None,

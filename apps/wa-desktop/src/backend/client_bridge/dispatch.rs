@@ -92,6 +92,10 @@ impl BridgeContext {
                 self.load_channel_messages(channel_id, before).await
             }
             FeatureCommand::LoadMediaIndex { chat_id } => self.load_media_index(chat_id).await,
+            FeatureCommand::LoadMediaHub { ticket, query } => {
+                self.load_media_hub(ticket, query);
+                Ok(())
+            }
             FeatureCommand::LoadPrivacy => self.emit_privacy().await,
             FeatureCommand::SetPrivacy { category, value } => {
                 self.set_privacy(category, value).await
@@ -118,6 +122,7 @@ impl BridgeContext {
                 Ok(())
             }
             FeatureCommand::SetProfilePhoto { path } => self.set_profile_photo(path).await,
+            FeatureCommand::Group(command) => self.run_group(command).await,
         }
     }
 
