@@ -297,11 +297,23 @@ pub fn dialog_header<'a>(
     title: &'static str,
     on_close: Message,
 ) -> Element<'a, Message> {
+    dialog_header_with_close(mode, title, |close| close, on_close)
+}
+
+pub(super) fn dialog_header_with_close<'a>(
+    mode: ThemeMode,
+    title: &'static str,
+    wrap_close: impl FnOnce(Element<'a, Message>) -> Element<'a, Message>,
+    on_close: Message,
+) -> Element<'a, Message> {
     row![
-        button(icon(Icon::Close, 20.0, palette(mode).text_secondary))
-            .padding(spacing::SM)
-            .style(styles::icon_button(mode))
-            .on_press(on_close),
+        wrap_close(
+            button(icon(Icon::Close, 20.0, palette(mode).text_secondary))
+                .padding(spacing::SM)
+                .style(styles::icon_button(mode))
+                .on_press(on_close)
+                .into(),
+        ),
         text(title)
             .size(typography::HERO_NAME)
             .font(FONT_MEDIUM)
