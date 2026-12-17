@@ -20,8 +20,12 @@ _LIMIT = 16 * 1024 * 1024
 def _bucket(name):
     name = name.removesuffix(" (deleted)")
     if name.startswith("/memfd:"):
-        tag = name[7:].lower()
-        if tag in {"llvmpipe", "lavapipe", "mesa", "mesa-shared"}:
+        tag = name[7:]
+        # Mesa 25.2.8 llvmpipe lp_screen.c / lp_texture.c backing labels.
+        # This is an exact allowlist, not proof of which code allocated a map.
+        if tag in {"allocation fd", "lp_dma_buf", "llvmpipe memory fd"}:
+            return "llvmpipe-named-memfd"
+        if tag.lower() in {"llvmpipe", "lavapipe", "mesa", "mesa-shared"}:
             return "graphics-named-memfd"
         return "other-memfd"
     if name.startswith(("/dev/zero", "/dev/shm/", "/SYSV", "[anon_shmem:")):
@@ -77,7 +81,7 @@ class Attribution:
     def _run(self, parent, binary):
         start = monotonic()
         # Measured from observer start, not exact tour phase boundaries.
-        for due in (8, 32, 42, 50, 76, 145):
+        for due in (8, 32, 42, 46, 50, 76, 145):
             if self.stop.wait(max(0, start + due - monotonic())):
                 return
             at = monotonic()
