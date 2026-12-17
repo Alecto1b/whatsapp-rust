@@ -74,7 +74,6 @@ pub enum NavTab {
     Starred,
     Settings,
     NewChat,
-    Media,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -94,6 +93,10 @@ pub enum Popup {
     ListChipMenu(Arc<str>),
     /// A group participant's menu in the info drawer, by participant address.
     ParticipantMenu(Arc<str>),
+    /// The microphone and speaker menu of the call card.
+    CallAudio,
+    MediaHubSort,
+    MediaHubItem(ChatId, Arc<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +160,7 @@ pub enum SettingsPage {
     MediaUploadQuality,
     Notifications,
     Shortcuts,
+    AudioDevices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -305,6 +309,12 @@ pub enum ReceiptStatus {
     Played,
     Failed,
 }
+
+mod media_hub;
+pub use media_hub::{
+    HubCursor, HubFilter, HubItem, HubPage, HubQuery, HubSection, HubSort, HubTab, HubTicket,
+    SentBy, message_links,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
@@ -490,6 +500,14 @@ pub struct QuotedMessage {
     /// Set when the quote comes from another chat, as with a private reply to a group message.
     #[serde(default)]
     pub origin_chat: Option<ChatId>,
+}
+
+/// Someone else reacted live to a stored message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionAlert {
+    pub target: Box<UiMessage>,
+    pub reactor: Arc<str>,
+    pub emoji: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -874,6 +892,11 @@ pub enum BackendEvent {
     LiveMessageReceived {
         message: Box<UiMessage>,
         mentions_me: bool,
+    },
+    LiveReactionReceived(ReactionAlert),
+    /// A local send succeeded. Never emitted by replay, optimistic rows or receipts.
+    OutgoingMessageSent {
+        owner: Arc<str>,
     },
     StatusRemoved(Arc<str>),
     AccountKindLoaded(AccountKind),

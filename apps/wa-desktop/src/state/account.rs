@@ -76,7 +76,8 @@ impl AppState {
             | SettingsPage::Chats
             | SettingsPage::MediaUploadQuality
             | SettingsPage::Notifications
-            | SettingsPage::Shortcuts => {}
+            | SettingsPage::Shortcuts
+            | SettingsPage::AudioDevices => {}
         }
     }
 
@@ -117,6 +118,9 @@ impl AppState {
                 }
             }
             AccountAction::SetNotifications(notifications) => {
+                if self.account.notifications.outgoing_sounds != notifications.outgoing_sounds {
+                    self.notifier.invalidate_send_tones();
+                }
                 self.account.notifications = notifications;
                 self.save_preferences();
             }

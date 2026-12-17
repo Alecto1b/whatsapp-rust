@@ -3,6 +3,7 @@ use crate::model::{AccountKind, ChatFilter};
 
 impl super::AppState {
     pub(super) fn forget_account(&mut self) {
+        self.notifier.invalidate_send_tones();
         self.account_kind = AccountKind::default();
         self.stop_playback();
         self.drop_all_drafts();

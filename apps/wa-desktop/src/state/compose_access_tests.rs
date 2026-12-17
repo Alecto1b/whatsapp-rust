@@ -1,11 +1,12 @@
 use super::ComposeBlock;
-use crate::backend::api::{GroupControls, GroupEvent};
+use crate::backend::api::{FeatureCommand, GroupControls, GroupEvent, VoiceClip};
 use crate::backend::test_support::temp_dir;
 use crate::model::{BackendCommand, ChatId, SendAs, ThemeMode};
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::chats::LibraryDialog;
 use crate::state::demo_seed::{CHAT_CLARA, CHAT_CYCLING, CHAT_OWEN, CHAT_RUST_CORE, DEMO_SELF_JID};
 use crate::state::groups::tests::{group_event, live, press, shows};
+use crate::state::recording::{CameraState, CaptureAction, VoiceState};
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state_with;
 use std::sync::Arc;
@@ -153,6 +154,69 @@ fn files_that_finish_loading_after_the_group_turned_admins_only_are_dropped() {
     members_may_write(&mut state, CHAT_CYCLING);
 
     assert!(state.active_attach_preview().is_none());
+}
+
+#[test]
+fn a_pending_camera_photo_stays_unsent_until_group_writing_is_allowed_again() {
+    let mut state = open("admins-only-camera", CHAT_CYCLING);
+    let commands = live(&mut state, "admins-only-camera-live");
+    members_may_write(&mut state, CHAT_CYCLING);
+    let chat_id = ChatId::from(CHAT_CYCLING);
+    let path = temp_dir("admins-only-camera-file").join("photo.png");
+    image::RgbImage::new(4, 4).save(&path).expect("photo");
+    let pending = CameraState::Pending {
+        chat_id,
+        path: path.clone(),
+        caption: "caption".into(),
+    };
+    state.camera = pending.clone();
+    assert!(shows(&state, "Take photo"));
+
+    admins_only(&mut state, CHAT_CYCLING, false);
+    let _ = state.update(Message::Capture(CaptureAction::SendPhoto));
+    assert_eq!(sends(&commands), 0);
+    assert_eq!(state.camera, pending);
+    assert!(path.exists());
+    assert!(!shows(&state, "Take photo"));
+
+    members_may_write(&mut state, CHAT_CYCLING);
+    assert!(shows(&state, "Take photo"));
+    let _ = state.update(Message::Capture(CaptureAction::SendPhoto));
+    assert_eq!(sends(&commands), 1);
+}
+
+#[test]
+fn a_voice_note_finishing_after_the_group_was_restricted_is_not_sent() {
+    let mut state = open("admins-only-late-voice", CHAT_CYCLING);
+    let commands = live(&mut state, "admins-only-late-voice-live");
+    members_may_write(&mut state, CHAT_CYCLING);
+    let chat_id = ChatId::from(CHAT_CYCLING);
+    state.voice = VoiceState::Encoding {
+        chat_id: chat_id.clone(),
+    };
+    let path = temp_dir("admins-only-late-voice-file").join("voice.ogg");
+    std::fs::write(&path, b"test clip").expect("clip");
+
+    admins_only(&mut state, CHAT_CYCLING, false);
+    let _ = state.update(Message::Capture(CaptureAction::VoiceEncoded(
+        chat_id,
+        Ok(VoiceClip {
+            path: path.clone(),
+            duration_secs: 1,
+            waveform: vec![1],
+        }),
+    )));
+    assert!(!std::iter::from_fn(|| commands.try_recv().ok()).any(|command| {
+        matches!(command, BackendCommand::Feature(cmd) if matches!(*cmd, FeatureCommand::SendVoiceNote { .. }))
+    }));
+    assert!(matches!(state.voice, VoiceState::Idle));
+    assert!(!path.exists());
+    assert!(
+        state
+            .toast_error
+            .as_deref()
+            .is_some_and(|text| text.contains("not sent"))
+    );
 }
 
 #[test]

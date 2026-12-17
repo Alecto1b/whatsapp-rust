@@ -6,7 +6,10 @@ use super::overlays::check_indicator;
 use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::model::{ChatId, ChatSummary, Confirmation, ThemeMode};
 use crate::state::chat_settings::ChatSettingsAction;
-use crate::state::chats::{ChatsAction, ContactForm, LibraryDialog, PickPurpose};
+use crate::state::chats::{
+    CONTACT_FIRST_ID, CONTACT_LAST_ID, CONTACT_PHONE_ID, ChatsAction, ContactForm, LibraryDialog,
+    PickPurpose,
+};
 use crate::state::mute::{MuteAction, MuteDialog, MuteDuration};
 use crate::state::preferences::ThemeChoice;
 use crate::state::{AppState, Message};
@@ -65,13 +68,22 @@ pub(super) fn field<'a>(
     on_input: impl Fn(String) -> Message + 'a,
     on_submit: Message,
 ) -> Element<'a, Message> {
+    styled_field(mode, placeholder, value, on_input, on_submit).into()
+}
+
+fn styled_field<'a>(
+    mode: ThemeMode,
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Message,
+) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(on_submit)
         .size(typography::CHAT_PREVIEW)
         .padding(Padding::from([9.0, spacing::MD]))
         .style(styles::outlined_search_input(mode))
-        .into()
 }
 
 fn pill<'a>(label: &'a str) -> iced::widget::Button<'a, Message> {
@@ -111,13 +123,15 @@ fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, M
     let submit = Message::Chats(ChatsAction::SubmitContactForm);
 
     let phone: Element<'a, Message> = if form.jid.is_none() {
-        field(
+        styled_field(
             mode,
             "Phone number with country code",
             &form.phone,
             |value| Message::Chats(ChatsAction::ContactPhoneChanged(value)),
             submit.clone(),
         )
+        .id(CONTACT_PHONE_ID)
+        .into()
     } else {
         text(&form.phone)
             .size(typography::CHAT_PREVIEW)
@@ -166,20 +180,22 @@ fn contact_form<'a>(state: &'a AppState, form: &'a ContactForm) -> Element<'a, M
         mode,
         title,
         column![
-            field(
+            styled_field(
                 mode,
                 "First name",
                 &form.first_name,
                 |value| Message::Chats(ChatsAction::ContactFirstNameChanged(value)),
                 submit.clone(),
-            ),
-            field(
+            )
+            .id(CONTACT_FIRST_ID),
+            styled_field(
                 mode,
                 "Last name",
                 &form.last_name,
                 |value| Message::Chats(ChatsAction::ContactLastNameChanged(value)),
                 submit,
-            ),
+            )
+            .id(CONTACT_LAST_ID),
             phone,
             sync,
             buttons,

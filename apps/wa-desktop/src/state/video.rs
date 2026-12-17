@@ -3,7 +3,7 @@ use crate::backend::playback::{PlaybackError, PlaybackSpeed};
 use crate::backend::video::{
     VideoError, VideoEvent, VideoEvents, VideoFrame, VideoInfo, VideoPlayback, VideoRequest,
 };
-use crate::model::{ChatId, MediaKind, MessageContent};
+use crate::model::{ChatId, MediaKind, MessageContent, UiMessage};
 use crate::theme::{layout, spacing};
 use iced::widget::image;
 use std::path::PathBuf;
@@ -154,18 +154,20 @@ impl AppState {
     }
 
     fn open_video(&mut self, message_id: Arc<str>) {
-        let Some(chat_id) = self.active_chat_id.clone() else {
+        let Some(message) = self.messages.iter().find(|m| m.id == message_id).cloned() else {
             return;
         };
-        let Some(message) = self.messages.iter().find(|m| m.id == message_id) else {
-            return;
-        };
+        self.open_video_message(&message);
+    }
+
+    pub(super) fn open_video_message(&mut self, message: &UiMessage) {
         let MessageContent::Media { attachment, .. } = &message.content else {
             return;
         };
         if attachment.kind != MediaKind::Video {
             return;
         }
+        let (message_id, chat_id) = (Arc::clone(&message.id), message.chat_id.clone());
         let Some(path) = attachment.local_path.clone() else {
             self.handle_download_media(chat_id, message_id);
             return;

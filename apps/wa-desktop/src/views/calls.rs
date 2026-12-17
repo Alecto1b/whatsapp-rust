@@ -4,6 +4,7 @@ use super::avatar::{AvatarSubject, avatar};
 use super::{FONT_BOLD, FONT_MEDIUM};
 use crate::backend::calls::{CallDirection, CallLogEntry, CallOutcome};
 use crate::model::{ChatId, ChatSummary, ThemeMode};
+use crate::state::Message;
 use crate::state::calls::{CallInfo, CallState, CallsMessage, CallsMode, CallsModel, can_call};
 use crate::theme::{Icon, icon, layout, palette, radius, spacing, styles, typography};
 use crate::timefmt;
@@ -16,7 +17,7 @@ const CARD_WIDTH: f32 = 340.0;
 const ACTION_WIDTH: f32 = 96.0;
 
 #[derive(Debug, Clone, Copy)]
-enum ActionTone {
+pub(super) enum ActionTone {
     Accept,
     Danger,
     Neutral,
@@ -120,7 +121,7 @@ fn limitation(info: &CallInfo) -> Option<&'static str> {
     }
 }
 
-fn action_style(
+pub(super) fn action_style(
     mode: ThemeMode,
     tone: ActionTone,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -230,12 +231,40 @@ fn actions<'a>(mode: ThemeMode, state: &CallState) -> Vec<Element<'a, CallsMessa
     }
 }
 
-/// The floating call card, or `None` when there is no call.
+fn action_bar<'a>(
+    mode: ThemeMode,
+    state: &CallState,
+    device_button: impl FnOnce() -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let mut buttons = actions(mode, state)
+        .into_iter()
+        .map(|button| button.map(Message::Calls));
+    // The device menu hangs off the mute button, like WhatsApp Web's split button.
+    let split = matches!(
+        state,
+        CallState::Dialing { .. } | CallState::Answering { .. } | CallState::Active { .. }
+    )
+    .then(|| buttons.next())
+    .flatten()
+    .map(|mute| {
+        row![mute, device_button()]
+            .spacing(spacing::XXS)
+            .height(Length::Shrink)
+            .into()
+    });
+    row(split.into_iter().chain(buttons))
+        .spacing(spacing::LG)
+        .into()
+}
+
+/// The floating call card, or `None` when there is no call. `device_button` is
+/// drawn beside Mute.
 pub fn overlay<'a>(
     model: &'a CallsModel,
     mode: ThemeMode,
     chats: &'a [ChatSummary],
-) -> Option<Element<'a, CallsMessage>> {
+    device_button: impl FnOnce() -> Element<'a, Message>,
+) -> Option<Element<'a, Message>> {
     let info = model.state().info()?;
     let p = palette(mode);
     let who = peer(chats, &info.peer, info.name_hint.as_deref());
@@ -262,7 +291,7 @@ pub fn overlay<'a>(
             .color(p.text_muted)
             .align_x(Horizontal::Center)
     }))
-    .push(row(actions(mode, model.state())).spacing(spacing::LG))
+    .push(action_bar(mode, model.state(), device_button))
     .spacing(spacing::MD)
     .align_x(Alignment::Center);
 
@@ -402,23 +431,32 @@ pub fn history<'a>(
 mod tests {
     use super::*;
     use crate::model::{AppConfig, DemoMode};
-    use crate::state::{AppState, Message};
+    use crate::state::AppState;
     use crate::views::root;
     use std::path::PathBuf;
 
     const PEER: &str = "15550100101@s.whatsapp.net";
 
+    fn no_button<'a>() -> Element<'a, Message> {
+        space().into()
+    }
+
     fn click(model: &CallsModel, label: &str) -> Vec<CallsMessage> {
-        let card = overlay(model, ThemeMode::Dark, &[]).expect("a call card");
+        let card = overlay(model, ThemeMode::Dark, &[], no_button).expect("a call card");
         let mut ui = iced_test::simulator(card);
         ui.click(label).expect("visible control");
-        ui.into_messages().collect()
+        ui.into_messages()
+            .map(|message| match message {
+                Message::Calls(action) => action,
+                other => panic!("unexpected message: {other:?}"),
+            })
+            .collect()
     }
 
     #[test]
     fn the_card_offers_the_controls_that_fit_each_stage() {
         let mut model = CallsModel::new(CallsMode::Demo);
-        assert!(overlay(&model, ThemeMode::Dark, &[]).is_none());
+        assert!(overlay(&model, ThemeMode::Dark, &[], no_button).is_none());
 
         model.update(CallsMessage::SimulateIncoming(ChatId::new(PEER)), 0);
         assert_eq!(click(&model, "Accept"), [CallsMessage::Accept]);

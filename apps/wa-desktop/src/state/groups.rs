@@ -166,8 +166,8 @@ impl AppState {
                 Task::none()
             }
             GroupEvent::Controls { chat_id, controls } => {
-                self.groups.controls.insert(chat_id, controls);
-                Task::none()
+                self.groups.controls.insert(chat_id.clone(), controls);
+                self.suspend_blocked_recording(&chat_id)
             }
             GroupEvent::InviteLink {
                 chat_id,
