@@ -34,6 +34,7 @@ mod archive_setting;
 mod avatars;
 mod dispatch;
 mod groups;
+mod hidden_statuses;
 mod inbound;
 mod media_download;
 mod media_hub;
@@ -94,6 +95,7 @@ const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
     EventKind::UnarchiveChatsSettingUpdate,
+    EventKind::UserStatusMuteUpdate,
     EventKind::LockChatUpdate,
     EventKind::StarUpdate,
     EventKind::MarkChatAsReadUpdate,
@@ -282,6 +284,8 @@ impl BridgeContext {
         if let Err(err) = self.learn_lid_numbers().await {
             log::warn!("could not resolve chat names: {err}");
         }
+        // After learning, since a new link can change who is hidden.
+        self.emit_hidden_statuses().await;
         if let Err(err) = self.learn_business_names().await {
             log::warn!("could not look up business names: {err}");
         }
@@ -868,6 +872,7 @@ impl BridgeContext {
             }
             Event::UnarchiveChatsSettingUpdate(upd) => self.apply_unarchive_setting(upd).await,
             Event::ArchiveUpdate(upd) => self.apply_archive_update(upd).await,
+            Event::UserStatusMuteUpdate(upd) => self.apply_status_mute(upd).await,
             Event::PinUpdate(upd) => {
                 let chat_id = ChatId::new(upd.jid.to_non_ad_string());
                 let pinned = upd.action.pinned.unwrap_or(false);

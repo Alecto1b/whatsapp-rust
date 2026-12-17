@@ -18,6 +18,7 @@ impl super::AppState {
         self.unlisted_chat = None;
         self.person_chats = Default::default();
         self.unarchive_chats = None;
+        self.forget_hidden_statuses();
         self.number_lookup = None;
         self.security_code = None;
         self.pending_chat_timers.clear();

@@ -172,6 +172,11 @@ pub const fn privacy_options(category: &PrivacyCategory) -> &'static [PrivacyVal
 
 #[derive(Debug, Clone)]
 pub enum FeatureCommand {
+    /// Hides or shows again one author's status updates, synced as `userStatusMute`.
+    SetStatusHidden {
+        author: Arc<str>,
+        hidden: bool,
+    },
     Forward {
         sources: Vec<UiMessage>,
         targets: Vec<ChatId>,
@@ -439,6 +444,11 @@ pub enum FeatureEvent {
     /// The synced `setting_unarchiveChats`; `None` until the phone sends it.
     ArchiveSettingLoaded {
         unarchive_chats: Option<bool>,
+    },
+    HiddenStatusesLoaded(Vec<Arc<str>>),
+    StatusHiddenChanged {
+        author: Arc<str>,
+        hidden: bool,
     },
     NumberLookedUp {
         digits: String,

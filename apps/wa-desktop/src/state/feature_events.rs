@@ -23,6 +23,10 @@ impl AppState {
             FeatureEvent::ArchiveSettingLoaded { unarchive_chats } => {
                 self.unarchive_chats = unarchive_chats;
             }
+            FeatureEvent::HiddenStatusesLoaded(authors) => self.hidden_statuses_loaded(authors),
+            FeatureEvent::StatusHiddenChanged { author, hidden } => {
+                self.note_status_hidden(author, hidden);
+            }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
             }

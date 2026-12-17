@@ -19,6 +19,7 @@ pub mod group_info;
 pub mod group_members;
 pub mod group_permissions;
 pub mod groups;
+pub mod hidden_statuses;
 pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
@@ -270,6 +271,7 @@ pub enum Message {
     RefreshQrCode,
     ReconnectSession,
     SelectStatus(Arc<str>),
+    StatusHide(hidden_statuses::StatusHideAction),
     CloseStatusViewer,
     StatusReplyChanged(String),
     SendStatusReply,
@@ -349,6 +351,7 @@ pub struct AppState {
     pub search_in_chat_query: String,
     pub search_in_chat_results: Vec<UiMessage>,
     pub statuses: Vec<StatusItem>,
+    pub hidden_statuses: hidden_statuses::HiddenStatuses,
     pub active_status_id: Option<Arc<str>>,
     pub status_elapsed_ms: u64,
     pub status_reply: String,
@@ -604,6 +607,7 @@ impl AppState {
             search_in_chat_query: String::new(),
             search_in_chat_results: Vec::new(),
             statuses: Vec::new(),
+            hidden_statuses: Default::default(),
             active_status_id: None,
             status_elapsed_ms: 0,
             status_reply: String::new(),
@@ -1080,6 +1084,9 @@ impl AppState {
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
                         Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
                         Confirmation::Logout => Message::Logout,
+                        Confirmation::HideStatus(author) => {
+                            Message::StatusHide(hidden_statuses::StatusHideAction::Hide(author))
+                        }
                     });
                 }
             }
@@ -1108,6 +1115,7 @@ impl AppState {
                 }
             }
             Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
+            Message::StatusHide(action) => self.handle_status_hide(action),
             Message::CloseStatusViewer => self.show_status(None),
             Message::StatusReplyChanged(reply) => self.status_reply = reply,
             Message::SendStatusReply => self.send_status_reply(),
