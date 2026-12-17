@@ -212,6 +212,11 @@ fn confirm_copy(state: &AppState, confirmation: &Confirmation) -> ConfirmCopy {
             body: "You will need to link this device again to use it.",
             action: "Log out",
         },
+        Confirmation::LockApp => ConfirmCopy {
+            title: "Lock app?".to_string(),
+            body: "Some of your messages are still sending.",
+            action: "Lock",
+        },
     }
 }
 

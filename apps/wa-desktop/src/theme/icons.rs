@@ -75,6 +75,8 @@ pub enum Icon {
     Person,
     ArrowForward,
     InviteLink,
+    Visibility,
+    VisibilityOff,
     MediaLibrary,
     Sort,
     Link,
@@ -152,6 +154,8 @@ impl Icon {
         Self::Person,
         Self::ArrowForward,
         Self::InviteLink,
+        Self::Visibility,
+        Self::VisibilityOff,
         Self::MediaLibrary,
         Self::Sort,
         Self::Link,
@@ -229,6 +233,8 @@ impl Icon {
             Self::Person => SVG_PERSON,
             Self::ArrowForward => SVG_ARROW_FORWARD,
             Self::InviteLink => SVG_INVITE_LINK,
+            Self::Visibility => SVG_VISIBILITY,
+            Self::VisibilityOff => SVG_VISIBILITY_OFF,
             Self::MediaLibrary => SVG_MEDIA_LIBRARY,
             Self::Sort => SVG_SORT,
             Self::Link => SVG_LINK,
@@ -348,6 +354,10 @@ const SVG_SORT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const SVG_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3A4 4 0 0 0 11 18.66l1-1"/></svg>"##;
 
 const SVG_PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1z"/></svg>"##;
+
+const SVG_VISIBILITY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.600-6.500 10-6.500S22 12 22 12s-3.600 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>"##;
+
+const SVG_VISIBILITY_OFF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.600-6.500 10-6.500S22 12 22 12s-3.600 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>"##;
 
 const SVG_REPLY: &[u8] =br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>"##;
 

@@ -1,4 +1,5 @@
 pub mod account;
+pub mod app_lock;
 pub mod attach_preview;
 pub mod audio_devices;
 pub mod calls;
@@ -297,6 +298,7 @@ pub enum Message {
     MediaHub(media_hub::HubAction),
     Desktop(desktop::DesktopAction),
     Motion(motion::MotionAction),
+    AppLock(app_lock::AppLockAction),
 }
 
 pub struct AppState {
@@ -396,6 +398,7 @@ pub struct AppState {
     next_temp_id: u64,
     typing_sent_for: Option<ChatId>,
     pub motion: motion::Motion,
+    pub app_lock: app_lock::AppLock,
 }
 
 struct BackendEventFeed {
@@ -619,13 +622,23 @@ impl AppState {
             next_temp_id: u64::try_from(wacore::time::now_millis()).unwrap_or(1),
             typing_sent_for: None,
             motion: motion::Motion::new(preferences.reduce_motion),
+            app_lock: app_lock::AppLock::default(),
         };
 
-        match state.config.demo_mode {
-            DemoMode::DemoChats => state.init_demo_chats(),
-            DemoMode::DemoPairing => state.init_demo_pairing(),
-            DemoMode::Live => {}
-        }
+        let lock = match state.config.demo_mode {
+            DemoMode::DemoChats => {
+                state.init_demo_chats();
+                Task::none()
+            }
+            DemoMode::DemoPairing => {
+                state.init_demo_pairing();
+                Task::none()
+            }
+            DemoMode::Live => {
+                let data_dir = state.config.data_dir.clone();
+                state.open_app_lock(data_dir)
+            }
+        };
 
         state.refresh_local_memory_stats();
         let system_theme = if theme_override.is_some() {
@@ -635,7 +648,7 @@ impl AppState {
         };
         (
             state,
-            Task::batch([motion::read_desktop_setting(), system_theme]),
+            Task::batch([motion::read_desktop_setting(), system_theme, lock]),
         )
     }
 
@@ -690,7 +703,7 @@ impl AppState {
     }
 
     pub fn title(&self) -> String {
-        if self.total_unread > 0 {
+        if self.total_unread > 0 && !self.app_lock.is_locked() {
             format!("({}) WhatsApp", self.total_unread)
         } else {
             "WhatsApp".to_string()
@@ -878,6 +891,9 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.app_lock.is_locked() && !app_lock::works_while_locked(&message) {
+            return Task::none();
+        }
         let task = self.handle_message(message);
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
@@ -901,7 +917,12 @@ impl AppState {
                 self.window_width = width;
                 self.window_height = height;
             }
-            Message::WindowFocusChanged(focused) => self.handle_window_focus(focused),
+            Message::WindowFocusChanged(focused) => {
+                self.handle_window_focus(focused);
+                if focused && self.app_lock.is_locked() {
+                    return iced::widget::operation::focus(app_lock::PASSWORD_ID);
+                }
+            }
             Message::NotificationClicked(chat_id) => {
                 return self.handle_notification_click(chat_id);
             }
@@ -1077,6 +1098,7 @@ impl AppState {
                         Confirmation::LeaveGroup(chat_id) => Message::LeaveGroup(chat_id),
                         Confirmation::DeleteList(id) => Message::Chats(ChatsAction::DeleteList(id)),
                         Confirmation::Logout => Message::Logout,
+                        Confirmation::LockApp => Message::AppLock(app_lock::AppLockAction::LockNow),
                     });
                 }
             }
@@ -1131,9 +1153,7 @@ impl AppState {
                 self.refresh_local_memory_stats();
                 self.send_backend(BackendCommand::RequestMemoryStats);
             }
-            Message::DismissToast => {
-                self.toast_error = None;
-            }
+            Message::DismissToast => self.dismiss_toast(),
             Message::Logout => self.handle_logout(),
             Message::Selection(action) => return self.handle_selection(action),
             Message::Forward(action) => return self.handle_forward(action),
@@ -1148,6 +1168,7 @@ impl AppState {
             Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),
             Message::Motion(action) => self.handle_motion(action),
+            Message::AppLock(action) => return self.handle_app_lock(action),
         }
         Task::none()
     }
@@ -1191,6 +1212,7 @@ impl AppState {
             subs.push(iced::event::listen_with(chats::contact_tab_event));
         }
         subs.extend(self.desktop_subscriptions());
+        subs.extend(self.app_lock_subscriptions());
         subs.extend(self.call_ticks());
         subs.extend(self.audio_device_subscriptions());
         if self.is_recording_voice() {
@@ -1219,6 +1241,7 @@ impl AppState {
             );
         }
         if self.loading_older_messages
+            || self.app_lock.is_busy()
             || self.has_media_upload_in_flight()
             || !self.pending_chat_timers.is_empty()
         {
@@ -1389,6 +1412,7 @@ impl AppState {
     /// Whether something that takes keyboard input sits above the conversation.
     fn has_modal(&self) -> bool {
         self.popup != Popup::None
+            || self.app_lock.dialog().is_some()
             || self.confirm.is_some()
             || self.selection.is_some()
             || self.forward.is_some()
@@ -1407,6 +1431,9 @@ impl AppState {
     }
 
     fn dismiss_topmost(&mut self) -> Task<Message> {
+        if self.app_lock.dialog().is_some() {
+            return self.handle_app_lock(app_lock::AppLockAction::Cancel);
+        }
         if self.popup != Popup::None {
             let restore_composer = self.popup == Popup::EmojiPanel && self.active_chat_id.is_some();
             self.popup = Popup::None;
@@ -2414,12 +2441,13 @@ impl AppState {
         self.played_notes.clear();
         self.resume_positions.clear();
         self.warm.clear();
-        self.reset_calls();
         if let Some(store) = &mut self.demo_store {
             store.qr_refresh_nonce = store.qr_refresh_nonce.saturating_add(1);
             let nonce = store.qr_refresh_nonce;
             self.auth = demo_pairing_auth(nonce);
             self.pairing_tab = PairingTab::QrCode;
+            self.reset_calls();
+            self.remove_app_lock();
             return;
         }
         self.send_backend(BackendCommand::Logout);
@@ -2516,6 +2544,7 @@ impl AppState {
                     self.send_feature(FeatureCommand::LoadStickers);
                     self.send_feature(FeatureCommand::LoadContacts);
                     self.send_feature(FeatureCommand::LoadLists);
+                    self.log_out_if_exhausted();
                 }
             }
             BackendEvent::ChatsLoaded {
@@ -2654,7 +2683,8 @@ impl AppState {
             }
             BackendEvent::LiveReactionReceived(reaction) => self.notify_reaction(&reaction),
             BackendEvent::OutgoingMessageSent { owner } => {
-                if self.account.notifications.outgoing_sounds
+                if !self.app_lock.is_locked()
+                    && self.account.notifications.outgoing_sounds
                     && matches!(&self.auth, AuthState::Connected { self_jid, .. } if *self_jid == owner)
                 {
                     self.notifier.play_send_tone();

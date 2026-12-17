@@ -1,6 +1,7 @@
 //! Runtime-agnostic cryptographic primitives shared across protocol features.
 
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 use crate::libsignal::protocol::{CurveError, KeyPair, PrivateKey};
@@ -14,6 +15,36 @@ pub enum CryptoError {
     /// The requested HKDF output exceeds the SHA-256 expansion limit.
     #[error("HKDF-SHA256 output length is invalid")]
     InvalidHkdfLength,
+}
+
+/// RFC 2898 PBKDF2 using HMAC-SHA256. Replaces the `pbkdf2` crate dependency
+/// which hasn't released a digest 0.11-compatible stable version yet.
+///
+/// Slow by design for a large `rounds`; run it off any async or UI thread.
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
+    use hmac::KeyInit as _;
+    // Derive the HMAC key schedule (ipad/opad) once and clone that keyed state
+    // per use. `new_from_slice` re-absorbs the padded key (2 SHA-256 blocks)
+    // on every call, which is wasted work repeated across all PBKDF2 rounds.
+    let keyed = Hmac::<Sha256>::new_from_slice(password).expect("HMAC accepts any key length");
+    for (i, chunk) in output.chunks_mut(32).enumerate() {
+        let mut u = {
+            let mut mac = keyed.clone();
+            mac.update(salt);
+            mac.update(&((i as u32) + 1).to_be_bytes());
+            let result: [u8; 32] = mac.finalize().into_bytes().into();
+            result
+        };
+        chunk.copy_from_slice(&u[..chunk.len()]);
+        for _ in 1..rounds {
+            let mut mac = keyed.clone();
+            mac.update(&u);
+            u = mac.finalize().into_bytes().into();
+            for (a, b) in chunk.iter_mut().zip(u.iter()) {
+                *a ^= b;
+            }
+        }
+    }
 }
 
 /// Legacy protocol fingerprint; this must not be used as a security hash.

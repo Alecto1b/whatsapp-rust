@@ -1,4 +1,5 @@
 pub mod api;
+pub mod app_lock;
 pub mod audio_devices;
 pub mod calls;
 pub mod capture;

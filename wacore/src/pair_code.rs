@@ -23,14 +23,13 @@ use crate::companion_reg::{
     CompanionWebClientType, companion_platform_display, companion_platform_display_raw,
     companion_web_client_type_for_props,
 };
+use crate::crypto::pbkdf2_hmac_sha256;
 use crate::libsignal::crypto::{CryptoProviderError, aes_256_gcm_encrypt};
 use crate::libsignal::protocol::{CurveError, KeyPair, PublicKey};
 use crate::time::Instant;
 use aes::cipher::{KeyIvInit, StreamCipher};
 use ctr::Ctr128BE;
-use hmac::{Hmac, Mac};
 use rand::RngExt;
-use sha2::Sha256;
 use wacore_binary::SERVER_JID;
 use wacore_binary::builder::NodeBuilder;
 use wacore_binary::{Node, NodeContentRef, NodeRef};
@@ -52,34 +51,6 @@ const PAIR_CODE_IV_SIZE: usize = 16;
 /// Crockford Base32 alphabet used for pair codes.
 /// Excludes 0, I, O, U to prevent visual confusion.
 const CROCKFORD_ALPHABET: &[u8; 32] = b"123456789ABCDEFGHJKLMNPQRSTVWXYZ";
-
-/// RFC 2898 PBKDF2 using HMAC-SHA256. Replaces the `pbkdf2` crate dependency
-/// which hasn't released a digest 0.11-compatible stable version yet.
-fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
-    use hmac::KeyInit as _;
-    // Derive the HMAC key schedule (ipad/opad) once and clone that keyed state
-    // per use. `new_from_slice` re-absorbs the padded key (2 SHA-256 blocks)
-    // on every call, which is wasted work repeated across all PBKDF2 rounds.
-    let keyed = Hmac::<Sha256>::new_from_slice(password).expect("HMAC accepts any key length");
-    for (i, chunk) in output.chunks_mut(32).enumerate() {
-        let mut u = {
-            let mut mac = keyed.clone();
-            mac.update(salt);
-            mac.update(&((i as u32) + 1).to_be_bytes());
-            let result: [u8; 32] = mac.finalize().into_bytes().into();
-            result
-        };
-        chunk.copy_from_slice(&u[..chunk.len()]);
-        for _ in 1..rounds {
-            let mut mac = keyed.clone();
-            mac.update(&u);
-            u = mac.finalize().into_bytes().into();
-            for (a, b) in chunk.iter_mut().zip(u.iter()) {
-                *a ^= b;
-            }
-        }
-    }
-}
 
 /// Validity duration for pair codes (approximately).
 const PAIR_CODE_VALIDITY_SECS: u64 = 180;
@@ -853,7 +824,8 @@ mod tests {
     /// form that re-ran `new_from_slice` every round.
     #[test]
     fn test_pbkdf2_matches_per_iteration_reference() {
-        use hmac::{KeyInit as _, Mac as _};
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        use sha2::Sha256;
 
         fn reference(password: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
             for (i, chunk) in output.chunks_mut(32).enumerate() {

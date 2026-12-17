@@ -107,6 +107,7 @@ pub enum Confirmation {
     LeaveGroup(ChatId),
     DeleteList(Arc<str>),
     Logout,
+    LockApp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +161,7 @@ pub enum SettingsPage {
     MediaUploadQuality,
     Notifications,
     Shortcuts,
+    AppLock,
     AudioDevices,
 }
 

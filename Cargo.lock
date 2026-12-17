@@ -8133,6 +8133,7 @@ dependencies = [
  "open",
  "phonenumber",
  "portable-atomic",
+ "rand 0.10.4",
  "rfd",
  "ringbuf",
  "rubato",
@@ -8140,6 +8141,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "unicode-segmentation",
@@ -8148,6 +8150,7 @@ dependencies = [
  "wacore-binary",
  "waproto",
  "whatsapp-rust",
+ "zeroize",
 ]
 
 [[package]]
