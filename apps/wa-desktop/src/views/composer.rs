@@ -1,4 +1,5 @@
 mod attach_menu;
+mod compose_notice;
 mod recording_bar;
 mod selection_bar;
 #[cfg(test)]
@@ -33,6 +34,9 @@ const INPUT_PADDING_Y: f32 = (BUTTON_SIZE - INPUT_LINE_HEIGHT) / 2.0;
 pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(selection) = &state.selection {
         return selection_bar::view(state, selection);
+    }
+    if let Some(block) = state.compose_block() {
+        return compose_notice::view(state, block);
     }
     let mode = state.theme_mode;
     if let Some(bar) = recording_bar::view(state) {
@@ -97,7 +101,8 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
         (state.popup == Popup::EmojiPanel).then(|| emoji_panel::view(state, window)),
         Anchor::Above,
         emoji_panel::panel_size(window).width,
-    );
+    )
+    .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
     let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
@@ -169,6 +174,15 @@ pub fn editor_binding(
         } else {
             Some(Binding::Enter)
         };
+    }
+    // Leave ordinary text paste in Iced; the app subscription separately checks for images.
+    if press.modifiers == iced::keyboard::Modifiers::COMMAND
+        && press
+            .key
+            .to_latin(press.physical_key)
+            .is_some_and(|key| key.eq_ignore_ascii_case(&'v'))
+    {
+        return Some(Binding::Paste);
     }
     let shortcut = shortcut_for(&press.key, press.physical_key, press.modifiers);
     if shortcut.is_some_and(|shortcut| !shortcut.is_plain()) {

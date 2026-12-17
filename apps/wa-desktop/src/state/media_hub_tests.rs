@@ -504,3 +504,47 @@ fn opening_a_video_with_an_evicted_file_requests_a_download() {
     );
     assert!(state.video.is_none());
 }
+
+#[test]
+fn a_rejected_download_does_not_leave_the_hub_item_pending() {
+    let (mut state, commands) = live("hub_rejected_download");
+    act(&mut state, HubAction::Open);
+    let [(ticket, _)] = &requests(&commands)[..] else {
+        panic!("one request");
+    };
+    state.media_hub_loaded(
+        *ticket,
+        Ok(HubPage {
+            items: vec![HubItem {
+                chat_title: Arc::from("Maya"),
+                is_group: false,
+                expires_at: None,
+                message: message(
+                    CHAT_MAYA,
+                    "video",
+                    10,
+                    media(MediaKind::Video, "video.mp4", None),
+                ),
+            }],
+            next: None,
+        }),
+    );
+
+    drop(commands);
+    act(
+        &mut state,
+        HubAction::Download {
+            chat_id: ChatId::from(CHAT_MAYA),
+            message_id: Arc::from("video"),
+        },
+    );
+
+    let [item] = hub(&state).list(HubSection::Listing).items.as_slice() else {
+        panic!("one Media Hub item");
+    };
+    assert!(matches!(
+        &item.message.content,
+        MessageContent::Media { attachment, .. }
+            if matches!(&attachment.download_state, MediaDownloadState::Failed(_))
+    ));
+}

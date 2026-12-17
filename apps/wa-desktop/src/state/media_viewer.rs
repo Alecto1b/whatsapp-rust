@@ -111,8 +111,8 @@ fn shown(message: &UiMessage) -> Option<Shown> {
     }
     match attachment.kind {
         MediaKind::Image => on_disk(attachment.local_path.as_deref())
-            .or_else(|| on_disk(attachment.thumb_path.as_deref()))
-            .map(|path| Shown::Photo(path.to_path_buf())),
+            .map(|path| Shown::Photo(path.to_path_buf()))
+            .or_else(|| on_disk(attachment.thumb_path.as_deref()).map(|_| Shown::PhotoPending)),
         MediaKind::Video => Some(Shown::Video {
             poster: on_disk(attachment.thumb_path.as_deref()).map(Path::to_path_buf),
         }),

@@ -148,6 +148,7 @@ fn a_recording_replaces_the_input_with_a_timer() {
         missing: Vec::new(),
         pcm: vec![0; 32_000],
         log: Arc::new(Mutex::new(Vec::new())),
+        ..FakeLauncher::default()
     }));
     let _ = state.update(Message::Capture(CaptureAction::StartVoice));
 
@@ -217,4 +218,193 @@ fn a_sticker_is_picked_from_its_own_segment_and_sent() {
         &state.messages.last().expect("message").content,
         MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Sticker
     ));
+}
+
+#[test]
+fn closing_the_emoji_panel_with_escape_restores_focus_to_the_composer() {
+    use crate::state::shortcuts::Shortcut;
+    use iced::{Event, Point, mouse};
+
+    let mut state = demo_state("composer_emoji_escape");
+    let _ = state.update(Message::Shortcut(Shortcut::EmojiPanel));
+    assert_eq!(state.popup, Popup::EmojiPanel);
+
+    let escape_messages: Vec<Message> = {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (1200.0, 800.0),
+            view(&state),
+        );
+        let _ = ui.click("Search emoji").expect("emoji search input");
+        let _ = ui.simulate(press(Named::Escape, Modifiers::empty()));
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(escape_messages.as_slice(), [Message::EscapePressed]),
+        "{escape_messages:?}"
+    );
+
+    let focus_task = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(focus_task.units(), 1);
+    interact(&mut state, view, |ui| {
+        assert!(ui.find(composer_id()).is_ok());
+    });
+
+    let _ = state.update(Message::Shortcut(Shortcut::EmojiPanel));
+    assert_eq!(state.popup, Popup::EmojiPanel);
+    let shortcut_task = state.update(Message::Shortcut(Shortcut::Escape));
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(shortcut_task.units(), 1);
+
+    let _ = state.update(Message::Shortcut(Shortcut::EmojiPanel));
+    let outside_messages: Vec<Message> = {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            (1200.0, 800.0),
+            view(&state),
+        );
+        ui.point_at(Point::new(1100.0, 700.0));
+        let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(outside_messages.as_slice(), [Message::ClosePopup]),
+        "{outside_messages:?}"
+    );
+    let outside_task = state.update(Message::ClosePopup);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(outside_task.units(), 0);
+
+    let _ = state.update(Message::TogglePopup(Popup::AttachMenu));
+    let attach_task = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(attach_task.units(), 0);
+
+    state.active_chat_id = None;
+    state.popup = Popup::EmojiPanel;
+    let no_chat_task = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(no_chat_task.units(), 0);
+}
+
+fn paste_key(
+    key: &str,
+    modifiers: Modifiers,
+    text: Option<&str>,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::KeyPress {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::{Code, Physical};
+    iced::widget::text_editor::KeyPress {
+        key: Key::Character(key.into()),
+        modified_key: Key::Character(text.unwrap_or(key).into()),
+        physical_key: Physical::Code(Code::KeyV),
+        modifiers,
+        text: text.map(Into::into),
+        status,
+    }
+}
+
+#[test]
+fn focused_paste_keeps_the_text_binding_alongside_the_image_shortcut() {
+    use iced::widget::text_editor::{Binding, Status};
+    for key in ["v", "V", "м"] {
+        let press = paste_key(
+            key,
+            Modifiers::COMMAND,
+            None,
+            Status::Focused { is_hovered: false },
+        );
+        assert!(
+            matches!(
+                super::editor_binding(press, Message::SendComposerMessage, true),
+                Some(Binding::Paste)
+            ),
+            "{key} should select Iced's text paste binding"
+        );
+    }
+}
+
+#[test]
+fn paste_binding_never_steals_altgr_text_or_targets_an_unfocused_editor() {
+    use iced::widget::text_editor::{Binding, Status};
+    let altgr = paste_key(
+        "v",
+        Modifiers::CTRL | Modifiers::ALT,
+        Some("ˇ"),
+        Status::Focused { is_hovered: false },
+    );
+    assert!(matches!(
+        super::editor_binding(altgr, Message::SendComposerMessage, true),
+        Some(Binding::Insert('ˇ'))
+    ));
+    let inactive = paste_key("v", Modifiers::COMMAND, None, Status::Active);
+    assert!(super::editor_binding(inactive, Message::SendComposerMessage, true).is_none());
+}
+
+#[test]
+fn focused_composer_inserts_clipboard_text_through_iced() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::focusable;
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::{Event as KeyEvent, Key, Location};
+    use iced_test::core::clipboard::{Clipboard, Kind};
+    use iced_test::runtime::{UserInterface, user_interface::Cache};
+
+    const TEXT: &str = "baris pertama\nHalo 🌿";
+
+    struct TextClipboard;
+    impl Clipboard for TextClipboard {
+        fn read(&self, kind: Kind) -> Option<String> {
+            assert_eq!(kind, Kind::Standard);
+            Some(TEXT.to_owned())
+        }
+
+        fn write(&mut self, _kind: Kind, _contents: String) {
+            panic!("A paste must not write to the clipboard");
+        }
+    }
+
+    let mut state = demo_state("composer_iced_clipboard");
+    let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        None,
+    ))
+    .expect("headless renderer");
+    let mut messages = Vec::new();
+    {
+        let mut ui = UserInterface::build(
+            view(&state),
+            Size::new(1200.0, 800.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        ui.operate(&renderer, &mut focusable::focus(composer_id()));
+        let key = Key::Character("v".into());
+        let (_, statuses) = ui.update(
+            &[iced::Event::Keyboard(KeyEvent::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: Physical::Code(Code::KeyV),
+                location: Location::Standard,
+                modifiers: Modifiers::COMMAND,
+                text: None,
+                repeat: false,
+            })],
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut TextClipboard,
+            &mut messages,
+        );
+        assert_eq!(statuses, [iced::event::Status::Captured]);
+    }
+    assert_eq!(messages.len(), 1, "one text action, no paste duplication");
+    for message in messages {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.composer.text(), TEXT);
 }

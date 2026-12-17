@@ -89,17 +89,29 @@ fn allows_many_choices(payload: &wa::Message) -> bool {
         .is_some_and(|poll| poll.selectable_options_count != Some(1))
 }
 
+fn forwarded_content(source: &MessageContent) -> MessageContent {
+    let mut content = source.clone();
+    // Completion is keyed to the source message, not the newly sent copy.
+    if let MessageContent::Media { attachment, .. } = &mut content
+        && attachment.download_state == MediaDownloadState::Downloading
+    {
+        attachment.download_state = MediaDownloadState::RemoteAvailable;
+    }
+    content
+}
+
 impl BridgeContext {
     pub(super) async fn publish_outbound(
         &self,
         outbound: Outbound,
         payload: &wa::Message,
     ) -> Result<(), AppError> {
+        let connected_owner = self.own_jid_string();
         let own_jid: Arc<str> = Arc::from(
             outbound
                 .sender
                 .map(|jid| jid.to_non_ad_string())
-                .or_else(|| self.own_jid_string())
+                .or_else(|| connected_owner.clone())
                 .unwrap_or_else(|| "me".to_string()),
         );
         let message = UiMessage {
@@ -127,6 +139,11 @@ impl BridgeContext {
                 Ok(summary)
             })
             .await?;
+        if let Some(owner) = connected_owner {
+            self.emit(BackendEvent::OutgoingMessageSent {
+                owner: Arc::from(owner),
+            });
+        }
         self.emit(BackendEvent::MessageUpserted(Box::new(message)));
         self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
         Ok(())
@@ -186,7 +203,7 @@ impl BridgeContext {
                     Outbound {
                         chat_id: target.clone(),
                         message_id: Arc::from(sent.message_id.as_str()),
-                        content: source.content.clone(),
+                        content: forwarded_content(&source.content),
                         is_forwarded: true,
                         sender: None,
                     },
@@ -539,5 +556,62 @@ impl BridgeContext {
                 .await?;
         }
         self.emit_stickers().await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod forward_download_tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_media_does_not_inherit_an_in_flight_download() {
+        let attachment = MediaAttachment {
+            kind: MediaKind::Document,
+            mime_type: "application/pdf".to_string(),
+            file_name: Some("sample.pdf".to_string()),
+            file_size_bytes: Some(42),
+            duration_secs: None,
+            width: None,
+            height: None,
+            waveform: Vec::new(),
+            local_path: None,
+            thumb_path: None,
+            thumbnail: None,
+            download_state: MediaDownloadState::Downloading,
+            direct_path: Some("/sample".to_string()),
+            media_key: Some(vec![1; 32]),
+            file_sha256: Some(vec![2; 32]),
+            file_enc_sha256: Some(vec![3; 32]),
+            view_once: false,
+            album_parent: None,
+        };
+        let source = MessageContent::Media {
+            attachment: Box::new(attachment.clone()),
+            caption: Some("Sample".to_string()),
+        };
+
+        let mut expected = attachment;
+        expected.download_state = MediaDownloadState::RemoteAvailable;
+        assert!(matches!(
+            forwarded_content(&source),
+            MessageContent::Media { attachment, caption }
+                if *attachment == expected && caption.as_deref() == Some("Sample")
+        ));
+        assert!(matches!(
+            &source,
+            MessageContent::Media { attachment, .. }
+                if attachment.download_state == MediaDownloadState::Downloading
+        ));
+
+        expected.download_state = MediaDownloadState::Ready;
+        expected.local_path = Some(PathBuf::from("/existing/sample.pdf"));
+        let source = MessageContent::Media {
+            attachment: Box::new(expected.clone()),
+            caption: None,
+        };
+        assert!(matches!(
+            forwarded_content(&source),
+            MessageContent::Media { attachment, .. } if *attachment == expected
+        ));
     }
 }

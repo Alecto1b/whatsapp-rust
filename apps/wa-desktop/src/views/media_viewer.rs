@@ -143,10 +143,18 @@ fn video_picture(
     })
 }
 
+fn photo_preview(message: Option<&UiMessage>) -> Option<image::Handle> {
+    let path = message
+        .and_then(attachment_of)
+        .and_then(|attachment| attachment.thumb_path.as_deref())
+        .filter(|path| path.is_file());
+    video_picture(path, message)
+}
+
 fn thumbnail(item: &ViewerItem) -> Option<image::Handle> {
     match &item.shown {
         Shown::Photo(path) => Some(image::Handle::from_path(path)),
-        Shown::PhotoPending => video_picture(None, item.message.as_ref()),
+        Shown::PhotoPending => photo_preview(item.message.as_ref()),
         Shown::Video { poster } => video_picture(poster.as_deref(), item.message.as_ref()),
     }
 }
@@ -158,7 +166,7 @@ fn pending_photo_stage<'a>(mode: ThemeMode, live: Option<&'a UiMessage>) -> Elem
     };
     let downloading = attachment_of(message)
         .is_some_and(|attachment| attachment.download_state == MediaDownloadState::Downloading);
-    let preview = video_picture(None, live).map(|handle| {
+    let preview = photo_preview(live).map(|handle| {
         image(handle)
             .width(Length::Fill)
             .height(Length::Fill)
