@@ -31,6 +31,7 @@ impl super::AppState {
         self.communities.clear();
         self.starred_messages.clear();
         self.library = Library::default();
+        self.groups = super::groups::Groups::default();
         self.profile_name_draft.clear();
         self.profile_about_draft.clear();
         self.account.privacy.clear();

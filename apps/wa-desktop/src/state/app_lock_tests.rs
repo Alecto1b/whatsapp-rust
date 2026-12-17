@@ -1,6 +1,6 @@
 use super::*;
 use crate::backend::BackendHandle;
-use crate::backend::api::{FeatureCommand, VoiceClip};
+use crate::backend::api::{FeatureCommand, FeatureEvent, GroupControls, GroupEvent, VoiceClip};
 use crate::backend::calls::{CallEvent, CallKey, IncomingOffer};
 use crate::backend::capture::CaptureError;
 use crate::backend::capture::fake::FakeLauncher;
@@ -11,7 +11,7 @@ use crate::model::{
     ThemeMode, UiMessage,
 };
 use crate::state::attach_preview::{PreviewAction, read_items};
-use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN};
+use crate::state::demo_seed::{CHAT_CYCLING, CHAT_MAYA, CHAT_OWEN, DEMO_SELF_JID};
 use crate::state::notifications::NotificationRequest;
 use crate::state::recording::{CameraState, CaptureAction, VoiceState};
 use crate::state::shortcuts::shortcut_for;
@@ -650,6 +650,93 @@ fn a_voice_note_still_encoding_when_the_app_locks_is_sent() {
             if matches!(**feature, FeatureCommand::SendVoiceNote { .. })
     )));
     assert!(matches!(state.voice, VoiceState::Idle));
+}
+
+#[test]
+fn losing_group_write_access_while_locked_stops_an_inflight_voice_note() {
+    let (mut state, _) = enabled("app_lock_group_voice");
+    let group = ChatId::from(CHAT_CYCLING);
+    drive(&mut state, Message::SelectChat(group.clone()));
+    let commands = go_live(&mut state);
+    set_group_writing(&mut state, &group, false);
+    state.voice = VoiceState::Encoding {
+        chat_id: group.clone(),
+    };
+    act(&mut state, AppLockAction::LockNow);
+    assert!(state.app_lock.is_locked());
+    drop(sent(&commands));
+
+    set_group_writing(&mut state, &group, true);
+    assert!(state.compose_block_in(&group).is_some());
+    let path = temp_file("app_lock_group_voice_clip", "clip.ogg");
+    capture(
+        &mut state,
+        CaptureAction::VoiceEncoded(
+            group,
+            Ok(VoiceClip {
+                path: path.clone(),
+                duration_secs: 1,
+                waveform: vec![1],
+            }),
+        ),
+    );
+
+    assert!(matches!(state.voice, VoiceState::Idle));
+    assert!(!path.exists());
+    assert!(!sent(&commands).iter().any(|command| matches!(
+        command,
+        BackendCommand::Feature(feature)
+            if matches!(**feature, FeatureCommand::SendVoiceNote { .. })
+    )));
+    assert!(state.app_lock.is_locked());
+}
+
+#[test]
+fn a_group_photo_arriving_after_lock_and_role_change_is_not_sent_or_kept() {
+    let (mut state, _) = enabled("app_lock_group_camera");
+    let group = ChatId::from(CHAT_CYCLING);
+    drive(&mut state, Message::SelectChat(group.clone()));
+    let commands = go_live(&mut state);
+    set_group_writing(&mut state, &group, false);
+    state.camera = CameraState::Capturing {
+        chat_id: group.clone(),
+    };
+    act(&mut state, AppLockAction::LockNow);
+    assert_eq!(state.camera, CameraState::Idle);
+    drop(sent(&commands));
+
+    set_group_writing(&mut state, &group, true);
+    assert!(state.compose_block_in(&group).is_some());
+    let frame = temp_file("app_lock_group_frame", "frame.jpg");
+    capture(
+        &mut state,
+        CaptureAction::PhotoTaken(group, Ok(frame.clone())),
+    );
+    capture(&mut state, CaptureAction::SendPhoto);
+
+    assert_eq!(state.camera, CameraState::Idle);
+    assert!(!frame.exists());
+    assert!(
+        !sent(&commands)
+            .iter()
+            .any(|command| matches!(command, BackendCommand::SendMediaFile { .. }))
+    );
+    assert!(state.app_lock.is_locked());
+}
+
+fn set_group_writing(state: &mut AppState, group: &ChatId, admins_only: bool) {
+    event(
+        state,
+        BackendEvent::Feature(Box::new(FeatureEvent::Group(GroupEvent::Controls {
+            chat_id: group.clone(),
+            controls: GroupControls {
+                me: Some(Arc::from(DEMO_SELF_JID)),
+                announce: admins_only,
+                i_am_admin: false,
+                ..GroupControls::default()
+            },
+        }))),
+    );
 }
 
 #[test]
