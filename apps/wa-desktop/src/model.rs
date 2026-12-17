@@ -890,6 +890,10 @@ pub enum BackendEvent {
         mentions_me: bool,
     },
     LiveReactionReceived(ReactionAlert),
+    /// A local send succeeded. Never emitted by replay, optimistic rows or receipts.
+    OutgoingMessageSent {
+        owner: Arc<str>,
+    },
     StatusRemoved(Arc<str>),
     AccountKindLoaded(AccountKind),
     AccountRemoved,

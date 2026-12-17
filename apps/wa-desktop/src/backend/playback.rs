@@ -536,6 +536,56 @@ impl AudioOutput for CpalOutput {
     }
 }
 
+/// Keep tone playback separate from voice notes and coalesce bursts of sends.
+pub(super) fn send_tone_worker(router: AudioRouter) -> mpsc::SyncSender<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let started = std::thread::Builder::new()
+        .name("wa-send-tone".into())
+        .spawn(move || {
+            let output = CpalOutput(router);
+            while rx.recv().is_ok() {
+                if let Err(error) = play_send_tone(&output) {
+                    log::debug!("outgoing tone unavailable: {error}");
+                }
+                // Do not replay a backlog after a slow device open.
+                let _ = rx.try_recv();
+            }
+        });
+    if let Err(error) = started {
+        log::debug!("outgoing tone thread unavailable: {error}");
+    }
+    tx
+}
+
+fn play_send_tone(output: &dyn AudioOutput) -> Result<(), PlaybackError> {
+    let mut sink = output.open()?;
+    let channels = sink.channels().count();
+    let frames = (sink.sample_rate() as usize * 72 / 1_000).max(1);
+    // Original short sine cue, with fade-in/out and quiet amplitude.
+    let pcm: Vec<i16> = (0..frames)
+        .flat_map(|frame| {
+            let phase = frame as f32 / frames as f32;
+            let envelope = (phase * std::f32::consts::PI).sin().powi(2);
+            let wave = (std::f32::consts::TAU * 48.0 * phase).sin();
+            std::iter::repeat_n((1_800.0 * envelope * wave) as i16, channels)
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_millis(180);
+    let mut consumed = 0;
+    while Instant::now() < until {
+        if consumed < pcm.len() {
+            consumed += sink.write(&pcm[consumed..]);
+        }
+        if consumed == pcm.len() && sink.queued() == 0 {
+            // Let the host deliver the final buffered period.
+            std::thread::sleep(Duration::from_millis(50));
+            break;
+        }
+        std::thread::sleep(PUMP_INTERVAL);
+    }
+    Ok(())
+}
+
 fn open_sink(target: Option<&DeviceId>) -> Result<Box<dyn AudioSink>, PlaybackError> {
     let device = open_device(DeviceKind::Speaker, target)
         .ok_or_else(|| PlaybackError::Device("no speaker was found".to_string()))?;
