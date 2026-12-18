@@ -206,7 +206,7 @@ fn a_poll_option_can_move_twice_without_sending_or_changing_other_fields() {
     let draft = state.drafts.poll.as_ref().unwrap();
     assert_eq!(draft.request().options, ["Friday", "Monday", "Tuesday"]);
     assert_eq!(draft.question, "Day?");
-    assert!(draft.allow_multiple);
+    assert!(!draft.allow_multiple);
     assert_eq!(state.messages.len(), initial);
     interact(&mut state, dialog, |ui| {
         ui.click("Send").expect("submit");
