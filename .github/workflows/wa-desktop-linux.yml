@@ -48,6 +48,9 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      WA_DESKTOP_TARGET: x86_64-unknown-linux-gnu
+      CARGO_TARGET_DIR: ${{ runner.temp }}/wa-desktop-target
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -56,9 +59,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev \
-            libxkbcommon-dev libwayland-dev
+            libxkbcommon-dev libwayland-dev binutils xvfb xauth xdotool
           pkg-config --modversion alsa
       - name: Load the pinned Rust toolchain
         run: rustup show
       - name: Build desktop release
-        run: cargo build --locked --release -p wa-desktop
+        run: cargo build --locked --release --target "$WA_DESKTOP_TARGET" -p wa-desktop --bin wa-desktop
+      - name: Smoke test and package the exact build
+        run: bash scripts/ci/wa-desktop-linux-artifact.sh package
+      - name: Upload the Linux preview build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wa-desktop-linux-x86_64-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wa-desktop-artifact/wa-desktop-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
