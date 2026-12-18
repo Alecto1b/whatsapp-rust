@@ -22,6 +22,7 @@ pub mod groups;
 pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
+pub mod mini_voice;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
@@ -235,6 +236,7 @@ pub enum Message {
     ToggleStarMessage(Arc<str>),
     DownloadMedia(Arc<str>),
     TogglePlayback(Arc<str>),
+    MiniVoice(mini_voice::MiniVoiceAction),
     SeekVoiceNote(Arc<str>, f32),
     CyclePlaybackSpeed,
     PlaybackProgress { session: u64, position_ms: u64 },
@@ -377,6 +379,8 @@ pub struct AppState {
     pub calls: CallsModel,
     pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
+    voice_sequence: playback::VoiceSequence,
+    mini_voice: Option<mini_voice::MiniVoiceSource>,
     played_notes: HashSet<Arc<str>>,
     resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
@@ -534,6 +538,8 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
             }),
             playback: None,
+            voice_sequence: Default::default(),
+            mini_voice: None,
             played_notes: HashSet::new(),
             resume_positions: HashMap::new(),
             playback_engine: PlaybackEngine::system(audio.router().clone()),
@@ -1045,6 +1051,7 @@ impl AppState {
                 }
             }
             Message::TogglePlayback(message_id) => self.handle_toggle_playback(message_id),
+            Message::MiniVoice(action) => self.handle_mini_voice(action),
             Message::SeekVoiceNote(message_id, fraction) => {
                 self.seek_voice_note(message_id, fraction);
             }
@@ -1498,6 +1505,7 @@ impl AppState {
 
     /// Drops state that belongs to the conversation being left.
     fn reset_chat_scoped_features(&mut self) {
+        self.voice_sequence.disarm();
         self.selection = None;
         self.forward = None;
         self.edit_draft = None;
@@ -1547,6 +1555,9 @@ impl AppState {
     }
 
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
+        if tab != self.nav_tab {
+            self.voice_sequence.disarm();
+        }
         self.nav_tab = tab;
         self.popup = Popup::None;
         self.settings_page = SettingsPage::Root;
@@ -1905,6 +1916,7 @@ impl AppState {
             .find(|m| m.id == message_id)
             .map(|m| (Arc::clone(&m.sender_jid), m.from_me));
 
+        self.stop_mini_voice_in(&chat_id, Some(&message_id));
         self.with_chat_window(|win| {
             win.patch_revoke(&chat_id, message_id.as_ref());
         });
@@ -1947,6 +1959,7 @@ impl AppState {
             return;
         };
 
+        self.stop_mini_voice_in(&chat_id, Some(&message_id));
         self.with_chat_window(|win| {
             win.remove_message(&chat_id, message_id.as_ref());
         });
@@ -2183,6 +2196,9 @@ impl AppState {
     }
 
     fn set_blocked(&mut self, chat_id: ChatId, next_blocked: bool) {
+        if next_blocked {
+            self.disarm_blocked_voice_sequence(&chat_id);
+        }
         if let Some(details) = &mut self.active_details
             && details.chat_id == chat_id
         {
@@ -2234,6 +2250,7 @@ impl AppState {
     }
 
     fn handle_clear_chat(&mut self, chat_id: ChatId) {
+        self.stop_mini_voice_in(&chat_id, None);
         if self.active_chat_id.as_ref() == Some(&chat_id) {
             self.with_chat_window(ChatWindow::clear);
             self.search_in_chat_results.clear();
@@ -2270,6 +2287,7 @@ impl AppState {
     }
 
     fn handle_delete_chat(&mut self, chat_id: ChatId) {
+        self.stop_mini_voice_in(&chat_id, None);
         if self.active_chat_id.as_ref() == Some(&chat_id) {
             self.handle_close_active_chat();
         }
@@ -2504,12 +2522,14 @@ impl AppState {
     fn handle_backend_event(&mut self, event: BackendEvent) -> Task<Message> {
         match event {
             BackendEvent::AuthChanged(auth) => {
+                self.mini_voice_auth_changed(&auth);
                 if let AuthState::Connected {
                     self_jid: current, ..
                 } = &self.auth
                     && !matches!(&auth, AuthState::Connected { self_jid: next, .. } if current == next)
                 {
                     self.notifier.invalidate_send_tones();
+                    self.voice_sequence.disarm();
                 }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
@@ -2559,6 +2579,7 @@ impl AppState {
                 chats.extend(open_chat);
                 sort_chats(&mut chats);
                 self.chats = chats;
+                self.stop_locked_mini_voice();
                 self.archived_count = archived_count;
                 self.total_unread = total_unread;
                 self.refresh_local_memory_stats();
@@ -2572,12 +2593,14 @@ impl AppState {
                 } else {
                     self.chats.push(incoming);
                 }
+                self.stop_locked_mini_voice();
                 sort_chats(&mut self.chats);
                 self.recompute_chat_counters();
                 self.refresh_local_memory_stats();
                 self.media_hub_outdated();
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                self.stop_mini_voice_in(&chat_id, None);
                 self.media_hub_outdated();
                 if self.active_chat_id.as_ref() == Some(&chat_id) {
                     self.handle_close_active_chat();
@@ -2624,6 +2647,7 @@ impl AppState {
             BackendEvent::MessageUpserted(msg) => {
                 let incoming = *msg;
                 let chat_id = incoming.chat_id.clone();
+                self.mini_voice_did_replace(&chat_id, &incoming.id, &incoming.content);
                 let is_active = self.active_chat_id.as_ref() == Some(&chat_id);
                 let (preview, badge) = summarize_message_content(&incoming.content);
 
@@ -2770,6 +2794,7 @@ impl AppState {
                 chat_id,
                 message_id,
             } => {
+                self.stop_mini_voice_in(&chat_id, Some(&message_id));
                 self.with_chat_window(|win| {
                     win.patch_revoke(&chat_id, message_id.as_ref());
                 });
@@ -2800,6 +2825,9 @@ impl AppState {
             }
             BackendEvent::ChatDetailsLoaded(details) => {
                 let details = *details;
+                if details.is_blocked {
+                    self.disarm_blocked_voice_sequence(&details.chat_id);
+                }
                 if self.active_chat_id.as_ref() == Some(&details.chat_id) {
                     self.ask_photos(
                         details

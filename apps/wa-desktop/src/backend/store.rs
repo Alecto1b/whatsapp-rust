@@ -28,6 +28,7 @@ mod link_preview;
 mod media_hub;
 mod message_limits;
 mod reactions;
+mod voice_sequence;
 
 pub use archive_setting::ArchiveRevision;
 

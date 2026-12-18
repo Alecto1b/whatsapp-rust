@@ -6,6 +6,8 @@ impl super::AppState {
         self.notifier.invalidate_send_tones();
         self.account_kind = AccountKind::default();
         self.stop_playback();
+        self.played_notes.clear();
+        self.resume_positions.clear();
         self.drop_all_drafts();
         self.forget_people_photos();
         self.handle_close_active_chat();
