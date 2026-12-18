@@ -1,6 +1,6 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::member_picker::{self, PickerScreen, back_header, round_button};
-use crate::state::groups::{GroupAction, NewGroup, NewGroupStep};
+use crate::state::groups::{GroupAction, NEW_GROUP_SEARCH_ID, NewGroup, NewGroupStep};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, palette, spacing, styles, typography};
 use iced::widget::{column, container, space, text_input};
@@ -19,6 +19,7 @@ pub(super) fn view<'a>(state: &'a AppState, draft: &'a NewGroup) -> Element<'a, 
                     "Add group members",
                 ),
                 picker: &draft.picker,
+                search_id: NEW_GROUP_SEARCH_ID,
                 people: state.people_matching(&draft.picker.query),
                 next: (Icon::ArrowForward, Message::Groups(GroupAction::Next)),
             },

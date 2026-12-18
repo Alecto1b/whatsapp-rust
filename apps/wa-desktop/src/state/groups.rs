@@ -9,6 +9,8 @@ use iced::Task;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub const NEW_GROUP_SEARCH_ID: &str = "new-group-search";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedMember {
     pub id: ChatId,
@@ -113,7 +115,10 @@ pub enum GroupAction {
 impl AppState {
     pub(super) fn handle_group(&mut self, action: GroupAction) -> Task<Message> {
         match action {
-            GroupAction::StartNewGroup => self.start_new_group(),
+            GroupAction::StartNewGroup => {
+                self.start_new_group();
+                return iced::widget::operation::focus(NEW_GROUP_SEARCH_ID);
+            }
             GroupAction::PickerQuery(query) => {
                 if let Some(picker) = self.active_picker() {
                     picker.query = query;
