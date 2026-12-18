@@ -2,6 +2,7 @@ pub mod account;
 pub mod attach_preview;
 pub mod audio_devices;
 pub mod calls;
+pub mod chat_selection;
 pub mod chat_settings;
 mod chat_timer;
 pub mod chat_window;
@@ -70,6 +71,7 @@ use crate::model::{
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
+use crate::state::chat_selection::{ChatSelection, ChatSelectionAction};
 use crate::state::chat_window::{ChatWindow, apply_local_reaction, upgrade_receipt};
 use crate::state::chats::{ChatsAction, LibraryDialog, MediaTab};
 use crate::state::compose::{ComposeAction, Drafts, ExpressionTab};
@@ -285,6 +287,7 @@ pub enum Message {
     DismissToast,
     Logout,
     Selection(SelectionAction),
+    ChatSelection(ChatSelectionAction),
     Forward(ForwardAction),
     Edit(EditAction),
     Compose(ComposeAction),
@@ -364,6 +367,7 @@ pub struct AppState {
     pub memory_stats: MemoryStats,
     pub toast_error: Option<String>,
     pub selection: Option<Selection>,
+    pub chat_selection: Option<ChatSelection>,
     pub forward: Option<ForwardDraft>,
     pub edit_draft: Option<EditDraft>,
     pub drafts: Drafts,
@@ -520,6 +524,7 @@ impl AppState {
                 ..AccountState::default()
             },
             selection: None,
+            chat_selection: None,
             forward: None,
             edit_draft: None,
             drafts: Drafts::default(),
@@ -884,6 +889,7 @@ impl AppState {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
+        self.settle_chat_selection();
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
             self.take_timeline_snap(),
@@ -903,6 +909,7 @@ impl AppState {
         match message {
             Message::BackendEvent(event) => return self.handle_backend_event(*event),
             Message::WindowResized(width, height) => {
+                self.resize_chat_selection(width, height);
                 self.window_width = width;
                 self.window_height = height;
             }
@@ -1158,6 +1165,7 @@ impl AppState {
             }
             Message::Logout => self.handle_logout(),
             Message::Selection(action) => return self.handle_selection(action),
+            Message::ChatSelection(action) => self.handle_chat_selection(action),
             Message::Forward(action) => return self.handle_forward(action),
             Message::Edit(action) => return self.handle_edit(action),
             Message::Compose(action) => return self.handle_compose(action),
@@ -1480,6 +1488,8 @@ impl AppState {
             self.close_video();
         } else if self.active_status_id.is_some() {
             self.show_status(None);
+        } else if self.chat_selection.is_some() {
+            self.end_chat_selection();
         } else if self.library.channel_preview.is_some() {
             self.library.channel_preview = None;
         } else if self.nav_tab == NavTab::Channels && self.library.channel_feed.is_some() {
@@ -2511,6 +2521,13 @@ impl AppState {
                 {
                     self.notifier.invalidate_send_tones();
                 }
+                if let AuthState::Connected { self_jid, .. } = &auth
+                    && self
+                        .self_identity()
+                        .is_some_and(|(owner, _, _)| owner != self_jid.as_ref())
+                {
+                    self.end_chat_selection();
+                }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
                 if let AuthState::Connected {
@@ -2557,6 +2574,7 @@ impl AppState {
                     .filter(|open| chats.iter().all(|c| c.id != open.id))
                     .cloned();
                 chats.extend(open_chat);
+                chats.extend(self.selected_chats_outside(&chats));
                 sort_chats(&mut chats);
                 self.chats = chats;
                 self.archived_count = archived_count;
@@ -2567,6 +2585,13 @@ impl AppState {
             }
             BackendEvent::ChatUpserted(chat) => {
                 let incoming = *chat;
+                if let Some(details) = &mut self.active_details
+                    && details.chat_id == incoming.id
+                {
+                    details.is_archived = incoming.is_archived;
+                    details.is_muted = incoming.is_muted;
+                    details.is_pinned = incoming.is_pinned;
+                }
                 if let Some(existing) = self.chats.iter_mut().find(|c| c.id == incoming.id) {
                     *existing = incoming;
                 } else {

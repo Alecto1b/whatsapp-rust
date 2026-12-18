@@ -2,6 +2,8 @@ use super::AppState;
 use super::chats::LibraryDialog;
 use crate::model::{BackendCommand, ChatId, ChatMute, ChatSummary};
 
+use std::sync::Arc;
+
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +38,14 @@ impl MuteDuration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MuteTarget {
+    Chat(ChatId),
+    Selection(Arc<[ChatId]>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MuteDialog {
-    pub chat_id: ChatId,
+    pub target: MuteTarget,
     pub duration: MuteDuration,
 }
 
@@ -45,6 +53,7 @@ pub struct MuteDialog {
 pub enum MuteAction {
     Choose(MuteDuration),
     Confirm,
+    ConfirmSelection(Arc<[ChatId]>),
 }
 
 impl AppState {
@@ -58,7 +67,7 @@ impl AppState {
             return;
         }
         self.library.dialog = Some(LibraryDialog::Mute(MuteDialog {
-            chat_id,
+            target: MuteTarget::Chat(chat_id),
             duration: MuteDuration::EightHours,
         }));
     }
@@ -71,11 +80,28 @@ impl AppState {
                 }
             }
             MuteAction::Confirm => {
-                let Some(LibraryDialog::Mute(dialog)) = self.library.dialog.take() else {
-                    return;
-                };
-                let mute = dialog.duration.mute_from(wacore::time::now_millis());
-                self.apply_mute(dialog.chat_id, mute);
+                if let Some(LibraryDialog::Mute(MuteDialog {
+                    target: MuteTarget::Chat(chat_id),
+                    duration,
+                })) = &self.library.dialog
+                {
+                    let mute = duration.mute_from(wacore::time::now_millis());
+                    let chat_id = chat_id.clone();
+                    self.library.dialog = None;
+                    self.apply_mute(chat_id, mute);
+                }
+            }
+            MuteAction::ConfirmSelection(listed) => {
+                if let Some(LibraryDialog::Mute(MuteDialog {
+                    target: MuteTarget::Selection(ids),
+                    duration,
+                })) = &self.library.dialog
+                    && Arc::ptr_eq(ids, &listed)
+                {
+                    let mute = duration.mute_from(wacore::time::now_millis());
+                    self.library.dialog = None;
+                    self.mute_selection(&listed, mute);
+                }
             }
         }
     }
@@ -89,7 +115,7 @@ impl AppState {
             .find(|c| &c.id == chat_id)
     }
 
-    fn apply_mute(&mut self, chat_id: ChatId, mute: ChatMute) {
+    pub(super) fn apply_mute(&mut self, chat_id: ChatId, mute: ChatMute) {
         let Some(chat) = self.known_chat_mut(&chat_id) else {
             return;
         };

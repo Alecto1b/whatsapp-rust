@@ -10,7 +10,7 @@ use crate::state::chats::{
     CONTACT_FIRST_ID, CONTACT_LAST_ID, CONTACT_PHONE_ID, ChatsAction, ContactForm, LibraryDialog,
     PickPurpose,
 };
-use crate::state::mute::{MuteAction, MuteDialog, MuteDuration};
+use crate::state::mute::{MuteAction, MuteDialog, MuteDuration, MuteTarget};
 use crate::state::preferences::ThemeChoice;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
@@ -360,12 +360,24 @@ fn mute_dialog(mode: ThemeMode, dialog: &MuteDialog) -> Element<'_, Message> {
     let buttons = row![
         space::horizontal(),
         secondary(mode, "Cancel", Message::Chats(ChatsAction::CloseDialog)),
-        primary(mode, "Mute", Some(Message::Mute(MuteAction::Confirm))),
+        primary(
+            mode,
+            "Mute",
+            Some(Message::Mute(match &dialog.target {
+                MuteTarget::Chat(_) => MuteAction::Confirm,
+                MuteTarget::Selection(ids) => MuteAction::ConfirmSelection(ids.clone()),
+            }))
+        ),
     ]
     .spacing(spacing::SM);
+    let title = match &dialog.target {
+        MuteTarget::Chat(_) => "Mute notifications",
+        MuteTarget::Selection(chats) if chats.len() == 1 => "Mute selected chat for...",
+        MuteTarget::Selection(_) => "Mute selected chats for...",
+    };
     modal(
         mode,
-        "Mute notifications",
+        title,
         column![choices(mode, options), buttons].spacing(spacing::MD),
     )
 }

@@ -4,6 +4,7 @@ mod avatar;
 pub mod calls;
 mod channels;
 pub mod chat_list;
+mod chat_selection;
 mod chats_settings;
 mod composer;
 mod connection_banner;
@@ -679,6 +680,7 @@ mod tests {
                 Popup::AttachMenu,
                 Popup::EmojiPanel,
                 Popup::ChatRowMenu(chat_id.clone()),
+                Popup::SelectionMenu,
             ] {
                 state.popup = popup;
                 let _ = root(&state);

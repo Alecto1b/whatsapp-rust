@@ -14,7 +14,9 @@ use crate::model::{
 use crate::state::attach_preview::{PreviewAction, read_items};
 use crate::state::audio_devices::AudioDeviceAction;
 use crate::state::calls::CallsMessage;
-use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
+use crate::state::chat_selection::ChatSelectionAction;
+use crate::state::chats::ChatsAction;
+use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_OWEN, CHAT_PRIYA, CHAT_RUST_CORE};
 use crate::state::media_hub::HubAction;
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
@@ -218,9 +220,7 @@ fn render_parity_snapshots() {
 
     let mut draft_state = sized_demo_state("parity_draft", ThemeMode::Dark, true, size);
     let open_chat = draft_state.active_chat_id.clone();
-    let _ = draft_state.update(Message::SelectChat(ChatId::from(
-        crate::state::demo_seed::CHAT_OWEN,
-    )));
+    let _ = draft_state.update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
     draft_state.type_draft("Bring the spare cable tomorrow");
     if let Some(chat) = open_chat {
         let _ = draft_state.update(Message::SelectChat(chat));
@@ -895,9 +895,7 @@ fn render_chats_settings_snapshots() {
         ];
         for (name, step) in shots {
             if name == "upload_quality" {
-                let _ = state.update(Message::Chats(
-                    crate::state::chats::ChatsAction::CloseDialog,
-                ));
+                let _ = state.update(Message::Chats(ChatsAction::CloseDialog));
             }
             if let Some(step) = step {
                 let _ = state.update(step);
@@ -1186,6 +1184,50 @@ fn render_audio_device_snapshots() {
         render(&state, "settings_devices");
         fake_devices(&mut state, &[], &[]);
         render(&state, "settings_no_devices");
+    }
+}
+
+#[test]
+#[ignore = "writes reference PNGs to $WA_PARITY_DIR"]
+fn render_bulk_chat_snapshots() {
+    let Some(dir) = std::env::var_os("WA_PARITY_DIR") else {
+        eprintln!("WA_PARITY_DIR is unset, skipping parity snapshots");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create output dir");
+    let size = (1440, 900);
+    for (theme_name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut state = sized_demo_state("parity_bulk_chats", theme, true, size);
+        let shot = |state: &AppState, name: &str| {
+            let path = dir.join(format!("{name}_{}x{}_{theme_name}.png", size.0, size.1));
+            render_png(state, size, &path).expect("render");
+        };
+        let select = |state: &mut AppState, chat: &str| {
+            let _ = state.update(Message::ChatSelection(ChatSelectionAction::Toggle(
+                ChatId::from(chat),
+            )));
+        };
+
+        let _ = state.update(Message::TogglePopup(Popup::ListMenu));
+        shot(&state, "list_menu");
+        let _ = state.update(Message::PopupAction(Box::new(Message::ChatSelection(
+            ChatSelectionAction::Start,
+        ))));
+        shot(&state, "selecting_none");
+        select(&mut state, CHAT_OWEN);
+        select(&mut state, CHAT_PRIYA);
+        shot(&state, "selecting_two");
+        let _ = state.update(Message::TogglePopup(Popup::SelectionMenu));
+        shot(&state, "selection_menu");
+        let _ = state.update(Message::PopupAction(Box::new(Message::ChatSelection(
+            ChatSelectionAction::Mute,
+        ))));
+        shot(&state, "mute_selected");
+        let _ = state.update(Message::Chats(ChatsAction::CloseDialog));
+        select(&mut state, CHAT_RUST_CORE);
+        let _ = state.update(Message::TogglePopup(Popup::SelectionMenu));
+        shot(&state, "selection_menu_with_group");
     }
 }
 

@@ -95,6 +95,7 @@ pub enum Popup {
     ParticipantMenu(Arc<str>),
     /// The microphone and speaker menu of the call card.
     CallAudio,
+    SelectionMenu,
     MediaHubSort,
     MediaHubItem(ChatId, Arc<str>),
 }
@@ -465,6 +466,27 @@ pub struct ChatSummary {
 const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
 
 impl ChatSummary {
+    /// Lists can also contain channels, broadcast recipients and device addresses;
+    /// none of those are eligible for this chat-only action.
+    pub fn can_bulk_edit(&self) -> bool {
+        let Some((user, server)) = self.id.as_str().split_once('@') else {
+            return false;
+        };
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        !self.is_locked
+            && match server {
+                "s.whatsapp.net" | "lid" => !self.is_group && digits(user),
+                "g.us" => {
+                    self.is_group
+                        && (digits(user)
+                            || user
+                                .split_once('-')
+                                .is_some_and(|(a, b)| digits(a) && digits(b)))
+                }
+                _ => false,
+            }
+    }
+
     /// Mute end times arrive in seconds from history sync and in milliseconds from app-state
     /// sync. A negative value means the chat is muted with no end.
     pub fn is_muted_at(&self, now_secs: i64) -> bool {
@@ -721,6 +743,14 @@ pub enum AppError {
     Protocol(String),
 }
 
+/// One change applied to several chats, reported once all of them were tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkChatAction {
+    Mute(ChatMute),
+    SetArchived(bool),
+    SetRead(bool),
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
@@ -849,6 +879,11 @@ pub enum BackendCommand {
     },
     DeleteChat {
         chat_id: ChatId,
+    },
+    BulkChats {
+        owner: Arc<str>,
+        chat_ids: Vec<ChatId>,
+        action: BulkChatAction,
     },
     LeaveGroup {
         chat_id: ChatId,

@@ -32,6 +32,7 @@ use whatsapp_rust::{
 mod account;
 mod archive_setting;
 mod avatars;
+mod bulk_chats;
 mod dispatch;
 mod groups;
 mod inbound;
@@ -1943,6 +1944,13 @@ impl BridgeContext {
                     prepend: false,
                 });
                 self.emit_chat_upserted(&chat_id).await;
+            }
+            BackendCommand::BulkChats {
+                owner,
+                chat_ids,
+                action,
+            } => {
+                self.apply_to_chats(&owner, chat_ids, action).await;
             }
             BackendCommand::DeleteChat { chat_id } => {
                 if let Some(ref client) = self.client
