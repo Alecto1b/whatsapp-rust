@@ -119,8 +119,12 @@ fn members_may_write(state: &mut AppState, chat: &str) {
 
 fn sends(commands: &async_channel::Receiver<BackendCommand>) -> usize {
     std::iter::from_fn(|| commands.try_recv().ok())
-        .filter(|command| matches!(command, BackendCommand::SendMediaFile { .. }))
-        .count()
+        .map(|command| match command {
+            BackendCommand::SendMediaFile { .. } => 1,
+            BackendCommand::SendMediaFiles { files, .. } => files.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 #[test]

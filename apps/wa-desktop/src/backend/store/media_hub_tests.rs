@@ -54,6 +54,8 @@ fn attachment(kind: MediaKind, name: &str, size: u64) -> MediaAttachment {
         media_key: None,
         file_sha256: None,
         file_enc_sha256: None,
+        view_once: false,
+        album_parent: None,
     }
 }
 

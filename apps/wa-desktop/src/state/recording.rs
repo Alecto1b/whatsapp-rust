@@ -7,8 +7,7 @@ use crate::backend::capture::{
 };
 use crate::backend::playback::PlaybackSpeed;
 use crate::model::{
-    ChatId, MediaAttachment, MediaDownloadState, MediaKind, MediaQuality, MessageContent, Popup,
-    SendAs,
+    ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup, SendAs,
 };
 use crate::state::playback::PlaybackState;
 use iced::Task;
@@ -527,6 +526,8 @@ impl AppState {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
+                album_parent: None,
             }),
             caption: None,
         };
@@ -594,7 +595,7 @@ impl AppState {
                     path,
                     caption,
                     SendAs::Detect,
-                    MediaQuality::Standard,
+                    super::media_send::SendChoice::default(),
                 );
             }
             other => self.camera = other,

@@ -514,6 +514,7 @@ impl AppState {
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
+                view_once_intro_seen: preferences.view_once_intro_seen,
                 chats: preferences.chats,
                 ..AccountState::default()
             },
@@ -986,6 +987,12 @@ impl AppState {
                 return self.open_attach_preview(chat_id, send_as, paths);
             }
             Message::FileDropped(path) => {
+                // Window-level drops arrive even when the discard dialog covers the album.
+                if self.active_attach_preview().is_some_and(|preview| {
+                    preview.prompt == Some(attach_preview::PreviewPrompt::Discard)
+                }) {
+                    return Task::none();
+                }
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     return self.open_attach_preview(chat_id, SendAs::Detect, vec![path]);
                 }
@@ -2813,6 +2820,12 @@ impl AppState {
                 thumb_path,
             } => {
                 self.patch_media_index(
+                    &chat_id,
+                    message_id.as_ref(),
+                    &local_path,
+                    thumb_path.as_deref(),
+                );
+                self.patch_viewer_media_ready(
                     &chat_id,
                     message_id.as_ref(),
                     &local_path,

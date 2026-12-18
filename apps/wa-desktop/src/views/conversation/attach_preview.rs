@@ -5,13 +5,13 @@ use super::{document_extension, file_badge, format_file_size, medium_font};
 use crate::model::{MediaQuality, Popup, ThemeMode};
 use crate::state::attach_preview::{AttachPreview, PreviewAction, PreviewItem, PreviewPrompt};
 use crate::state::{AppState, Message};
-use crate::theme::{Icon, icon, palette, radius, styles};
+use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
 use crate::views::emoji_panel;
 use crate::views::popover::{Anchor, popover};
 use iced::border::{self, Border};
 use iced::widget::{
     button, column, container, hover, image, opaque, row, scrollable, space, stack, svg, text,
-    text_input,
+    text_input, tooltip,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding, Size, color};
 
@@ -328,12 +328,12 @@ fn caption_row<'a>(state: &'a AppState, item: &'a PreviewItem) -> Element<'a, Me
             value: p.text_primary,
             selection: Color { a: 0.3, ..p.accent },
         });
-    let width = if item.image.is_some() {
+    let width = if item.image.is_some() || item.can_view_once() {
         PHOTO_CAPTION_WIDTH
     } else {
         DOCUMENT_CAPTION_WIDTH
     };
-    let field = stack![
+    let field = container(stack![
         input,
         container(caption_emoji(state))
             .width(Length::Fill)
@@ -341,14 +341,45 @@ fn caption_row<'a>(state: &'a AppState, item: &'a PreviewItem) -> Element<'a, Me
             .align_x(Alignment::End)
             .align_y(Alignment::Center)
             .padding(Padding::ZERO.right(CAPTION_EMOJI_INSET)),
-    ];
-    container(
-        container(container(field).width(Length::Fixed(width)))
-            .width(Length::Fixed(DOCUMENT_CAPTION_WIDTH)),
+    ])
+    .width(Length::Fixed(width));
+    let content: Element<'a, Message> = if state.active_preview_item_can_view_once(item) {
+        row![
+            field,
+            space::horizontal(),
+            view_once_button(mode, item.view_once)
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        field.into()
+    };
+    container(container(content).center_x(Length::Fixed(DOCUMENT_CAPTION_WIDTH)))
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .padding(Padding::from([CAPTION_ROW_PADDING, 0.0]))
+        .into()
+}
+
+fn view_once_button<'a>(mode: ThemeMode, on: bool) -> Element<'a, Message> {
+    let p = palette(mode);
+    let (glyph, color, tip) = if on {
+        (Icon::ViewOnceFilled, p.accent, "Turn off view once")
+    } else {
+        (Icon::ViewOnce, p.text_secondary, "Turn on view once")
+    };
+    let toggle = button(container(icon(glyph, 24.0, color)).center(Length::Fixed(TOOL_SIZE)))
+        .padding(0)
+        .style(styles::icon_button(mode))
+        .on_press(act(PreviewAction::ToggleViewOnce));
+    tooltip(
+        toggle,
+        container(text(tip).size(typography::CHAT_TIME).color(p.text_primary))
+            .padding(Padding::from([spacing::XS, spacing::SM]))
+            .style(styles::context_menu(mode)),
+        tooltip::Position::Top,
     )
-    .width(Length::Fill)
-    .center_x(Length::Fill)
-    .padding(Padding::from([CAPTION_ROW_PADDING, 0.0]))
+    .gap(8.0)
     .into()
 }
 
@@ -537,6 +568,14 @@ pub(in crate::views) fn prompt(state: &AppState) -> Option<Element<'_, Message>>
             PreviewPrompt::NotHd => (
                 "Can't set to HD",
                 Some("This media isn't HD resolution."),
+                vec![prompt_ok(mode)],
+            ),
+            PreviewPrompt::ViewOnceIntro => (
+                "View once messages give you more privacy",
+                Some(
+                    "When you send a photo or video as view once, it can be opened one time and \
+                     then disappears from the chat.",
+                ),
                 vec![prompt_ok(mode)],
             ),
             PreviewPrompt::Quality => return None,

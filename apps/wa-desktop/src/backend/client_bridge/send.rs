@@ -63,6 +63,8 @@ pub(super) fn uploaded_attachment(
         media_key: Some(upload.media_key.to_vec()),
         file_sha256: Some(upload.file_sha256.to_vec()),
         file_enc_sha256: Some(upload.file_enc_sha256.to_vec()),
+        view_once: false,
+        album_parent: None,
     }
 }
 
@@ -580,6 +582,8 @@ mod forward_download_tests {
             media_key: Some(vec![1; 32]),
             file_sha256: Some(vec![2; 32]),
             file_enc_sha256: Some(vec![3; 32]),
+            view_once: false,
+            album_parent: None,
         };
         let source = MessageContent::Media {
             attachment: Box::new(attachment.clone()),

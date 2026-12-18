@@ -461,6 +461,8 @@ mod tests {
                 media_key: None,
                 file_sha256: None,
                 file_enc_sha256: None,
+                view_once: false,
+                album_parent: None,
             }),
             caption: Some("secret caption".to_string()),
         };

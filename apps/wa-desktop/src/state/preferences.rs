@@ -67,6 +67,8 @@ pub struct Preferences {
     pub default_timer: DisappearingTimer,
     /// `None` follows the desktop's animation setting.
     pub reduce_motion: Option<bool>,
+    /// WA Web explains view once the first time it is turned on, then never again.
+    pub view_once_intro_seen: bool,
     pub chats: ChatPrefs,
 }
 
@@ -108,6 +110,7 @@ mod tests {
             },
             default_timer: DisappearingTimer::Week,
             reduce_motion: Some(true),
+            view_once_intro_seen: true,
             chats: ChatPrefs {
                 theme: Some(ThemeChoice::System),
                 hd_uploads: true,

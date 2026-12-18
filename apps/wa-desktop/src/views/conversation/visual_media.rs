@@ -9,10 +9,16 @@ use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::video::VideoAction;
 use crate::theme::layout::{MEDIA_FRAME_WIDTH, MEDIA_PORTRAIT_WIDTH};
 use crate::theme::{Icon, icon, palette, radius, spacing, styles, typography};
+use iced::advanced::image::{self as core_image, Renderer as _};
+use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::{Layout, Renderer as _, layout, renderer};
 use iced::border;
 use iced::gradient::Linear;
 use iced::widget::{button, column, container, image, row, space, stack, text};
-use iced::{Alignment, Background, Color, ContentFit, Element, Gradient, Length, Padding, Pixels};
+use iced::{
+    Alignment, Background, Color, ContentFit, Element, Gradient, Length, Padding, Pixels, Point,
+    Rectangle, Renderer, Size, Theme, mouse,
+};
 use std::path::Path;
 
 /// Below this a portrait photo is cropped instead of growing taller.
@@ -31,7 +37,7 @@ const CAPTION_PADDING: Padding = Padding {
     left: 6.0,
 };
 const SHADE_HEIGHT: f32 = 28.0;
-const SHADE: Color = Color::from_rgba(11.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, 0.5);
+pub(super) const SHADE: Color = Color::from_rgba(11.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, 0.5);
 const META_OVER_MEDIA: Padding = Padding {
     top: 0.0,
     right: 8.0,
@@ -120,7 +126,11 @@ pub(super) fn bubble_body<'a>(
     .into()
 }
 
-fn shaded_meta<'a>(mode: ThemeMode, msg: &'a UiMessage, size: FrameSize) -> Element<'a, Message> {
+pub(super) fn shaded_meta<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    size: FrameSize,
+) -> Element<'a, Message> {
     let shade = container(space())
         .width(Length::Fill)
         .height(Length::Fixed(SHADE_HEIGHT))
@@ -162,6 +172,12 @@ fn backdrop<'a>(
     size: FrameSize,
 ) -> Element<'a, Message> {
     let fitted = |handle: image::Handle| -> Element<'a, Message> {
+        if size.width == size.height {
+            return Element::new(SquareCover {
+                handle,
+                side: size.width,
+            });
+        }
         image(handle)
             .width(Length::Fixed(size.width))
             .height(Length::Fixed(size.height))
@@ -185,6 +201,76 @@ fn backdrop<'a>(
         .into()
 }
 
+/// The image widget does not honor Container's clipped viewport on every
+/// renderer. A real renderer layer clips the painted Cover image at the tile.
+struct SquareCover {
+    handle: image::Handle,
+    side: f32,
+}
+
+impl Widget<Message, Theme, Renderer> for SquareCover {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.side), Length::Fixed(self.side))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(limits.resolve(
+            Length::Fixed(self.side),
+            Length::Fixed(self.side),
+            Size::new(self.side, self.side),
+        ))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let Some(size) = renderer.measure_image(&self.handle) else {
+            return;
+        };
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let drawn = ContentFit::Cover.fit(
+            Size::new(size.width as f32, size.height as f32),
+            bounds.size(),
+        );
+        let draw_rect = Rectangle::new(
+            Point::new(
+                bounds.center_x() - drawn.width / 2.0,
+                bounds.center_y() - drawn.height / 2.0,
+            ),
+            drawn,
+        );
+        renderer.with_layer(clip, |renderer| {
+            renderer.draw_image(
+                core_image::Image {
+                    border_radius: border::Radius::new(FRAME_RADIUS),
+                    snap: true,
+                    ..core_image::Image::new(self.handle.clone())
+                },
+                draw_rect,
+                bounds,
+            );
+        });
+    }
+}
+
 fn centered<'a>(content: Element<'a, Message>, size: FrameSize) -> Element<'a, Message> {
     container(content)
         .width(Length::Fixed(size.width))
@@ -194,7 +280,7 @@ fn centered<'a>(content: Element<'a, Message>, size: FrameSize) -> Element<'a, M
         .into()
 }
 
-fn photo_frame<'a>(
+pub(super) fn photo_frame<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,
@@ -223,7 +309,7 @@ fn photo_frame<'a>(
     .into()
 }
 
-fn video_frame<'a>(
+pub(super) fn video_frame<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     attachment: &'a MediaAttachment,

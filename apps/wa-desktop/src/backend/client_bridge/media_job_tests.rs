@@ -1,3 +1,4 @@
+use super::media_album::AlbumRules;
 use super::media_job::{
     BoxFuture, BuildMessage, MediaSendDeps, MediaSendJob, MediaUploader, SentMedia,
 };
@@ -28,6 +29,18 @@ struct GatedUploader {
     ids: AtomicUsize,
     gates: Mutex<HashMap<Vec<u8>, oneshot::Receiver<()>>>,
     expirations: Mutex<HashMap<Vec<u8>, Option<u32>>>,
+    rules: Option<AlbumRules>,
+    refuse_messages: bool,
+    log: Mutex<Vec<Sent>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Sent {
+    Message(Box<wa::Message>),
+    Upload {
+        contents: Vec<u8>,
+        album: Option<wa::MessageKey>,
+    },
 }
 
 impl GatedUploader {
@@ -38,6 +51,10 @@ impl GatedUploader {
             .expect("gates")
             .insert(contents.to_vec(), wait);
         open
+    }
+
+    fn sent(&self) -> Vec<Sent> {
+        self.log.lock().expect("log").clone()
     }
 }
 
@@ -55,8 +72,13 @@ impl MediaUploader for GatedUploader {
         options: SendOptions,
         (bytes, _media_type): (Vec<u8>, MediaType),
         _build: BuildMessage,
+        album: Option<wa::MessageKey>,
     ) -> BoxFuture<'_, Result<SentMedia, AppError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.log.lock().expect("log").push(Sent::Upload {
+            contents: bytes.clone(),
+            album,
+        });
         self.expirations
             .lock()
             .expect("expirations")
@@ -71,6 +93,36 @@ impl MediaUploader for GatedUploader {
                 message: Arc::new(wa::Message::default()),
                 attachment: local_attachment(Path::new(&sent_name), SendAs::Document, None),
             })
+        })
+    }
+
+    fn album_rules(&self) -> BoxFuture<'_, AlbumRules> {
+        let rules = self.rules.unwrap_or(AlbumRules {
+            sender_enabled: false,
+            min_items: 4,
+            min_items_with_caption: 2,
+        });
+        Box::pin(async move { rules })
+    }
+
+    fn send_message(
+        &self,
+        _to: Jid,
+        _options: SendOptions,
+        message: wa::Message,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let refused = self.refuse_messages;
+        if !refused {
+            self.log
+                .lock()
+                .expect("log")
+                .push(Sent::Message(Box::new(message)));
+        }
+        Box::pin(async move {
+            if refused {
+                return Err(AppError::Media("send failed".to_string()));
+            }
+            Ok(())
         })
     }
 }
@@ -92,6 +144,8 @@ fn job(path: PathBuf, temp_id: &str) -> MediaSendJob {
         caption: None,
         send_as: SendAs::Document,
         quality: MediaQuality::Standard,
+        view_once: false,
+        album: None,
     }
 }
 
@@ -389,4 +443,101 @@ fn logging_out_stops_uploads_in_flight() {
             | BackendEvent::MessageUpserted(_)
             | BackendEvent::ChatUpserted(_)
     )));
+}
+
+const ALBUMS_ON: AlbumRules = AlbumRules {
+    sender_enabled: true,
+    min_items: 4,
+    min_items_with_caption: 2,
+};
+
+/// Sends four photos as one batch and returns what reached the uploader and
+/// the album each stored bubble belongs to.
+fn send_four_photos(label: &str, uploader: GatedUploader) -> (Vec<Sent>, Vec<Option<Arc<str>>>) {
+    let mut account = linked_account(label);
+    let uploader = Arc::new(uploader);
+    let jobs: Vec<MediaSendJob> = (1..=4)
+        .map(|n| {
+            let contents = format!("photo-{n}");
+            uploader.gate(contents.as_bytes()).send(()).expect("gate");
+            let path = file(&account, &format!("photo-{n}.jpg"), contents.as_bytes());
+            MediaSendJob {
+                send_as: SendAs::Detect,
+                ..job(path, &optimistic_id(n))
+            }
+        })
+        .collect();
+
+    let seen = run(async {
+        account
+            .ctx
+            .spawn_media_files(jobs, deps(&account, &uploader));
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |e| {
+            (1..=4).all(|n| confirmed(e, &optimistic_id(n)).is_some_and(|id| sent(e, &id)))
+        })
+        .await;
+        seen
+    });
+    let parents = (1..=4)
+        .map(|n| {
+            let id = confirmed(&seen, &optimistic_id(n)).expect("confirmed");
+            match stored(&account, &id).content {
+                MessageContent::Media { attachment, .. } => attachment.album_parent,
+                _ => None,
+            }
+        })
+        .collect();
+    (uploader.sent(), parents)
+}
+
+fn album_keys(sent: &[Sent]) -> Vec<Option<String>> {
+    sent.iter()
+        .filter_map(|entry| match entry {
+            Sent::Upload { album, .. } => Some(album.as_ref().and_then(|key| key.id.clone())),
+            Sent::Message(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn four_photos_go_out_as_an_album_announced_before_its_photos() {
+    let (sent, parents) = send_four_photos(
+        "media-album",
+        GatedUploader {
+            rules: Some(ALBUMS_ON),
+            ..GatedUploader::default()
+        },
+    );
+
+    let Some(Sent::Message(parent)) = sent.first() else {
+        panic!("the album parent should go out first: {sent:?}");
+    };
+    let album = parent.album_message.as_option().expect("album message");
+    assert_eq!(album.expected_image_count, Some(4));
+    assert_eq!(album.expected_video_count, Some(0));
+    assert_eq!(album_keys(&sent), vec![Some("srv-1".to_string()); 4]);
+    assert_eq!(parents, vec![Some(Arc::from("srv-1")); 4]);
+}
+
+#[test]
+fn photos_go_out_on_their_own_when_albums_are_off_or_the_parent_fails() {
+    let off = send_four_photos("media-album-off", GatedUploader::default());
+    let refused = send_four_photos(
+        "media-album-refused",
+        GatedUploader {
+            rules: Some(ALBUMS_ON),
+            refuse_messages: true,
+            ..GatedUploader::default()
+        },
+    );
+
+    for (sent, parents) in [off, refused] {
+        assert!(
+            sent.iter()
+                .all(|entry| matches!(entry, Sent::Upload { .. }))
+        );
+        assert_eq!(album_keys(&sent), vec![None; 4]);
+        assert_eq!(parents, vec![None; 4]);
+    }
 }

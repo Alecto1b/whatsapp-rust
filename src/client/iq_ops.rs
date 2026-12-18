@@ -107,6 +107,16 @@ impl Client {
         self.ab_props.get_bool(prop).await
     }
 
+    /// The server's value for an integer A/B prop, or `None` under the same
+    /// conditions as [`ab_prop_enabled`](Self::ab_prop_enabled), or when the
+    /// value is not an integer.
+    pub async fn ab_prop_int(&self, prop: wacore::iq::abprops::AbProp) -> Option<i64> {
+        self.ab_props
+            .get(prop)
+            .await
+            .and_then(|value| value.parse().ok())
+    }
+
     pub async fn fetch_privacy_settings(
         &self,
     ) -> Result<wacore::iq::privacy::PrivacySettingsResponse, crate::request::IqError> {
