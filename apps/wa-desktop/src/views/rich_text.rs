@@ -25,6 +25,7 @@ enum Token<'a> {
     Styled {
         start: usize,
         marker: char,
+        delimiter_len: usize,
         inner: &'a str,
     },
 }
@@ -39,7 +40,12 @@ impl Token<'_> {
     const fn end(self) -> usize {
         match self {
             Self::Link { start, url } => start + url.len(),
-            Self::Styled { start, inner, .. } => start + inner.len() + 2,
+            Self::Styled {
+                start,
+                inner,
+                delimiter_len,
+                ..
+            } => start + inner.len() + 2 * delimiter_len,
         }
     }
 }
@@ -111,16 +117,17 @@ fn next_token(input: &str) -> Option<Token<'_>> {
         let boundary = input[..start]
             .chars()
             .next_back()
-            .is_none_or(|prev| !prev.is_alphanumeric());
+            .is_none_or(|prev| !prev.is_alphanumeric() && !(ch == '`' && prev == '`'));
         if !boundary {
             return None;
         }
         if let Some(url) = link_at(&input[start..]) {
             return Some(Token::Link { start, url });
         }
-        styled_at(&input[start..], ch).map(|inner| Token::Styled {
+        styled_at(&input[start..], ch).map(|(inner, delimiter_len)| Token::Styled {
             start,
             marker: ch,
+            delimiter_len,
             inner,
         })
     })
@@ -135,9 +142,14 @@ fn link_at(rest: &str) -> Option<&str> {
     (url.len() > prefix.len()).then_some(url)
 }
 
-fn styled_at(rest: &str, marker: char) -> Option<&str> {
+fn styled_at(rest: &str, marker: char) -> Option<(&str, usize)> {
     if !matches!(marker, '*' | '_' | '~' | '`') {
         return None;
+    }
+    if marker == '`'
+        && let Some(body) = rest.strip_prefix("```")
+    {
+        return fenced_monospace(body).map(|inner| (inner, 3));
     }
     let body = &rest[1..];
     if body
@@ -149,12 +161,32 @@ fn styled_at(rest: &str, marker: char) -> Option<&str> {
     }
     body.match_indices(marker).find_map(|(end, _)| {
         let inner = &body[..end];
+        let after = &body[end + 1..];
         let closes = !inner.ends_with(char::is_whitespace)
             && !inner.contains('\n')
-            && body[end + 1..]
+            && (marker != '`' || (!inner.ends_with('`') && !after.starts_with('`')))
+            && after
                 .chars()
                 .next()
                 .is_none_or(|next| !next.is_alphanumeric());
+        closes.then_some((inner, 1))
+    })
+}
+
+/// A triple-backtick fence is a single token, not a run of inline delimiters.
+fn fenced_monospace(body: &str) -> Option<&str> {
+    if body.starts_with('`') {
+        return None;
+    }
+    body.match_indices("```").find_map(|(end, _)| {
+        let inner = &body[..end];
+        let after = &body[end + 3..];
+        let closes = !inner.is_empty()
+            && !inner.ends_with('`')
+            && after
+                .chars()
+                .next()
+                .is_none_or(|next| next != '`' && !next.is_alphanumeric());
         closes.then_some(inner)
     })
 }
@@ -211,6 +243,52 @@ mod tests {
                 Segment::Text(" now", PLAIN),
             ]
         );
+    }
+
+    #[test]
+    fn triple_backticks_style_the_full_body_without_leaking_delimiters() {
+        let mono = TextStyle {
+            mono: true,
+            ..PLAIN
+        };
+        let input = "try ```let n = 2;``` now";
+        assert_eq!(
+            parse(input),
+            vec![
+                Segment::Text("try ", PLAIN),
+                Segment::Text("let n = 2;", mono),
+                Segment::Text(" now", PLAIN),
+            ]
+        );
+        assert_eq!(plain(input), "try let n = 2; now");
+        assert_eq!(parse("`x`"), vec![Segment::Text("x", mono)]);
+    }
+
+    #[test]
+    fn triple_backticks_keep_multiline_code_and_inline_symbols_literal() {
+        let mono = TextStyle {
+            mono: true,
+            ..PLAIN
+        };
+        let code = "\n*star* + `inner`\nhttps://example.invalid\n";
+        let input = format!("```{code}```");
+        assert_eq!(parse(&input), vec![Segment::Text(code, mono)]);
+        assert_eq!(plain(&input), code);
+    }
+
+    #[test]
+    fn malformed_backtick_runs_do_not_become_single_tick_tokens() {
+        for input in [
+            "```open`",
+            "``x``",
+            "````x````",
+            "```x``",
+            "```x````",
+            "````x```",
+        ] {
+            assert_eq!(parse(input), vec![Segment::Text(input, PLAIN)], "{input}");
+            assert_eq!(plain(input), input);
+        }
     }
 
     #[test]
