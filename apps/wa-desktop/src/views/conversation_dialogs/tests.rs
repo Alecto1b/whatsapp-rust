@@ -316,7 +316,7 @@ fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
     use iced::advanced::renderer::Headless;
     use iced::widget::Id;
     use iced::{Pixels, Renderer, Size, Theme};
-    use iced_test::core::widget::operation::{self, Outcome, focusable};
+    use iced_test::core::widget::operation::{self, Operation, Outcome, focusable};
     use iced_test::runtime::{Action, UserInterface, task, user_interface};
 
     let mut state = demo_state("poll-queued-focus-owner");
