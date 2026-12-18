@@ -96,6 +96,19 @@ impl BridgeContext {
                 self.load_media_hub(ticket, query);
                 Ok(())
             }
+            FeatureCommand::CheckVoicePair(pair) => {
+                let allowed = if self.own_jid_string().as_deref() == Some(pair.owner.as_ref()) {
+                    let candidate = pair.clone();
+                    let files = self.config.data_dir.join("media").join("files");
+                    self.with_store(move |store| store.can_chain_voice_pair(&candidate, &files))
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                self.emit_feature(FeatureEvent::VoicePairChecked { pair, allowed });
+                Ok(())
+            }
             FeatureCommand::LoadPrivacy => self.emit_privacy().await,
             FeatureCommand::SetPrivacy { category, value } => {
                 self.set_privacy(category, value).await

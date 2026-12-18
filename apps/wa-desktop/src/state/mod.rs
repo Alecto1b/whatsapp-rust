@@ -377,6 +377,7 @@ pub struct AppState {
     pub calls: CallsModel,
     pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
+    voice_sequence: playback::VoiceSequence,
     played_notes: HashSet<Arc<str>>,
     resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
@@ -534,6 +535,7 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
             }),
             playback: None,
+            voice_sequence: Default::default(),
             played_notes: HashSet::new(),
             resume_positions: HashMap::new(),
             playback_engine: PlaybackEngine::system(audio.router().clone()),
@@ -1498,6 +1500,7 @@ impl AppState {
 
     /// Drops state that belongs to the conversation being left.
     fn reset_chat_scoped_features(&mut self) {
+        self.voice_sequence.disarm();
         self.selection = None;
         self.forward = None;
         self.edit_draft = None;
@@ -1547,6 +1550,9 @@ impl AppState {
     }
 
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
+        if tab != self.nav_tab {
+            self.voice_sequence.disarm();
+        }
         self.nav_tab = tab;
         self.popup = Popup::None;
         self.settings_page = SettingsPage::Root;
@@ -2510,6 +2516,7 @@ impl AppState {
                     && !matches!(&auth, AuthState::Connected { self_jid: next, .. } if current == next)
                 {
                     self.notifier.invalidate_send_tones();
+                    self.voice_sequence.disarm();
                 }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
