@@ -189,6 +189,9 @@ impl AppState {
             }
             Shortcut::NewGroup => self.open_new_group_from_shortcut(),
             Shortcut::SearchChats => {
+                if self.blocks_background_focus() {
+                    return Task::none();
+                }
                 if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) {
                     self.handle_select_nav_tab(NavTab::Chats);
                 }

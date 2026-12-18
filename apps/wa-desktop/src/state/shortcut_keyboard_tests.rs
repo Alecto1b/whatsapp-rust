@@ -544,3 +544,57 @@ fn chat_search_shortcut_keeps_keyboard_input_in_the_forward_dialog() {
         "ordinary drawer search should receive keyboard input: {messages:?}"
     );
 }
+
+#[test]
+fn global_chat_search_respects_edit_focus_and_resumes_after_cancel() {
+    let mut state = demo_state("keyboard-global-search-behind-edit");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    send_text(&mut state, "Editable fixture");
+    state.type_draft("Keep this unsent draft.");
+    let open = state.update(Message::Edit(EditAction::OpenLast));
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut cache = user_interface::Cache::default();
+    let mut focus = open;
+
+    for editing in [true, false] {
+        let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        apply_widget_tasks(&mut ui, &renderer, focus);
+        let key = key_character("/", Code::Slash, Modifiers::CTRL | Modifiers::ALT, false);
+        let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&key));
+        cache = ui.into_cache();
+        let search = state.update(
+            from_event(key, statuses[0], iced::window::Id::unique())
+                .expect("Search chats shortcut"),
+        );
+        let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        apply_widget_tasks(&mut ui, &renderer, search);
+        let (_, messages) = run_keys(
+            &mut ui,
+            &mut renderer,
+            &[key_character("a", Code::KeyA, Modifiers::empty(), true)],
+        );
+        cache = ui.into_cache();
+        if editing {
+            assert!(
+                matches!(messages.as_slice(), [Message::Edit(EditAction::Input(_))]),
+                "edit field should keep the keystroke: {messages:?}"
+            );
+        } else {
+            assert!(
+                matches!(messages.as_slice(), [Message::SearchChatsChanged(query)] if query == "a"),
+                "visible chat search should receive the keystroke: {messages:?}"
+            );
+        }
+        for message in messages {
+            let _ = state.update(message);
+        }
+        assert_eq!(state.composer.text(), "Keep this unsent draft.");
+        focus = if editing {
+            state.update(Message::Edit(EditAction::Cancel))
+        } else {
+            iced::Task::none()
+        };
+    }
+}
