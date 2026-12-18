@@ -3,6 +3,7 @@
 
 use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
+use super::groups::GroupAction;
 use super::media_viewer::ViewerAction;
 use super::new_chat::NEW_CHAT_SEARCH_ID;
 use super::recording::CaptureAction;
@@ -16,6 +17,7 @@ use iced::keyboard::{Key, Modifiers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     NewChat,
+    NewGroup,
     SearchChats,
     SearchInChat,
     ArchiveChat,
@@ -92,6 +94,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             _ => None,
         },
         (true, true, true) => match letter {
+            'n' => Some(Shortcut::NewGroup),
             'e' => Some(Shortcut::ArchiveChat),
             'm' => Some(Shortcut::MuteChat),
             'p' => Some(Shortcut::PinChat),
@@ -103,6 +106,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             _ => None,
         },
         (true, false, true) => match letter {
+            'n' => Some(Shortcut::NewGroup),
             'f' => Some(Shortcut::SearchInChat),
             'b' => Some(Shortcut::BlockContact),
             _ => None,
@@ -176,16 +180,14 @@ impl AppState {
             Shortcut::NewChat => {
                 // A compact or medium drawer still covers the new-chat panel
                 // after navigation. At narrow widths the panel replaces the chat.
-                let drawer_covers_panel = self.is_right_drawer_overlay()
-                    && !self.is_narrow_single_pane()
-                    && self.right_drawer != RightDrawerMode::Closed;
                 // Do not move focus beneath a dialog (notably the Edit focus scope).
-                if drawer_covers_panel || self.blocks_background_focus() {
+                if self.drawer_covers_navigation() || self.blocks_background_focus() {
                     return Task::none();
                 }
                 self.handle_select_nav_tab(NavTab::NewChat);
                 iced::widget::operation::focus(NEW_CHAT_SEARCH_ID)
             }
+            Shortcut::NewGroup => self.open_new_group_from_shortcut(),
             Shortcut::SearchChats => {
                 if !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived) {
                     self.handle_select_nav_tab(NavTab::Chats);
@@ -217,6 +219,34 @@ impl AppState {
             Shortcut::StarSelection => self.update(Message::Selection(SelectionAction::Star)),
             chat_shortcut => self.handle_chat_shortcut(chat_shortcut),
         }
+    }
+
+    fn drawer_covers_navigation(&self) -> bool {
+        self.is_right_drawer_overlay()
+            && !self.is_narrow_single_pane()
+            && self.right_drawer != RightDrawerMode::Closed
+    }
+
+    fn open_new_group_from_shortcut(&mut self) -> Task<Message> {
+        if self.drawer_covers_navigation()
+            || self.has_modal()
+            || self.active_attach_preview().is_some()
+            || self.calls.state().info().is_some()
+            || self.groups.confirm.is_some()
+            || self.groups.add_members.is_some()
+            || self.groups.editing.is_some()
+            || self
+                .groups
+                .new_group
+                .as_ref()
+                .is_some_and(|draft| draft.creating || self.nav_tab == NavTab::NewChat)
+        {
+            return Task::none();
+        }
+        if self.nav_tab != NavTab::NewChat {
+            self.handle_select_nav_tab(NavTab::NewChat);
+        }
+        self.handle_group(GroupAction::StartNewGroup)
     }
 
     fn blocks_background_focus(&self) -> bool {
@@ -263,6 +293,7 @@ impl AppState {
             | Shortcut::MediaNext
             | Shortcut::Paste
             | Shortcut::NewChat
+            | Shortcut::NewGroup
             | Shortcut::SearchChats
             | Shortcut::NextChat
             | Shortcut::PreviousChat
