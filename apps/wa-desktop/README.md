@@ -46,8 +46,9 @@ XDG_CACHE_HOME="$demo_dir/cache" ICED_BACKEND=tiny-skia \
 
 The binary is built on Ubuntu 24.04; it needs a compatible glibc, the native
 libraries listed in `NATIVE-LIBRARIES.txt` (including ALSA), and an X11 or
-Wayland session. For example, on Ubuntu 24.04 install `libasound2t64` if ALSA
-is missing. Use `ICED_BACKEND=tiny-skia` to select software rendering when
+Wayland session. On Ubuntu 24.04, `libasound2t64` provides ALSA, and
+`libxkbcommon-x11-0` provides the keyboard library loaded at runtime for
+X11. Use `ICED_BACKEND=tiny-skia` to select software rendering when
 GPU acceleration is unavailable. The CI smoke checks that fallback in a
 fresh synthetic X11 profile; it does not verify GPU acceleration, audio
 hardware, a different distribution, or live-account behavior.

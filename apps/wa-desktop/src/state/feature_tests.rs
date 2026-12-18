@@ -602,7 +602,7 @@ fn opening_a_media_status_does_not_report_it_as_viewed() {
     let mut state = demo_state("statuses_media_unseen");
     let photo = StatusItem {
         has_media: true,
-        ..incoming_status("p1", 100, false)
+        ..incoming_status("p1", wacore::time::now_secs(), false)
     };
     let _ = state.update(Message::BackendEvent(Box::new(
         BackendEvent::StatusesLoaded(vec![photo]),
@@ -617,16 +617,17 @@ fn opening_a_media_status_does_not_report_it_as_viewed() {
 #[test]
 fn reloading_statuses_keeps_one_that_was_just_opened() {
     let mut state = demo_state("statuses_reload_seen");
+    let now = wacore::time::now_secs();
     let _ = state.update(Message::BackendEvent(Box::new(
-        BackendEvent::StatusesLoaded(vec![incoming_status("s1", 100, false)]),
+        BackendEvent::StatusesLoaded(vec![incoming_status("s1", now - 120, false)]),
     )));
     let _ = state.update(Message::SelectStatus(Arc::from("s1")));
     assert!(state.statuses[0].seen);
 
     let _ = state.update(Message::BackendEvent(Box::new(
         BackendEvent::StatusesLoaded(vec![
-            incoming_status("s2", 200, false),
-            incoming_status("s1", 100, false),
+            incoming_status("s2", now - 60, false),
+            incoming_status("s1", now - 120, false),
         ]),
     )));
     assert_eq!(status_ids(&state), ["s2", "s1"]);
@@ -658,7 +659,7 @@ fn opening_an_unseen_status_sends_one_seen_receipt() {
     let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
     state.backend = Some(backend);
     let _ = state.update(Message::BackendEvent(Box::new(
-        BackendEvent::StatusesLoaded(vec![incoming_status("s1", 100, false)]),
+        BackendEvent::StatusesLoaded(vec![incoming_status("s1", wacore::time::now_secs(), false)]),
     )));
     while commands.try_recv().is_ok() {}
 

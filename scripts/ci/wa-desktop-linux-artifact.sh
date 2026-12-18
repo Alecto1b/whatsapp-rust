@@ -3,24 +3,77 @@
 set -euo pipefail
 export LC_ALL=C
 
+# Emit fixed, allowlisted markers, never the raw stderr (paths, addresses,
+# and arbitrary output). The private capture is discarded with the profile.
+report_demo_stderr() {
+    if [[ ! -s demo.stderr ]]; then
+        echo 'No demo stderr was captured.' >&2
+        return
+    fi
+    head -c 8192 demo.stderr | awk '
+        /panicked at/ { panic = 1 }
+        /Library libxkbcommon-x11[.]so could not be loaded[.]/ { xkb = 1 }
+        /error while loading shared libraries|cannot open shared object file/ { loader = 1 }
+        /failed to open display|cannot open display|X11 connection|XOpenDisplay|Authorization required/ { display = 1 }
+        /tiny-skia|tiny_skia|softbuffer|[Cc]ompositor/ { renderer = 1 }
+        /tray unavailable|D-Bus|DBus|dbus/ { dbus = 1 }
+        END {
+            if (panic) print "  stderr marker: Rust panic"
+            if (xkb) print "  stderr marker: libxkbcommon-x11 could not be loaded"
+            if (loader) print "  stderr marker: shared library loader error"
+            if (display) print "  stderr marker: X11 display connection or authorization"
+            if (renderer) print "  stderr marker: renderer or compositor reference"
+            if (dbus) print "  stderr marker: D-Bus or tray reference (not necessarily fatal)"
+            if (!(panic || xkb || loader || display || renderer || dbus))
+                print "  No allowlisted marker in the first 8192 stderr bytes."
+        }
+    ' >&2
+}
+
 smoke() {
-    local binary=$1 profile=$2 attempt
+    local binary=$1 profile=$2 attempt status poll
     local title='^(\([0-9]+\) )?WhatsApp$'
     cd "$profile"
     mkdir -m 700 home config cache data state runtime
+    ulimit -c 0
+    if ! xdotool getdisplaygeometry >/dev/null 2>&1; then
+        echo 'Cannot query the isolated Xvfb display before launch.' >&2
+        return 1
+    fi
+    # Keep the first 8 KiB only, draining the remaining stderr until exit.
+    mkfifo -m 600 demo.stderr.pipe
+    { head -c 8192 > demo.stderr; cat >/dev/null; } < demo.stderr.pipe &
+    smoke_log_pid=$!
+    smoke_pid=
+    trap '
+        if [[ -n $smoke_pid ]]; then
+            kill "$smoke_pid" 2>/dev/null || true
+            wait "$smoke_pid" 2>/dev/null || true
+        fi
+        kill "$smoke_log_pid" 2>/dev/null || true
+        wait "$smoke_log_pid" 2>/dev/null || true
+    ' EXIT
     # DemoChats never starts the account backend. Start without ambient runner,
     # account, D-Bus or Wayland settings; preserve only this Xvfb's credentials.
     env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$profile/home" \
         XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache" \
         XDG_DATA_HOME="$profile/data" XDG_STATE_HOME="$profile/state" \
         XDG_RUNTIME_DIR="$profile/runtime" DISPLAY="${DISPLAY:?}" \
-        XAUTHORITY="${XAUTHORITY:?}" ICED_BACKEND=tiny-skia \
-        "$binary" --demo --data-dir "$profile/data/wa-desktop" >demo.log 2>&1 &
+        XAUTHORITY="${XAUTHORITY:?}" ICED_BACKEND=tiny-skia RUST_LOG=warn \
+        "$binary" --demo --data-dir "$profile/data/wa-desktop" >/dev/null 2>demo.stderr.pipe &
     smoke_pid=$!
-    trap 'kill "$smoke_pid" 2>/dev/null || true; wait "$smoke_pid" 2>/dev/null || true' EXIT
     for ((attempt = 0; attempt < 40; attempt++)); do
         if ! kill -0 "$smoke_pid" 2>/dev/null; then
-            echo 'WA Desktop exited before showing its demo window.' >&2
+            status=0
+            wait "$smoke_pid" 2>/dev/null || status=$?
+            smoke_pid=
+            # Give the collector a bounded chance to finish draining the pipe.
+            for poll in 1 2 3 4 5; do
+                kill -0 "$smoke_log_pid" 2>/dev/null || break
+                sleep 0.05
+            done
+            printf 'WA Desktop exited before showing its demo window (exit %s).\n' "$status" >&2
+            report_demo_stderr
             return 1
         fi
         if xdotool search --onlyvisible --all --name --pid "$smoke_pid" "$title" >/dev/null 2>&1; then
@@ -34,11 +87,12 @@ smoke() {
         sleep 0.5
     done
     echo 'WA Desktop did not show a stable demo window before the deadline.' >&2
+    report_demo_stderr
     return 1
 }
 
 package() {
-    local sha target binary stage artifact_dir archive epoch script
+    local sha target binary stage artifact_dir archive epoch script status
     sha=$(git rev-parse HEAD)
     [[ $sha == "${GITHUB_SHA:?}" ]] || {
         echo 'Checkout SHA differs from the workflow SHA.' >&2
@@ -64,9 +118,15 @@ package() {
     install -m 0755 -- "$binary" "$stage/wa-desktop"
 
     # Smoke the staged bytes, not a different binary. Bound startup and teardown.
-    timeout --kill-after=5s 35s xvfb-run -a \
+    if timeout --kill-after=5s 35s xvfb-run -a \
         -s '-screen 0 1280x900x24 -nolisten tcp' \
-        bash "$script" smoke "$stage/wa-desktop" "$package_workspace/profile"
+        bash "$script" smoke "$stage/wa-desktop" "$package_workspace/profile"; then
+        :
+    else
+        status=$?
+        printf 'Linux demo smoke failed (runner exit %s); no archive will be produced.\n' "$status" >&2
+        return "$status"
+    fi
 
     install -m 0644 -- Cargo.lock LICENSE "$stage/"
     {

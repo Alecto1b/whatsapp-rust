@@ -651,6 +651,8 @@ pub struct StarredMessageItem {
     pub message: UiMessage,
 }
 
+pub(crate) const STATUS_LIFETIME_SECS: i64 = 24 * 60 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusItem {
     pub id: Arc<str>,

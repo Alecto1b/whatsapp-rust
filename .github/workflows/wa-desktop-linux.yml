@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libudev-dev \
-            libxkbcommon-dev libwayland-dev binutils xvfb xauth xdotool
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev binutils xvfb xauth xdotool
           pkg-config --modversion alsa
       - name: Load the pinned Rust toolchain
         run: rustup show
