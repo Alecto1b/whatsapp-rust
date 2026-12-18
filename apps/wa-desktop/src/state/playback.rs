@@ -1,6 +1,8 @@
 use super::AppState;
+use crate::backend::api::{FeatureCommand, VoicePair};
 use crate::backend::playback::{PlaybackEngine, PlaybackError, PlaybackSpeed};
 use crate::model::{ChatId, MessageContent};
+use crate::model::{MediaDownloadState, MediaKind, NavTab, UiMessage};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,7 +49,129 @@ fn resume_position(duration_ms: u64, fraction: f32) -> u64 {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct VoiceSequence {
+    armed: bool,
+    pending: Option<VoicePair>,
+    // FileMissing from a chained start must never enter the manual download flow.
+    automatic: bool,
+}
+
+impl VoiceSequence {
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+        self.pending = None;
+    }
+}
+
+fn ready_received_note<'a>(message: &'a UiMessage, chat: &ChatId) -> Option<&'a std::path::Path> {
+    let MessageContent::Media { attachment, .. } = &message.content else {
+        return None;
+    };
+    if &message.chat_id != chat
+        || message.from_me
+        || attachment.kind != MediaKind::VoiceNote
+        || attachment.download_state != MediaDownloadState::Ready
+    {
+        return None;
+    }
+    attachment.local_path.as_deref()
+}
+
 impl AppState {
+    fn voice_pair(&self, session: u64) -> Option<VoicePair> {
+        let p = self.playback.as_ref()?;
+        let chat = self.active_chat()?;
+        let account = if self.is_demo_mode() {
+            None
+        } else {
+            let scope = self.connected_block_scope()?;
+            if chat.id.is_newsletter()
+                || (!chat.id.is_group() && self.observed_current_block(&chat.id) != Some(false))
+            {
+                return None;
+            }
+            Some(scope)
+        };
+        if p.from_me
+            || p.chat_id != chat.id
+            || chat.is_locked
+            || ((account.is_none() || chat.id.is_group())
+                && self
+                    .active_details
+                    .as_ref()
+                    .is_some_and(|details| details.chat_id == chat.id && details.is_blocked))
+            || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+            || self.playback_engine.session() != session
+        {
+            return None;
+        }
+        let pair = self.messages.windows(2).find(|w| w[0].id == p.message_id)?;
+        let first = ready_received_note(&pair[0], &chat.id)?;
+        let second = ready_received_note(&pair[1], &chat.id)?;
+        if first != p.path || pair[1].id == pair[0].id || self.played_notes.contains(&pair[1].id) {
+            return None;
+        }
+        Some(VoicePair {
+            senders: [pair[0].sender_jid.clone(), pair[1].sender_jid.clone()],
+            account,
+            block_epoch: self.block_epoch()?,
+            session,
+            owner: Arc::from(self.self_identity()?.0),
+            chat: chat.id.clone(),
+            ids: [pair[0].id.clone(), pair[1].id.clone()],
+            paths: [first.to_owned(), second.to_owned()],
+        })
+    }
+
+    pub(super) fn voice_pair_checked(&mut self, pair: VoicePair, allowed: bool) {
+        if self.voice_sequence.pending.as_ref() != Some(&pair) {
+            return;
+        }
+        self.voice_sequence.pending = None;
+        if !allowed || self.voice_pair(pair.session).as_ref() != Some(&pair) {
+            return;
+        }
+        let next = &pair.ids[1];
+        let Some(MessageContent::Media { attachment, .. }) = self
+            .messages
+            .iter()
+            .find(|m| &m.id == next)
+            .map(|m| &m.content)
+        else {
+            return;
+        };
+        let duration_ms = u64::from(attachment.duration_secs.unwrap_or(0)) * 1_000;
+        let path = &pair.paths[1];
+        let speed = self.playback.as_ref().expect("checked voice pair").speed;
+        self.resume_positions.remove(next);
+        self.playback = Some(PlaybackState {
+            message_id: next.clone(),
+            chat_id: pair.chat,
+            from_me: false,
+            path: path.clone(),
+            position_ms: 0,
+            duration_ms,
+            speed,
+            playing: false,
+        });
+        self.voice_sequence.automatic = true;
+        self.voice_sequence.armed = true;
+        self.start_playback(path, 0, speed);
+    }
+
+    /// Block revokes consent for this uninterrupted run even if immediately
+    /// undone. Do not change the already playing note or manual Play.
+    pub(super) fn disarm_blocked_voice_sequence(&mut self, chat: &ChatId) {
+        if self
+            .playback
+            .as_ref()
+            .is_some_and(|playing| &playing.chat_id == chat)
+        {
+            self.voice_sequence.disarm();
+        }
+    }
+
     pub fn set_playback_engine(&mut self, engine: PlaybackEngine) {
         self.playback_engine = engine;
     }
@@ -74,6 +198,7 @@ impl AppState {
 
     /// Empties the playback slot, keeping where its note was.
     fn release_playback(&mut self) {
+        self.voice_sequence = VoiceSequence::default();
         if let Some(outgoing) = self.playback.take()
             && outgoing.position_ms > 0
         {
@@ -83,8 +208,10 @@ impl AppState {
     }
 
     pub(super) fn handle_toggle_playback(&mut self, message_id: Arc<str>) {
+        self.voice_sequence.disarm();
         if let Some(playback) = self.playback.as_mut()
             && playback.message_id == message_id
+            && self.active_chat_id.as_ref() == Some(&playback.chat_id)
         {
             if playback.playing {
                 self.playback_engine.pause();
@@ -93,6 +220,8 @@ impl AppState {
             }
             let (path, position_ms, speed) =
                 (playback.path.clone(), playback.position_ms, playback.speed);
+            self.voice_sequence.armed = true;
+            self.voice_sequence.automatic = false;
             self.start_playback(&path, position_ms, speed);
             return;
         }
@@ -119,6 +248,7 @@ impl AppState {
             .as_ref()
             .map_or(PlaybackSpeed::X1, |playback| playback.speed);
         self.release_playback();
+        self.voice_sequence.armed = true;
         let position_ms = self.resume_positions.remove(&message_id).unwrap_or(0);
         self.playback = Some(PlaybackState {
             message_id,
@@ -135,6 +265,9 @@ impl AppState {
 
     /// Seeks a downloaded note without starting or stopping anything.
     pub(super) fn seek_voice_note(&mut self, message_id: Arc<str>, fraction: f32) {
+        if self.voice_sequence.pending.is_some() {
+            self.voice_sequence.disarm();
+        }
         if self.playback_of(&message_id).is_some() {
             self.seek_playback(&message_id, fraction);
             return;
@@ -228,18 +361,32 @@ impl AppState {
         let Some(playback) = self.current_playback(session) else {
             return;
         };
+        if !playback.playing {
+            return;
+        }
         playback.playing = false;
         playback.position_ms = 0;
+        if std::mem::take(&mut self.voice_sequence.armed)
+            && let Some(pair) = self.voice_pair(session)
+        {
+            self.voice_sequence.pending = Some(pair.clone());
+            self.send_feature(FeatureCommand::CheckVoicePair(Box::new(pair)));
+        }
     }
 
     pub(super) fn handle_playback_failed(&mut self, session: u64, error: PlaybackError) {
         if self.video_audio_ended(session, Some(&error)) {
             return;
         }
-        let Some(playback) = self.current_playback(session) else {
+        if self.current_playback(session).is_none() {
+            return;
+        }
+        let automatic = self.voice_sequence.automatic;
+        self.voice_sequence.disarm();
+        let Some(playback) = self.playback.as_mut() else {
             return;
         };
-        if error == PlaybackError::FileMissing {
+        if error == PlaybackError::FileMissing && !automatic {
             let (chat_id, message_id) =
                 (playback.chat_id.clone(), Arc::clone(&playback.message_id));
             self.playback = None;
@@ -256,6 +403,7 @@ mod tests {
     use super::super::playback_message;
     use super::*;
     use crate::backend::BackendHandle;
+    use crate::backend::api::FeatureEvent;
     use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
     use crate::backend::test_support::temp_dir;
     use crate::model::{BackendCommand, ChatId, MediaAttachment, MediaDownloadState};
@@ -413,6 +561,200 @@ mod tests {
         let playback = state.playback.as_ref().expect("playback");
         assert!(!playback.playing);
         assert_eq!(playback.position_ms, 0);
+    }
+
+    fn pair_playing(
+        label: &str,
+    ) -> (
+        AppState,
+        FakeDecoder,
+        async_channel::Receiver<BackendCommand>,
+    ) {
+        let (mut state, decoder) = with_fake_engine(label);
+        playing_note(&mut state, &decoder);
+        let mut note = state
+            .messages
+            .iter()
+            .find(|m| m.id.as_ref() == RUST_CORE_VOICE)
+            .expect("first voice")
+            .clone();
+        let MessageContent::Media { attachment, .. } = &mut note.content else {
+            panic!("voice")
+        };
+        attachment.download_state = MediaDownloadState::Ready;
+        let mut second = note.clone();
+        second.id = Arc::from("second-voice");
+        let MessageContent::Media { attachment, .. } = &mut second.content else {
+            panic!("voice")
+        };
+        attachment.local_path = Some(PathBuf::from("second.ogg"));
+        state.messages = vec![note, second];
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(label)).expect("backend");
+        state.backend = Some(backend);
+        (state, decoder, commands)
+    }
+
+    fn request_pair(
+        state: &mut AppState,
+        commands: &async_channel::Receiver<BackendCommand>,
+    ) -> Box<VoicePair> {
+        let session = state.playback_engine.session();
+        let _ = state.update(Message::PlaybackFinished { session });
+        let BackendCommand::Feature(command) = commands.try_recv().expect("local check") else {
+            panic!("wrong command")
+        };
+        let FeatureCommand::CheckVoicePair(pair) = *command else {
+            panic!("wrong feature")
+        };
+        pair
+    }
+
+    fn approve_pair(state: &mut AppState, pair: Box<VoicePair>) {
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::Feature(Box::new(FeatureEvent::VoicePairChecked {
+                pair,
+                allowed: true,
+            })),
+        )));
+    }
+
+    #[test]
+    fn consecutive_received_notes_advance_once_without_downloading_if_evicted() {
+        let (mut state, decoder, commands) = pair_playing("chain-once");
+        let pair = request_pair(&mut state, &commands);
+        let stale = pair.session;
+        approve_pair(&mut state, pair.clone());
+        approve_pair(&mut state, pair);
+        let _ = state.update(Message::PlaybackFinished { session: stale });
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        assert!(state.playback_of("second-voice").expect("chained").playing);
+        let session = state.playback_engine.session();
+        let _ = state.update(Message::PlaybackFailed {
+            session,
+            error: PlaybackError::FileMissing,
+        });
+        assert!(!state.playback_of("second-voice").expect("stopped").playing);
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn paused_or_replaced_or_locked_notes_never_start_from_a_late_reply() {
+        let (mut state, _, commands) = pair_playing("chain-pause");
+        let old = state.playback_engine.session();
+        toggle(&mut state, RUST_CORE_VOICE);
+        let _ = state.update(Message::PlaybackFinished { session: old });
+        assert!(commands.try_recv().is_err());
+
+        toggle(&mut state, RUST_CORE_VOICE);
+        let pair = request_pair(&mut state, &commands);
+        let id = state.active_chat_id.clone().unwrap();
+        state
+            .chats
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap()
+            .is_locked = true;
+        approve_pair(&mut state, pair);
+        assert!(state.playback_of("second-voice").is_none());
+
+        let (mut state, _, commands) = pair_playing("chain-replaced");
+        let pair = request_pair(&mut state, &commands);
+        state.messages[1].content = MessageContent::Withheld(crate::model::Withheld::ViewOnce);
+        approve_pair(&mut state, pair);
+        assert!(state.playback_of("second-voice").is_none());
+    }
+
+    #[test]
+    fn blocking_after_local_voice_approval_will_not_autoplay_even_if_unblocked_again() {
+        for remote in [false, true] {
+            let (mut state, _, commands) =
+                pair_playing(&format!("chain-block-before-reply-{remote}"));
+            let chat = state.active_chat_id.clone().expect("source chat");
+            let pair = request_pair(&mut state, &commands);
+            if remote {
+                let mut details = state.active_details.clone().expect("details");
+                details.is_blocked = true;
+                let _ = state.update(Message::BackendEvent(Box::new(
+                    crate::model::BackendEvent::ChatDetailsLoaded(Box::new(details.clone())),
+                )));
+                details.is_blocked = false;
+                let _ = state.update(Message::BackendEvent(Box::new(
+                    crate::model::BackendEvent::ChatDetailsLoaded(Box::new(details)),
+                )));
+            } else {
+                state.set_blocked(chat.clone(), true);
+                state.set_blocked(chat, false);
+            }
+            approve_pair(&mut state, pair);
+            assert!(state.playback_of("second-voice").is_none());
+            // Blocking must not change the existing explicit manual Play behavior.
+            toggle(&mut state, RUST_CORE_VOICE);
+            assert!(
+                state
+                    .playback_of(RUST_CORE_VOICE)
+                    .expect("manual replay")
+                    .playing
+            );
+        }
+    }
+
+    #[test]
+    fn live_direct_approval_ignores_legacy_positive_but_not_an_expired_receipt() {
+        use crate::backend::api::BlockObservation;
+        use crate::model::DemoMode;
+        let (mut state, _, commands) = pair_playing("voice-scope-reconnect");
+        state.config.demo_mode = DemoMode::Live;
+        state.demo_store = None;
+        let owner: Arc<str> = Arc::from(state.self_identity().unwrap().0);
+        let b = state.backend.clone().unwrap();
+        b.account_session.fixture(owner.clone(), 1);
+        let direct = ChatId::from(CHAT_MAYA);
+        state.active_chat_id = Some(direct.clone());
+        state.playback.as_mut().unwrap().chat_id = direct.clone();
+        state.active_details.as_mut().unwrap().chat_id = direct.clone();
+        for m in &mut state.messages {
+            m.chat_id = direct.clone();
+        }
+        let playback = state.playback_engine.session();
+        assert!(state.voice_pair(playback).is_none());
+        state.request_current_block(direct.clone());
+        let BackendCommand::Feature(c) = commands.try_recv().unwrap() else {
+            panic!("read")
+        };
+        let FeatureCommand::CheckBlockState { session, epoch, .. } = *c else {
+            panic!("scoped read")
+        };
+        assert!(state.voice_pair(playback).is_none());
+        state.accept_block_check(
+            session.clone(),
+            direct.clone(),
+            Some(false),
+            BlockObservation::Read(epoch),
+        );
+        state.active_details.as_mut().unwrap().is_blocked = true; // stale SQLite value
+        let pair = request_pair(&mut state, &commands);
+        assert_eq!(pair.account.as_ref(), Some(&session));
+        b.account_session.fixture(owner, 2);
+        approve_pair(&mut state, pair);
+        assert!(state.playback_of("second-voice").is_none());
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(state.playback_of(RUST_CORE_VOICE).unwrap().playing);
+    }
+
+    #[test]
+    fn a_known_blocked_source_does_not_request_automatic_voice_playback() {
+        let (mut state, _, commands) = pair_playing("chain-already-blocked");
+        state.active_details.as_mut().expect("details").is_blocked = true;
+        let session = state.playback_engine.session();
+        assert!(
+            state
+                .playback_of(RUST_CORE_VOICE)
+                .expect("manual playback")
+                .playing
+        );
+        let _ = state.update(Message::PlaybackFinished { session });
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

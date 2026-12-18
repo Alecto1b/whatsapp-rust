@@ -377,6 +377,7 @@ pub struct AppState {
     pub calls: CallsModel,
     pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
+    voice_sequence: playback::VoiceSequence,
     played_notes: HashSet<Arc<str>>,
     resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
@@ -534,6 +535,7 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
             }),
             playback: None,
+            voice_sequence: Default::default(),
             played_notes: HashSet::new(),
             resume_positions: HashMap::new(),
             playback_engine: PlaybackEngine::system(audio.router().clone()),
@@ -1020,8 +1022,9 @@ impl AppState {
             Message::SpinnerTick => self.handle_spinner_tick(Instant::now()),
             Message::MarkAllRead => self.handle_mark_all_read(),
             Message::OpenSettingsPage(page) => {
+                let entered = self.settings_page != page;
                 self.settings_page = page;
-                self.on_settings_page_opened(page);
+                self.on_settings_page_opened(page, entered);
             }
             Message::NewChatQueryChanged(query) => return self.new_chat_query_changed(query),
             Message::NumberLookupDue(digits) => self.number_lookup_due(digits),
@@ -1498,6 +1501,7 @@ impl AppState {
 
     /// Drops state that belongs to the conversation being left.
     fn reset_chat_scoped_features(&mut self) {
+        self.voice_sequence.disarm();
         self.selection = None;
         self.forward = None;
         self.edit_draft = None;
@@ -1547,6 +1551,9 @@ impl AppState {
     }
 
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
+        if tab != self.nav_tab {
+            self.voice_sequence.disarm();
+        }
         self.nav_tab = tab;
         self.popup = Popup::None;
         self.settings_page = SettingsPage::Root;
@@ -1654,6 +1661,7 @@ impl AppState {
         self.send_backend(BackendCommand::LoadChatDetails {
             chat_id: chat_id.clone(),
         });
+        self.request_current_block(chat_id.clone());
         self.send_backend(BackendCommand::SubscribePresence {
             chat_id: chat_id.clone(),
         });
@@ -2062,6 +2070,11 @@ impl AppState {
             return;
         }
         self.right_drawer = mode;
+        if mode == RightDrawerMode::ChatInfo
+            && let Some(chat) = self.active_chat_id.clone()
+        {
+            self.request_current_block(chat);
+        }
         if matches!(mode, RightDrawerMode::Encryption) {
             self.request_security_code();
         }
@@ -2167,6 +2180,17 @@ impl AppState {
     }
 
     fn handle_toggle_block_chat(&mut self, chat_id: ChatId) {
+        if !self.is_demo_mode() {
+            let Some(current) = self.observed_current_block(&chat_id) else {
+                self.disarm_blocked_voice_sequence(&chat_id);
+                self.request_current_block(chat_id);
+                self.toast_error =
+                    Some("Check the current block status before trying again".into());
+                return;
+            };
+            self.set_blocked(chat_id, !current);
+            return;
+        }
         let next_blocked = self
             .active_details
             .as_ref()
@@ -2183,6 +2207,51 @@ impl AppState {
     }
 
     fn set_blocked(&mut self, chat_id: ChatId, next_blocked: bool) {
+        self.set_blocked_scoped(chat_id, next_blocked, self.connected_block_scope());
+    }
+
+    fn set_blocked_scoped(
+        &mut self,
+        chat_id: ChatId,
+        next_blocked: bool,
+        session: Option<crate::backend::account_session::AccountSession>,
+    ) {
+        if next_blocked {
+            self.disarm_blocked_voice_sequence(&chat_id);
+        }
+        if !self.is_demo_mode() {
+            let Some(session) =
+                session.filter(|s| self.connected_block_scope().as_ref() == Some(s))
+            else {
+                self.toast_error = Some("Reconnect before changing blocked contacts".into());
+                return;
+            };
+            let Some(epoch) = self.begin_block_change(&session) else {
+                return;
+            };
+            // Positive Block must revoke an already queued chain even when the
+            // settings row uses a different PN/LID spelling than the playing chat.
+            if next_blocked {
+                self.voice_sequence.disarm();
+            }
+            let sent = self.backend.as_ref().is_some_and(|b| {
+                b.try_send(BackendCommand::ToggleBlock {
+                    chat_id: chat_id.clone(),
+                    blocked: next_blocked,
+                    session: session.clone(),
+                    epoch,
+                })
+            });
+            if !sent {
+                self.accept_block_check(
+                    session,
+                    chat_id,
+                    None,
+                    crate::backend::api::BlockObservation::Mutation(epoch),
+                );
+            }
+            return;
+        }
         if let Some(details) = &mut self.active_details
             && details.chat_id == chat_id
         {
@@ -2192,12 +2261,6 @@ impl AppState {
             && let Some(details) = store.details_by_chat.get_mut(&chat_id)
         {
             details.is_blocked = next_blocked;
-        }
-        if !self.is_demo_mode() {
-            self.send_backend(BackendCommand::ToggleBlock {
-                chat_id,
-                blocked: next_blocked,
-            });
         }
     }
 
@@ -2510,6 +2573,7 @@ impl AppState {
                     && !matches!(&auth, AuthState::Connected { self_jid: next, .. } if current == next)
                 {
                     self.notifier.invalidate_send_tones();
+                    self.voice_sequence.disarm();
                 }
                 let became_connected = matches!(auth, AuthState::Connected { .. })
                     && !matches!(self.auth, AuthState::Connected { .. });
@@ -2535,8 +2599,22 @@ impl AppState {
                     self.drop_all_drafts();
                     self.warm.clear();
                 }
+                if !matches!(auth, AuthState::Connected { .. })
+                    || matches!((&self.auth,&auth),(AuthState::Connected{self_jid:old,..},AuthState::Connected{self_jid:new,..}) if old!=new)
+                {
+                    self.account.forget_block_observations();
+                }
                 self.update_blocked_session(&auth);
                 self.auth = auth;
+                if matches!(self.auth, AuthState::Connected { .. })
+                    && (became_connected
+                        || self.account.block_scope != self.connected_block_scope())
+                {
+                    self.reload_visible_blocklist();
+                    if let Some(chat) = self.active_chat_id.clone() {
+                        self.request_current_block(chat);
+                    }
+                }
                 if became_connected {
                     self.request_live_chats();
                     self.send_backend(BackendCommand::LoadStarredMessages);
@@ -2800,7 +2878,17 @@ impl AppState {
                 }
             }
             BackendEvent::ChatDetailsLoaded(details) => {
-                let details = *details;
+                let mut details = *details;
+                if let Some(current) = self.observed_current_block(&details.chat_id) {
+                    details.is_blocked = current;
+                }
+                if details.is_blocked
+                    && (self.is_demo_mode()
+                        || details.chat_id.is_group()
+                        || self.observed_current_block(&details.chat_id) == Some(true))
+                {
+                    self.disarm_blocked_voice_sequence(&details.chat_id);
+                }
                 if self.active_chat_id.as_ref() == Some(&details.chat_id) {
                     self.ask_photos(
                         details

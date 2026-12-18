@@ -173,7 +173,7 @@ fn account_page(state: &AppState) -> Element<'_, Message> {
 fn blocked_row(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let blocked = &state.account.blocked;
-    let label = match blocked.phase() {
+    let label = match state.blocked_display_phase() {
         BlockedPhase::NotRequested => "Not loaded".to_owned(),
         BlockedPhase::Loading => "Loading…".to_owned(),
         BlockedPhase::Ready => blocked.contacts().len().to_string(),

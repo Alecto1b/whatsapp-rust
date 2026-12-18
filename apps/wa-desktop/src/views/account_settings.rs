@@ -36,8 +36,9 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 32] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
+    (CTRL_ALT_SHIFT, Press::Letter('n'), Shortcut::NewGroup),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_ALT_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
     (CTRL_ALT, Press::Named(Named::Tab), Shortcut::NextChat),
@@ -121,6 +122,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
 fn describe(shortcut: Shortcut) -> &'static str {
     match shortcut {
         Shortcut::NewChat => "New chat",
+        Shortcut::NewGroup => "New group",
         Shortcut::SearchChats => "Search chats",
         Shortcut::SearchInChat => "Search in chat",
         Shortcut::ArchiveChat => "Archive chat",
@@ -318,7 +320,7 @@ pub(super) fn privacy_page<'a>(
 fn blocked_contact(
     mode: ThemeMode,
     contact: &BlockedContact,
-    can_unblock: bool,
+    ticket: Option<u64>,
 ) -> Element<'_, Message> {
     let unblock = button(
         text("Unblock")
@@ -327,10 +329,11 @@ fn blocked_contact(
     )
     .padding(Padding::from([5.0, 12.0]))
     .style(styles::secondary_pill_button(mode));
-    let unblock = if can_unblock {
-        unblock.on_press(Message::Account(AccountAction::Unblock(
-            contact.jid.clone(),
-        )))
+    let unblock = if let Some(ticket) = ticket {
+        unblock.on_press(Message::Account(AccountAction::Unblock {
+            ticket,
+            chat_id: contact.jid.clone(),
+        }))
     } else {
         unblock
     };
@@ -351,50 +354,52 @@ fn blocked_contact(
 pub(super) fn blocked_page(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
     let blocked = &state.account.blocked;
-    let phase = blocked.phase();
+    let phase = state.blocked_display_phase();
     let mut items = Vec::new();
-    match phase {
-        BlockedPhase::NotRequested | BlockedPhase::Failed => {
-            let (description, action) = if phase == BlockedPhase::Failed {
-                let description = if blocked.contacts().is_empty() {
-                    "Couldn’t load blocked contacts"
-                } else {
-                    "Couldn’t refresh blocked contacts. Showing last loaded list."
-                };
-                (description, "Retry")
-            } else {
-                ("Blocked contacts have not loaded", "Load blocked contacts")
-            };
-            let retry = button(text(action).size(typography::FILTER_CHIP).font(FONT_MEDIUM))
-                .padding(Padding::from([5.0, 12.0]))
-                .style(styles::secondary_pill_button(mode))
-                .on_press(Message::Account(AccountAction::LoadBlocked));
-            items.push(
-                row![note(mode, description), retry]
-                    .spacing(spacing::MD)
-                    .align_y(Alignment::Center)
-                    .into(),
-            );
+    let retry_action = || AccountAction::RetryBlocked(blocked.request_ticket());
+    let status = match (phase, blocked.contacts().is_empty()) {
+        (BlockedPhase::NotRequested, _) => Some((
+            "Blocked contacts have not loaded",
+            "Load blocked contacts",
+            AccountAction::LoadBlocked,
+        )),
+        (BlockedPhase::Loading, true) => {
+            Some(("Loading blocked contacts…", "Retry", retry_action()))
         }
-        BlockedPhase::Loading => {
-            let description = if blocked.contacts().is_empty() {
-                "Loading blocked contacts…"
-            } else {
-                "Refreshing blocked contacts…"
-            };
-            items.push(note(mode, description));
+        (BlockedPhase::Loading, false) => {
+            Some(("Refreshing blocked contacts…", "Retry", retry_action()))
         }
-        BlockedPhase::Ready if blocked.contacts().is_empty() => {
-            items.push(note(mode, "No blocked contacts"));
+        (BlockedPhase::Failed, true) => {
+            Some(("Couldn’t load blocked contacts", "Retry", retry_action()))
         }
-        BlockedPhase::Ready => {}
+        (BlockedPhase::Failed, false) => Some((
+            "Couldn’t refresh blocked contacts. Showing last loaded list.",
+            "Retry",
+            retry_action(),
+        )),
+        (BlockedPhase::Ready, _) => None,
+    };
+    if let Some((description, label, action)) = status {
+        let retry = button(text(label).size(typography::FILTER_CHIP).font(FONT_MEDIUM))
+            .padding(Padding::from([5.0, 12.0]))
+            .style(styles::secondary_pill_button(mode))
+            .on_press(Message::Account(action));
+        items.push(
+            row![note(mode, description), retry]
+                .spacing(spacing::MD)
+                .align_y(Alignment::Center)
+                .into(),
+        );
+    } else if blocked.contacts().is_empty() {
+        items.push(note(mode, "No blocked contacts"));
     }
 
+    let ticket = state.blocked_action_ticket();
     items.extend(
         blocked
             .contacts()
             .iter()
-            .map(|contact| blocked_contact(mode, contact, phase == BlockedPhase::Ready)),
+            .map(|contact| blocked_contact(mode, contact, ticket)),
     );
     page(items)
 }

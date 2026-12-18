@@ -841,6 +841,8 @@ pub enum BackendCommand {
         starred: bool,
     },
     ToggleBlock {
+        epoch: u64,
+        session: crate::backend::account_session::AccountSession,
         chat_id: ChatId,
         blocked: bool,
     },

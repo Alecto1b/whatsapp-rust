@@ -28,6 +28,7 @@ mod link_preview;
 mod media_hub;
 mod message_limits;
 mod reactions;
+mod voice_sequence;
 
 pub use archive_setting::ArchiveRevision;
 
@@ -1526,6 +1527,8 @@ impl UiCacheStore {
         Ok(())
     }
 
+    // Seed legacy cache rows only. A live confirmation needs a connection receipt.
+    #[cfg(test)]
     pub fn update_chat_blocked(
         &self,
         chat_id: &ChatId,

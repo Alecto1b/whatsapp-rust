@@ -30,6 +30,16 @@ impl BlockedContacts {
         self.phase
     }
 
+    /// Identifies the request shown by an explicit retry button; never grants
+    /// permission for Unblock (only a current ready_ticket can do that).
+    pub(crate) fn request_ticket(&self) -> u64 {
+        self.last_ticket
+    }
+
+    pub(super) fn ready_ticket(&self) -> Option<u64> {
+        (self.phase == BlockedPhase::Ready).then_some(self.last_ticket)
+    }
+
     pub(super) fn begin(&mut self) -> u64 {
         self.last_ticket = self.last_ticket.wrapping_add(1);
         self.phase = BlockedPhase::Loading;
@@ -46,6 +56,12 @@ impl BlockedContacts {
         } else {
             BlockedPhase::Failed
         };
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        if self.phase != BlockedPhase::NotRequested {
+            self.phase = BlockedPhase::Failed;
+        }
     }
 
     pub(super) fn remove_local(&mut self, jid: &ChatId) {
@@ -105,6 +121,28 @@ mod tests {
         list.finish(current, None);
         assert_eq!(list.phase(), BlockedPhase::Failed);
         assert_eq!(list.contacts(), [contact()]);
+    }
+
+    #[test]
+    fn disconnect_preserves_rows_but_retires_old_clicks_and_pending_reads() {
+        let mut list = BlockedContacts::default();
+        let owner = Arc::from("synthetic-owner");
+        list.set_owner(&owner);
+        let old = list.begin();
+        list.finish(old, Some(vec![contact()]));
+        list.disconnect();
+        list.set_owner(&owner);
+        assert_eq!(list.contacts(), [contact()]);
+        assert_eq!(list.ready_ticket(), None);
+        let pending = list.begin();
+        list.disconnect();
+        list.finish(pending, Some(vec![]));
+        assert_eq!(list.contacts(), [contact()]);
+        assert_eq!(list.phase(), BlockedPhase::Failed);
+        let fresh = list.begin();
+        list.finish(fresh, Some(vec![]));
+        assert_eq!(list.ready_ticket(), Some(fresh));
+        assert_ne!(fresh, old);
     }
 
     #[test]

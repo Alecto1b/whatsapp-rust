@@ -41,7 +41,7 @@ pub use app_state_resync::{AppStateResyncMode, AppStateResyncReport};
 
 pub use app_state_settings::AppStateSettings;
 
-pub use blocking::{Blocking, BlockingError, BlocklistEntry};
+pub use blocking::{Blocking, BlockingError, BlocklistEntry, BlocklistSession};
 
 pub use bots::{
     BotDefault, BotList, BotListEntry, BotListSection, BotListVersion, BotSectionDisplayType,

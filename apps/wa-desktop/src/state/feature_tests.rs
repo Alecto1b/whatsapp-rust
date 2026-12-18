@@ -696,7 +696,29 @@ fn unblocking_removes_the_contact_from_the_blocked_list() {
             .iter()
             .any(|c| c.jid == maya)
     );
-    let _ = state.update(Message::Account(AccountAction::Unblock(maya.clone())));
+    let old_ticket = state.blocked_action_ticket().expect("confirmed blocklist");
+    let _ = state.update(Message::Account(AccountAction::LoadBlocked));
+    let ticket = state.blocked_action_ticket().expect("refreshed blocklist");
+    assert_ne!(old_ticket, ticket);
+
+    // Deliver a row click from the previous render. It must not affect even
+    // the same contact in a newly confirmed snapshot.
+    let _ = state.update(Message::Account(AccountAction::Unblock {
+        ticket: old_ticket,
+        chat_id: maya.clone(),
+    }));
+    assert!(
+        state
+            .account
+            .blocked
+            .contacts()
+            .iter()
+            .any(|c| c.jid == maya)
+    );
+    let _ = state.update(Message::Account(AccountAction::Unblock {
+        ticket,
+        chat_id: maya.clone(),
+    }));
     let _ = state.update(Message::Account(AccountAction::LoadBlocked));
     assert!(
         state
