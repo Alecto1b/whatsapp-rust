@@ -6,7 +6,8 @@ use crate::model::{
     ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
 };
 use chrono::Timelike;
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const DEMO_SELF_JID: &str = "15550100000@s.whatsapp.net";
@@ -57,14 +58,68 @@ pub struct DemoDataset {
 
 impl DemoStore {
     pub fn initial_page(&self, chat_id: &ChatId) -> (Vec<UiMessage>, bool) {
-        let Some(all) = self.messages_by_chat.get(chat_id) else {
-            return (Vec::new(), false);
-        };
-        if all.len() <= DEMO_INITIAL_PAGE_SIZE {
-            return (all.clone(), false);
+        self.newest_page(chat_id, DEMO_INITIAL_PAGE_SIZE)
+    }
+
+    pub(super) fn newest_page(&self, chat_id: &ChatId, limit: usize) -> (Vec<UiMessage>, bool) {
+        let end = self.messages_by_chat.get(chat_id).map_or(0, Vec::len);
+        let start = end.saturating_sub(limit);
+        self.bounded_page(chat_id, start..end).unwrap_or_default()
+    }
+
+    /// Read exactly one window from the chronologically ordered demo store.
+    /// Never silently clamp an invalid request or clone the whole transcript.
+    pub(super) fn bounded_page(
+        &self,
+        chat_id: &ChatId,
+        range: std::ops::Range<usize>,
+    ) -> Option<(Vec<UiMessage>, bool)> {
+        if range.len() > crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT {
+            return None;
         }
-        let start = all.len() - DEMO_INITIAL_PAGE_SIZE;
-        (all[start..].to_vec(), true)
+        let has_older = range.start > 0;
+        let rows = self.messages_by_chat.get(chat_id)?.get(range)?;
+        Some((rows.to_vec(), has_older))
+    }
+
+    pub(super) fn benchmark_adjacent_page(
+        &self,
+        chat_id: &ChatId,
+        current: &[UiMessage],
+        observed_edge: &str,
+        toward_oldest: bool,
+    ) -> Option<(Vec<UiMessage>, bool)> {
+        const OVERLAP: usize = 40;
+        let limit = crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        let rows = self.messages_by_chat.get(chat_id)?;
+        let edge = if toward_oldest {
+            current.first()?
+        } else {
+            current.last()?
+        };
+        if current.len() != limit || edge.id.as_ref() != observed_edge {
+            return None;
+        }
+        let start = rows.iter().position(|row| row.id == current[0].id)?;
+        let stored = rows.get(start..start + limit)?;
+        if !current
+            .iter()
+            .zip(stored)
+            .all(|(active, stored)| active.chat_id == *chat_id && active.id == stored.id)
+        {
+            return None;
+        }
+
+        let stride = limit - OVERLAP;
+        let next = if toward_oldest {
+            start.saturating_sub(stride)
+        } else {
+            (start + stride).min(rows.len() - limit)
+        };
+        if next == start {
+            return None;
+        }
+        self.bounded_page(chat_id, next..next + limit)
     }
 
     pub fn older_page(
@@ -104,6 +159,50 @@ impl DemoStore {
             .collect()
     }
 
+    /// Find message bodies across the offline fixture, independent of the
+    /// selected chat and its currently loaded page. Ranking is stable even if
+    /// two chats share a timestamp. Only the requested top entries are kept.
+    pub(super) fn benchmark_search_bodies(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> (usize, Vec<&UiMessage>) {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return (0, Vec::new());
+        }
+
+        let mut total = 0;
+        let mut newest = BTreeMap::new();
+        for msg in self.messages_by_chat.values().flatten() {
+            let body = match &msg.content {
+                MessageContent::Text(body) | MessageContent::Link { text: body, .. } => body,
+                MessageContent::Media {
+                    caption: Some(body),
+                    ..
+                } => body,
+                _ => continue,
+            };
+            if !body.to_lowercase().contains(&needle) {
+                continue;
+            }
+            total += 1;
+            if limit == 0 {
+                continue;
+            }
+            let key = (
+                Reverse(msg.timestamp),
+                msg.chat_id.as_str(),
+                msg.id.as_ref(),
+            );
+            newest.insert(key, msg);
+            if newest.len() > limit {
+                let _ = newest.pop_last();
+            }
+        }
+        (total, newest.into_values().collect())
+    }
+
     pub fn next_message_id(&mut self) -> Arc<str> {
         self.next_msg_seq = self.next_msg_seq.saturating_add(1);
         Arc::from(format!("demo-msg-{:05}", self.next_msg_seq))
@@ -130,7 +229,7 @@ impl DemoStore {
                 }
             }
         }
-        starred.sort_by_key(|item| std::cmp::Reverse(item.message.timestamp));
+        starred.sort_by_key(|item| Reverse(item.message.timestamp));
         starred
     }
 }
@@ -1048,6 +1147,301 @@ pub fn build_demo_dataset() -> DemoDataset {
         starred_messages,
         store,
     }
+}
+
+// The generated friend JID at index zero is also the regular demo self JID.
+const BENCHMARK_SELF_JID: &str = "15550001111@s.whatsapp.net";
+const BENCHMARK_SELF_NAME: &str = "Benchmark self";
+
+/// Build the generated portion of the offline benchmark, not the regular demo.
+/// `cache` must name a fresh directory under a disposable benchmark profile.
+/// The ten reference stock chats and the sticker shelves are not installed here.
+pub fn build_core_benchmark_dataset(
+    reference_demo: &std::path::Path,
+    cache: &std::path::Path,
+    now: i64,
+) -> std::io::Result<DemoDataset> {
+    crate::benchmark::fixture::materialize_core_media(reference_demo, cache)?;
+    let thumbnails = prepare_benchmark_thumbnails(cache)?;
+    Ok(core_benchmark_dataset(cache, now, &thumbnails))
+}
+
+fn benchmark_poster_name(index: usize) -> String {
+    format!("bench-poster-{index:02}.jpg")
+}
+
+fn encode_benchmark_thumbnail(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    // The input is a bounded, hash-verified photo from the fixture builder.
+    // Match the reference's 72px bound, resampling and JPEG quality.
+    let source = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+        .map_err(std::io::Error::other)?;
+    let small = source.thumbnail(72, 72).to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 60)
+        .encode_image(&small)
+        .map_err(std::io::Error::other)?;
+    Ok(jpeg)
+}
+
+fn prepare_benchmark_thumbnails(cache: &std::path::Path) -> std::io::Result<Vec<InlineThumbnail>> {
+    use std::io::{Error, ErrorKind, Write};
+
+    // photo-000 through photo-004 are the verified originals in stock order.
+    (0..crate::benchmark::fixture::STOCK_PHOTOS.len())
+        .map(|index| {
+            let source = std::fs::read(cache.join(format!("photo-{index:03}.jpg")))?;
+            let jpeg = encode_benchmark_thumbnail(&source)?;
+            let thumbnail = InlineThumbnail::from_jpeg(&jpeg)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "benchmark preview decode"))?;
+            // Iced uses an unblurred disk poster for ready videos; retain
+            // that rendering path without feeding it a full-size photo.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(cache.join(benchmark_poster_name(index)))?
+                .write_all(&jpeg)?;
+            Ok(thumbnail)
+        })
+        .collect()
+}
+
+pub(super) fn core_benchmark_dataset(
+    cache: &std::path::Path,
+    now: i64,
+    thumbnails: &[InlineThumbnail],
+) -> DemoDataset {
+    use crate::benchmark::fixture;
+
+    let source = fixture::core_chats();
+    let initial_active_chat = ChatId::from(source[0].id.as_str());
+    let mut chats = Vec::with_capacity(source.len());
+    let mut store = DemoStore {
+        messages_by_chat: HashMap::with_capacity(source.len()),
+        details_by_chat: HashMap::with_capacity(source.len()),
+        next_msg_seq: 1_000,
+        qr_refresh_nonce: 1,
+        multi_select_polls: HashSet::new(),
+    };
+
+    for chat in source {
+        let id = ChatId::from(chat.id);
+        let title: Arc<str> = Arc::from(chat.title.as_ref());
+        let last_activity = now.saturating_add(chat.last_activity_offset);
+        let messages: Vec<_> = chat
+            .rows
+            .into_iter()
+            .map(|row| benchmark_message(cache, &id, &title, last_activity, row, thumbnails))
+            .collect();
+        // The reference uses the inserted video for a friend's sidebar preview,
+        // even though the final photo is newer in chronological pagination.
+        let summary_message = if id == initial_active_chat {
+            messages.last()
+        } else {
+            messages.iter().rev().find(|message| {
+                matches!(
+                    &message.content,
+                    MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::Video
+                )
+            })
+        };
+        let (last_message_preview, last_message_from_me, last_message_media_tag) =
+            match summary_message {
+                Some(message) => {
+                    let (preview, badge) = match &message.content {
+                        MessageContent::Media { attachment, .. } => {
+                            let badge = match attachment.kind {
+                                MediaKind::Image => Some(MediaBadge::Image),
+                                MediaKind::Video => Some(MediaBadge::Video),
+                                MediaKind::Sticker => Some(MediaBadge::Sticker),
+                                _ => None,
+                            };
+                            (attachment.kind.label().to_owned(), badge)
+                        }
+                        MessageContent::Text(text) => (text.clone(), None),
+                        _ => (String::new(), None),
+                    };
+                    (preview, message.from_me, badge)
+                }
+                None => (String::new(), false, None),
+            };
+        let shared_media_thumbs: Vec<_> = messages
+            .iter()
+            .rev()
+            .filter_map(|message| match &message.content {
+                MessageContent::Media { attachment, .. }
+                    if matches!(attachment.kind, MediaKind::Image | MediaKind::Video) =>
+                {
+                    Some(MediaThumbItem {
+                        message_id: Arc::clone(&message.id),
+                        thumb_path: attachment
+                            .thumb_path
+                            .clone()
+                            .or_else(|| attachment.local_path.clone()),
+                        kind: attachment.kind,
+                        label: attachment.kind.label().to_owned(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        store.details_by_chat.insert(
+            id.clone(),
+            ChatDetails {
+                chat_id: id.clone(),
+                title: Arc::clone(&title),
+                subtitle: String::new(),
+                about_or_description: None,
+                is_group: false,
+                is_blocked: false,
+                is_muted: false,
+                is_archived: false,
+                is_pinned: chat.pinned,
+                ephemeral_secs: None,
+                starred_count: 0,
+                participants: Vec::new(),
+                shared_media_count: shared_media_thumbs.len() as u32,
+                shared_media_thumbs,
+                can_change_settings: true,
+            },
+        );
+        chats.push(ChatSummary {
+            id: id.clone(),
+            title,
+            is_group: false,
+            is_archived: false,
+            is_pinned: chat.pinned,
+            is_muted: false,
+            mute_until_ts: None,
+            is_favorite: false,
+            is_locked: false,
+            unread_count: 0,
+            last_message_preview,
+            last_message_ts: last_activity,
+            last_message_from_me,
+            last_message_receipt: last_message_from_me.then_some(ReceiptStatus::Read),
+            last_message_media_tag,
+            presence: PresenceState::Unknown,
+            avatar_path: None,
+            avatar_id: None,
+            identity: crate::model::PeerIdentity::Saved,
+        });
+        store.messages_by_chat.insert(id, messages);
+    }
+
+    let (initial_messages, initial_has_more) = store.initial_page(&initial_active_chat);
+    let initial_details = store.details_by_chat.get(&initial_active_chat).cloned();
+    DemoDataset {
+        auth: AuthState::Connected {
+            self_jid: Arc::from(BENCHMARK_SELF_JID),
+            self_name: BENCHMARK_SELF_NAME.to_owned(),
+            self_about: String::new(),
+        },
+        chats,
+        initial_active_chat,
+        initial_messages,
+        initial_has_more,
+        initial_details,
+        statuses: Vec::new(),
+        channels: Vec::new(),
+        communities: Vec::new(),
+        starred_messages: Vec::new(),
+        store,
+    }
+}
+
+fn benchmark_message(
+    cache: &std::path::Path,
+    id: &ChatId,
+    title: &str,
+    last_activity: i64,
+    row: crate::benchmark::fixture::Row,
+    thumbnails: &[InlineThumbnail],
+) -> UiMessage {
+    use crate::benchmark::fixture::{self, Content};
+
+    let (sender, name) = if row.from_me {
+        (BENCHMARK_SELF_JID, BENCHMARK_SELF_NAME)
+    } else {
+        (id.as_str(), title)
+    };
+    let timestamp = last_activity.saturating_add(row.offset);
+    let (kind, mime, file, preview_index, pixels, caption) = match row.content {
+        Content::Text(text) => {
+            return text_msg(
+                id,
+                &row.id,
+                sender,
+                name,
+                row.from_me,
+                timestamp,
+                text,
+                ReceiptStatus::Read,
+            );
+        }
+        Content::Photo {
+            stock_index,
+            file,
+            caption,
+        } => (
+            MediaKind::Image,
+            "image/jpeg",
+            file,
+            Some(stock_index),
+            fixture::STOCK_PHOTOS[stock_index].pixels,
+            caption,
+        ),
+        Content::Video {
+            thumbnail_stock_index,
+        } => (
+            MediaKind::Video,
+            "video/mp4",
+            fixture::VIDEO_CACHE_FILE.to_owned(),
+            Some(thumbnail_stock_index),
+            fixture::VIDEO_MESSAGE_PIXELS,
+            None,
+        ),
+        Content::AnimatedSticker { index } => (
+            MediaKind::Sticker,
+            "image/webp",
+            format!("sticker-{index}.webp"),
+            None,
+            fixture::STOCK_ANIMATED.pixels,
+            None,
+        ),
+    };
+    media_msg(
+        id,
+        &row.id,
+        sender,
+        name,
+        row.from_me,
+        timestamp,
+        MediaAttachment {
+            kind,
+            mime_type: mime.to_owned(),
+            local_path: Some(cache.join(&file)),
+            // Cached photos still render from their individual full source.
+            thumb_path: preview_index
+                .filter(|_| kind == MediaKind::Video)
+                .map(|index| cache.join(benchmark_poster_name(index))),
+            file_name: Some(file),
+            file_size_bytes: None,
+            duration_secs: (kind == MediaKind::Video).then_some(4),
+            width: Some(pixels[0]),
+            height: Some(pixels[1]),
+            waveform: Vec::new(),
+            thumbnail: preview_index
+                .and_then(|index| thumbnails.get(index))
+                .cloned(),
+            download_state: MediaDownloadState::Ready,
+            direct_path: None,
+            media_key: None,
+            file_sha256: None,
+            file_enc_sha256: None,
+        },
+        caption,
+        ReceiptStatus::Read,
+    )
 }
 
 fn build_rust_core_messages(
@@ -2178,5 +2572,292 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
             text.to_lowercase().contains(needle_lower)
         }
         MessageContent::Revoked | MessageContent::Withheld(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod benchmark_dataset_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn cross_chat_body_results_are_bounded_and_ranked_stably() {
+        let mut dataset =
+            core_benchmark_dataset(Path::new("offline-search-fixture"), 1_704_067_200_000, &[]);
+        let store = &mut dataset.store;
+        for query in crate::benchmark::Plan::ZEUS.search_queries {
+            let (total, rows) = store.benchmark_search_bodies(query, 64);
+            let upper = query.to_uppercase();
+            let (limited_total, top) = store.benchmark_search_bodies(&upper, 5);
+            assert_eq!(total, limited_total);
+            assert!(total > 5);
+            assert_eq!(rows.len(), total.min(64));
+            assert_eq!(top.len(), 5);
+            assert!(
+                top.iter()
+                    .zip(&rows)
+                    .all(|(small, large)| small.id == large.id)
+            );
+            let chats: HashSet<_> = rows.iter().map(|row| &row.chat_id).collect();
+            assert!(chats.len() > 1);
+            assert!(rows.windows(2).all(|pair| {
+                (
+                    Reverse(pair[0].timestamp),
+                    pair[0].chat_id.as_str(),
+                    pair[0].id.as_ref(),
+                ) <= (
+                    Reverse(pair[1].timestamp),
+                    pair[1].chat_id.as_str(),
+                    pair[1].id.as_ref(),
+                )
+            }));
+            assert_eq!(store.benchmark_search_bodies(query, 0).0, total);
+        }
+        let one = store
+            .messages_by_chat
+            .values_mut()
+            .find_map(|chat| chat.first_mut())
+            .unwrap();
+        one.sender_name = Arc::from("benchmark-only-sender-not-a-body");
+        assert_eq!(
+            store
+                .benchmark_search_bodies("benchmark-only-sender-not-a-body", 5)
+                .0,
+            0
+        );
+        assert!(store.benchmark_search_bodies("   ", 5).1.is_empty());
+    }
+
+    #[test]
+    fn benchmark_previews_are_bounded_without_replacing_the_photo_source() {
+        let image = image::RgbImage::from_pixel(180, 360, image::Rgb([12u8, 144, 84]));
+        let mut full_jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut full_jpeg)
+            .encode_image(&image)
+            .unwrap();
+        let jpeg = encode_benchmark_thumbnail(&full_jpeg).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (36, 72));
+        assert!(encode_benchmark_thumbnail(b"invalid JPEG").is_err());
+
+        let thumbnail = InlineThumbnail::from_jpeg(&jpeg).unwrap();
+        let cache = Path::new("test-benchmark-cache");
+        let previews: [_; 5] = std::array::from_fn(|_| thumbnail.clone());
+        let dataset = core_benchmark_dataset(cache, 0, &previews);
+        let rows = &dataset.store.messages_by_chat[&dataset.initial_active_chat];
+        let photo = rows
+            .iter()
+            .find(|m| m.id.as_ref() == "bench-photo-000")
+            .unwrap();
+        let MessageContent::Media { attachment, .. } = &photo.content else {
+            panic!("expected photo fixture");
+        };
+        assert!(attachment.thumbnail.is_some() && attachment.thumb_path.is_none());
+        assert_eq!(attachment.local_path, Some(cache.join("photo-000.jpg")));
+    }
+
+    #[test]
+    fn first_benchmark_redraw_loads_a_full_bounded_window_only_for_the_fixture() {
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::AppState;
+
+        let cache = Path::new("test-benchmark-cache");
+        let dataset = core_benchmark_dataset(cache, 0, &[]);
+        let chat_id = dataset.initial_active_chat.clone();
+        let all = &dataset.store.messages_by_chat[&chat_id];
+        assert!(all.len() > ACTIVE_MESSAGE_WINDOW_LIMIT);
+        let expected_first = all[all.len() - ACTIVE_MESSAGE_WINDOW_LIMIT].id.clone();
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        assert!(state.messages.is_empty());
+        state
+            .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
+            .unwrap();
+        assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");
+        assert!(!state.benchmark_anchor_visible(&chat_id, &Arc::from("bench-last")));
+
+        // An ordinary selection still uses the normal demo page size.
+        state.handle_select_chat(chat_id);
+        assert_eq!(state.messages.len(), DEMO_INITIAL_PAGE_SIZE);
+    }
+
+    #[test]
+    fn benchmark_paging_uses_fresh_edge_events_in_both_directions() {
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::floating_date::{TimelineAction, TimelineRow};
+        use crate::state::{AppState, BenchmarkChurn};
+        use std::time::Duration;
+        use wacore::time::Instant;
+
+        let cache = Path::new("test-benchmark-cache");
+        let dataset = core_benchmark_dataset(cache, 0, &[]);
+        let chat_id = dataset.initial_active_chat.clone();
+        let all = &dataset.store.messages_by_chat[&chat_id];
+        let newest_start = all.len() - ACTIVE_MESSAGE_WINDOW_LIMIT;
+        let expected_first = all[newest_start].id.clone();
+        let older_start = newest_start.saturating_sub(ACTIVE_MESSAGE_WINDOW_LIMIT - 40);
+        let older_first = all[older_start].id.clone();
+        let older_last = all[older_start + ACTIVE_MESSAGE_WINDOW_LIMIT - 1]
+            .id
+            .clone();
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), chat_id.clone())
+            .unwrap();
+        let epoch = Instant::now();
+        let oldest = TimelineRow::Message(expected_first.clone());
+        let show = |state: &mut AppState, row: TimelineRow, ms| {
+            state.observe_benchmark_scroll_edge(
+                TimelineAction::Shown(row),
+                epoch + Duration::from_millis(ms),
+            );
+        };
+        show(&mut state, oldest.clone(), 10_000);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: chat_id,
+            initial_anchor: Arc::from("bench-last"),
+            targets: Vec::new().into_iter(),
+            completed: 0,
+        });
+        show(&mut state, oldest.clone(), 9_999);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        show(&mut state, oldest.clone(), 10_000);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        state.complete_benchmark_page_turn_for_test(epoch + Duration::from_millis(10_000));
+        assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        assert_eq!(state.messages.last().unwrap().id, older_last);
+
+        show(&mut state, oldest, 10_001);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        let newest = TimelineRow::Message(older_last);
+        show(&mut state, newest.clone(), 18_001);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        show(&mut state, newest, 18_500);
+        assert_eq!(state.messages.first().unwrap().id, older_first);
+        state.complete_benchmark_page_turn_for_test(epoch + Duration::from_millis(18_500));
+        assert_eq!(state.messages.len(), ACTIVE_MESSAGE_WINDOW_LIMIT);
+        assert_eq!(state.messages.first().unwrap().id, expected_first);
+        assert_eq!(state.messages.last().unwrap().id.as_ref(), "bench-last");
+    }
+
+    #[test]
+    fn bounded_benchmark_pages_preserve_message_ids_in_both_directions() {
+        use crate::model::ACTIVE_MESSAGE_WINDOW_LIMIT;
+        use crate::state::chat_window::ChatWindow;
+
+        let dataset = core_benchmark_dataset(Path::new("test-benchmark-cache"), 0, &[]);
+        let chat_id = &dataset.initial_active_chat;
+        let all = &dataset.store.messages_by_chat[chat_id];
+        let limit = ACTIVE_MESSAGE_WINDOW_LIMIT;
+        let latest = all.len() - limit;
+        let mut window = ChatWindow::new(limit);
+        window.switch_chat(Some(chat_id.clone()));
+
+        assert_eq!(dataset.initial_messages.len(), DEMO_INITIAL_PAGE_SIZE);
+        assert!(dataset.store.bounded_page(chat_id, 0..limit + 1).is_none());
+        assert!(
+            dataset
+                .store
+                .bounded_page(chat_id, all.len()..all.len() + 1)
+                .is_none()
+        );
+
+        let mut starts = vec![latest];
+        while let Some(start) = starts.last().copied().filter(|&start| start != 0) {
+            starts.push(start.saturating_sub(limit - 40));
+        }
+        for start in starts.iter().chain(starts.iter().rev().skip(1)).copied() {
+            let (rows, has_older) = dataset
+                .store
+                .bounded_page(chat_id, start..start + limit)
+                .unwrap();
+            assert!(window.load_page(chat_id, rows, has_older, false));
+            assert_eq!(window.len(), limit);
+            assert_eq!(window.has_more_local(), start != 0);
+            assert_eq!(window.oldest_message().unwrap().id, all[start].id);
+            assert_eq!(
+                window.newest_message().unwrap().id,
+                all[start + limit - 1].id
+            );
+        }
+    }
+
+    #[test]
+    fn generated_benchmark_core_keeps_reference_ids_and_local_media() {
+        let cache = Path::new("test-benchmark-cache");
+        let now = 1_800_000_000;
+        let dataset = core_benchmark_dataset(cache, now, &[]);
+        let plan = crate::benchmark::Plan::ZEUS.dataset;
+        assert_eq!(dataset.chats.len(), 1 + plan.friend_chats as usize);
+        assert_eq!(
+            dataset
+                .store
+                .messages_by_chat
+                .values()
+                .map(Vec::len)
+                .sum::<usize>(),
+            (plan.photo_chat_rows + plan.friend_chats * plan.rows_per_friend_chat) as usize
+        );
+        let photo = &dataset.chats[0];
+        assert_eq!(photo.id, dataset.initial_active_chat);
+        assert_eq!(photo.last_message_ts, now - 30);
+        assert!(photo.is_pinned && dataset.initial_has_more);
+        assert_eq!(
+            dataset.initial_messages.last().unwrap().id.as_ref(),
+            "bench-last"
+        );
+        let friend = &dataset.chats[1];
+        assert_eq!(friend.id.as_str(), DEMO_SELF_JID);
+        let AuthState::Connected { self_jid, .. } = &dataset.auth else {
+            panic!("expected a synthetic connected profile");
+        };
+        assert_ne!(friend.id.as_str(), self_jid.as_ref());
+        let messages = &dataset.store.messages_by_chat[&friend.id];
+        assert_eq!(messages.last().unwrap().id.as_ref(), "bench-0-photo-1");
+        assert_eq!(friend.last_message_media_tag, Some(MediaBadge::Video));
+        assert!(friend.last_message_from_me);
+        let next_friend = &dataset.chats[2];
+        assert_eq!(next_friend.last_message_media_tag, Some(MediaBadge::Video));
+        assert!(!next_friend.last_message_from_me);
+        assert!(
+            messages
+                .windows(2)
+                .all(|pair| pair[0].timestamp < pair[1].timestamp)
+        );
+        for message in messages {
+            assert_eq!(
+                message.sender_jid.as_ref(),
+                if message.from_me {
+                    self_jid.as_ref()
+                } else {
+                    friend.id.as_str()
+                }
+            );
+        }
+        let video = messages
+            .iter()
+            .find(|m| m.id.as_ref() == "bench-0-video")
+            .unwrap();
+        let MessageContent::Media { attachment, .. } = &video.content else {
+            panic!("expected video fixture");
+        };
+        assert_eq!(attachment.kind, MediaKind::Video);
+        assert_eq!(attachment.duration_secs, Some(4));
+        assert_eq!(attachment.local_path, Some(cache.join("bench-clip.mp4")));
+        assert_eq!(
+            attachment.thumb_path,
+            Some(cache.join("bench-poster-02.jpg"))
+        );
+        assert_eq!(
+            (attachment.width, attachment.height),
+            (Some(1280), Some(720))
+        );
+        assert!(attachment.direct_path.is_none() && attachment.media_key.is_none());
     }
 }

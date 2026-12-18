@@ -1,6 +1,10 @@
 pub mod account;
 pub mod attach_preview;
 pub mod audio_devices;
+mod benchmark_marks;
+pub mod benchmark_scroll;
+mod benchmark_search;
+mod benchmark_window;
 pub mod calls;
 pub mod chat_settings;
 mod chat_timer;
@@ -185,10 +189,110 @@ pub struct MessageGroupItem<'a> {
     pub show_tail: bool,
 }
 
+// Allow normal timer jitter, but never replay a backlog after the UI stalls.
+const BENCHMARK_CHURN_MAX_LATENESS: Duration = Duration::from_millis(100);
+
+// These are state-level equivalents of the reference click/click/Escape
+// cues. Pointer movement and animated rendering are not reproduced.
+const BENCHMARK_PICKER_OFFSETS_MS: [u64; 3] = [500, 1_400, 1_800];
+
+struct BenchmarkPicker {
+    epoch: Instant,
+    step: u64,
+}
+
+fn benchmark_picker_due(step: u64) -> Duration {
+    let plan = crate::benchmark::Plan::ZEUS;
+    let actions = BENCHMARK_PICKER_OFFSETS_MS.len() as u64;
+    let round = step / actions;
+    let offset = BENCHMARK_PICKER_OFFSETS_MS[(step % actions) as usize];
+    Duration::from_millis(plan.phases[3].from_ms + round * plan.picker_step_ms + offset)
+}
+
+fn wait_for_benchmark_picker(picker: &BenchmarkPicker) -> Task<Message> {
+    let delay = benchmark_picker_due(picker.step).saturating_sub(picker.epoch.elapsed());
+    Task::perform(async move { tokio::time::sleep(delay).await }, |()| {
+        Message::BenchmarkPickerTick
+    })
+}
+
+struct BenchmarkChurn {
+    epoch: Instant,
+    initial_chat: ChatId,
+    initial_anchor: Arc<str>,
+    targets: std::vec::IntoIter<ChatId>,
+    completed: u64,
+}
+
+fn benchmark_churn_due(completed: u64) -> Duration {
+    let plan = crate::benchmark::Plan::ZEUS;
+    Duration::from_millis(plan.phases[2].from_ms + (completed + 1) * plan.chat_switch_step_ms)
+}
+
+fn wait_for_benchmark_churn(churn: &BenchmarkChurn) -> Task<Message> {
+    let delay = benchmark_churn_due(churn.completed).saturating_sub(churn.epoch.elapsed());
+    Task::perform(async move { tokio::time::sleep(delay).await }, |()| {
+        Message::BenchmarkChurnTick
+    })
+}
+
+// Use the disposable fixture's own files and the regular sticker shelf. Iced
+// currently previews these as static images; this does not simulate animation.
+fn benchmark_picker_stickers(cache: &std::path::Path, now: i64) -> Vec<StickerItem> {
+    use crate::model::{MediaAttachment, MediaKind};
+
+    let [width, height] = crate::benchmark::fixture::STOCK_ANIMATED.pixels;
+    let count = crate::benchmark::Plan::ZEUS
+        .dataset
+        .picker_animated_stickers;
+    (0..count)
+        .map(|index| {
+            let id = format!("picker-animated-{index}");
+            StickerItem {
+                attachment: MediaAttachment {
+                    kind: MediaKind::Sticker,
+                    mime_type: "image/webp".to_owned(),
+                    file_name: None,
+                    file_size_bytes: None,
+                    duration_secs: None,
+                    width: Some(width),
+                    height: Some(height),
+                    waveform: Vec::new(),
+                    local_path: Some(cache.join(format!("{id}.webp"))),
+                    thumb_path: None,
+                    thumbnail: None,
+                    download_state: MediaDownloadState::Ready,
+                    direct_path: None,
+                    media_key: None,
+                    file_sha256: None,
+                    file_enc_sha256: None,
+                },
+                id: Arc::from(id),
+                is_animated: true,
+                is_favorite: false,
+                last_used_ts: now,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     BackendEvent(Box<BackendEvent>),
     WindowResized(f32, f32),
+    BenchmarkFirstRedraw,
+    BenchmarkPhaseTick,
+    BenchmarkChurnTick,
+    BenchmarkScroll(benchmark_scroll::ScrollAction),
+    BenchmarkScrollTick,
+    BenchmarkPickerTick,
+    BenchmarkSearchTick,
+    BenchmarkSearchObserved(usize, usize, bool),
+    BenchmarkSearchWheelObserved(usize, bool, bool),
+    BenchmarkWindowTick,
+    BenchmarkWindowObserved(bool, Option<bool>),
+    BenchmarkRestoreRedraw,
+    BenchmarkWindowSettled(bool),
     WindowFocusChanged(bool),
     NotificationClicked(ChatId),
     ToggleTheme,
@@ -308,6 +412,16 @@ pub struct AppState {
     pub account_kind: AccountKind,
     pub window_width: f32,
     pub window_height: f32,
+    offline_benchmark: bool,
+    benchmark_first_redraw: Option<(std::fs::File, ChatId)>,
+    benchmark_marks: Option<benchmark_marks::Marks>,
+    benchmark_churn: Option<BenchmarkChurn>,
+    benchmark_page_turn: Option<benchmark_scroll::PageTurn>,
+    benchmark_scroll_driver: Option<benchmark_scroll::ScrollDriver>,
+    benchmark_scroll_unverified: bool,
+    benchmark_picker: Option<BenchmarkPicker>,
+    benchmark_search: Option<benchmark_search::Driver>,
+    benchmark_window: Option<benchmark_window::Driver>,
     pub auth: AuthState,
     pub pairing_tab: PairingTab,
     pub country_code: String,
@@ -478,6 +592,67 @@ impl AppState {
         config: AppConfig,
         theme_override: Option<ThemeMode>,
     ) -> (Self, Task<Message>) {
+        Self::boot_with_dataset(config, theme_override, None)
+    }
+
+    /// Prepare the offline benchmark’s core chat state, not the live desktop.
+    /// The caller supplies a fresh cache path under a disposable run directory.
+    /// This does not open a window, start the benchmark tour, or record metrics.
+    pub fn boot_benchmark_core(
+        reference_demo: &std::path::Path,
+        cache: &std::path::Path,
+        now: i64,
+    ) -> std::io::Result<Self> {
+        let dataset = demo_seed::build_core_benchmark_dataset(reference_demo, cache, now)?;
+        // Confirm workload input before first redraw, not a completed UI phase.
+        for query in crate::benchmark::Plan::ZEUS.search_queries {
+            let (total, rows) = dataset.store.benchmark_search_bodies(query, 64);
+            log::info!(
+                "Offline benchmark search fixture only: {query:?}, {total} body matches, {} retained",
+                rows.len()
+            );
+        }
+        let initial_chat = dataset.initial_active_chat.clone();
+        let mut state = Self::boot_benchmark_dataset(cache, dataset, now);
+        let marks = std::fs::File::create_new(cache.join("desktop-benchmark-marks.jsonl"))?;
+        state.benchmark_first_redraw = Some((marks, initial_chat));
+        Ok(state)
+    }
+
+    pub(crate) fn benchmark_sidebar_matches(&self) -> Option<(usize, Vec<&UiMessage>)> {
+        if !self.offline_benchmark || self.search_query.trim().is_empty() {
+            return None;
+        }
+        let store = self.demo_store.as_ref()?;
+        Some(store.benchmark_search_bodies(&self.search_query, 64))
+    }
+
+    fn boot_benchmark_dataset(
+        cache: &std::path::Path,
+        dataset: demo_seed::DemoDataset,
+        now: i64,
+    ) -> Self {
+        let config = AppConfig {
+            data_dir: cache.join("profile"),
+            cache_dir: cache.to_path_buf(),
+            demo_mode: DemoMode::DemoChats,
+            initial_theme: ThemeMode::Dark,
+            phone_pair: None,
+        };
+        let (mut state, _) = Self::boot_with_dataset(config, Some(ThemeMode::Dark), Some(dataset));
+        state.library.stickers = benchmark_picker_stickers(cache, now);
+        let [width, height] = crate::benchmark::Plan::ZEUS.window_logical;
+        state.window_width = width as f32;
+        state.window_height = height as f32;
+        state
+    }
+
+    fn boot_with_dataset(
+        config: AppConfig,
+        theme_override: Option<ThemeMode>,
+        demo_dataset: Option<demo_seed::DemoDataset>,
+    ) -> (Self, Task<Message>) {
+        let offline_benchmark = demo_dataset.is_some();
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
             PairingTab::PhoneNumber
@@ -513,6 +688,16 @@ impl AppState {
             theme_override,
         );
         let mut state = Self {
+            offline_benchmark,
+            benchmark_first_redraw: None,
+            benchmark_marks: None,
+            benchmark_churn: None,
+            benchmark_page_turn: None,
+            benchmark_scroll_driver: None,
+            benchmark_scroll_unverified: false,
+            benchmark_picker: None,
+            benchmark_search: None,
+            benchmark_window: None,
             account: AccountState {
                 notifications: preferences.notifications,
                 default_timer: preferences.default_timer,
@@ -627,12 +812,18 @@ impl AppState {
         };
 
         match state.config.demo_mode {
-            DemoMode::DemoChats => state.init_demo_chats(),
+            DemoMode::DemoChats => {
+                let dataset = demo_dataset.unwrap_or_else(demo_seed::build_demo_dataset);
+                state.install_demo_dataset(dataset, !offline_benchmark);
+            }
             DemoMode::DemoPairing => state.init_demo_pairing(),
             DemoMode::Live => {}
         }
 
         state.refresh_local_memory_stats();
+        if offline_benchmark {
+            return (state, Task::none());
+        }
         let system_theme = if theme_override.is_some() {
             Task::none()
         } else {
@@ -644,8 +835,7 @@ impl AppState {
         )
     }
 
-    fn init_demo_chats(&mut self) {
-        let dataset = demo_seed::build_demo_dataset();
+    fn install_demo_dataset(&mut self, dataset: demo_seed::DemoDataset, open_initial_chat: bool) {
         if let AuthState::Connected {
             self_name,
             self_about,
@@ -663,9 +853,12 @@ impl AppState {
         self.channels = dataset.channels;
         self.communities = dataset.communities;
         self.starred_messages = dataset.starred_messages;
-        self.active_details = dataset.initial_details;
         self.demo_store = Some(dataset.store);
+        if !open_initial_chat {
+            return;
+        }
 
+        self.active_details = dataset.initial_details;
         let initial_chat = dataset.initial_active_chat;
         let initial_messages = dataset.initial_messages;
         let initial_has_more = dataset.initial_has_more;
@@ -673,6 +866,190 @@ impl AppState {
             win.switch_chat(Some(initial_chat.clone()));
             win.load_page(&initial_chat, initial_messages, initial_has_more, false);
         });
+    }
+
+    fn complete_benchmark_first_redraw(
+        &mut self,
+        marks: impl std::io::Write,
+        initial_chat: ChatId,
+    ) -> std::io::Result<()> {
+        if !self.chats.iter().any(|chat| chat.id == initial_chat) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "benchmark fixture does not contain its initial chat",
+            ));
+        }
+        crate::benchmark::write_start_mark(marks, [self.window_width, self.window_height])?;
+        // Keep normal selection effects, but start the benchmark traversal
+        // with the newest full window without first loading the short demo page.
+        self.select_chat_with_demo_limit(initial_chat, Some(ACTIVE_MESSAGE_WINDOW_LIMIT));
+        Ok(())
+    }
+
+    /// Accept only an actual message sensor event for the edge in the
+    /// active sweep. This transports a bounded page, not a scroll measurement.
+    fn observe_benchmark_scroll_edge(
+        &mut self,
+        action: floating_date::TimelineAction,
+        now: Instant,
+    ) {
+        use floating_date::{TimelineAction, TimelineRow};
+
+        let observed = match (&self.benchmark_churn, &action) {
+            (Some(_), TimelineAction::Shown(TimelineRow::Message(id))) => {
+                if !self.messages.iter().any(|message| message.id == *id) {
+                    // A queued callback from an evicted window is not evidence.
+                    return;
+                }
+                Some(Arc::clone(id))
+            }
+            _ => None,
+        };
+        self.handle_timeline_action(action, now);
+        if let Some(observed) = observed {
+            self.queue_benchmark_page_turn(observed, now);
+        }
+    }
+
+    fn start_benchmark_churn(&mut self, epoch: Instant, initial_chat: &ChatId) -> Task<Message> {
+        let planned = crate::benchmark::Plan::ZEUS.chat_switches as usize;
+        // Fixture order is photo chat, then friends in descending last activity.
+        let targets: Vec<_> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.id != initial_chat)
+            .take(planned)
+            .map(|chat| chat.id.clone())
+            .collect();
+        if targets.len() != planned {
+            log::error!("Offline benchmark fixture is missing churn targets");
+            return iced::exit();
+        }
+        let churn = BenchmarkChurn {
+            epoch,
+            initial_chat: initial_chat.clone(),
+            initial_anchor: Arc::from("bench-last"),
+            targets: targets.into_iter(),
+            completed: 0,
+        };
+        let task = wait_for_benchmark_churn(&churn);
+        self.benchmark_churn = Some(churn);
+        self.benchmark_scroll_driver = Some(benchmark_scroll::ScrollDriver::default());
+        task
+    }
+
+    fn advance_benchmark_churn(&mut self, now: Instant) -> Task<Message> {
+        let Some(mut churn) = self.benchmark_churn.take() else {
+            return Task::none();
+        };
+        let elapsed = now.saturating_duration_since(churn.epoch);
+        let due = benchmark_churn_due(churn.completed);
+        if elapsed < due {
+            let task = wait_for_benchmark_churn(&churn);
+            self.benchmark_churn = Some(churn);
+            return task;
+        }
+        if elapsed.saturating_sub(due) > BENCHMARK_CHURN_MAX_LATENESS {
+            log::error!(
+                "Offline benchmark chat switch {} was late: expected {due:?}, observed {elapsed:?}",
+                churn.completed + 1
+            );
+            return iced::exit();
+        }
+        // Only a timeline sensor event can confirm the newest fixture row.
+        // A populated cache or the first app redraw cannot show it was visible.
+        if churn.completed == 0
+            && (self.benchmark_scroll_unverified
+                || self.benchmark_page_turn.is_some()
+                || !self.benchmark_scroll_driver_complete()
+                || !self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor))
+        {
+            log::error!(
+                "Offline benchmark scroll position was not verified before churn: driver={:?}, page_pending={}, failed={}, newest_visible={}",
+                self.benchmark_scroll_driver,
+                self.benchmark_page_turn.is_some(),
+                self.benchmark_scroll_unverified,
+                self.benchmark_anchor_visible(&churn.initial_chat, &churn.initial_anchor),
+            );
+            return iced::exit();
+        }
+        let Some(target) = churn.targets.next() else {
+            return Task::none();
+        };
+        self.handle_select_chat(target.clone());
+        if self.active_chat_id.as_ref() != Some(&target) || self.messages.is_empty() {
+            log::error!("Offline benchmark chat switch did not load its fixture transcript");
+            return iced::exit();
+        }
+        churn.completed += 1;
+        if churn.targets.as_slice().is_empty() {
+            log::info!(
+                "Offline benchmark dispatched {} chat switches",
+                churn.completed
+            );
+            let picker = BenchmarkPicker {
+                epoch: churn.epoch,
+                step: 0,
+            };
+            let task = wait_for_benchmark_picker(&picker);
+            self.benchmark_picker = Some(picker);
+            return task;
+        }
+        let task = wait_for_benchmark_churn(&churn);
+        self.benchmark_churn = Some(churn);
+        task
+    }
+
+    fn advance_benchmark_picker(&mut self, now: Instant) -> Task<Message> {
+        let Some(mut picker) = self.benchmark_picker.take() else {
+            return Task::none();
+        };
+        let elapsed = now.saturating_duration_since(picker.epoch);
+        let due = benchmark_picker_due(picker.step);
+        if elapsed < due {
+            let task = wait_for_benchmark_picker(&picker);
+            self.benchmark_picker = Some(picker);
+            return task;
+        }
+        if elapsed.saturating_sub(due) > BENCHMARK_CHURN_MAX_LATENESS {
+            log::error!("Offline benchmark picker cue was late: {due:?} vs {elapsed:?}");
+            return iced::exit();
+        }
+
+        let actions = BENCHMARK_PICKER_OFFSETS_MS.len() as u64;
+        let (message, expected_popup) = match picker.step % actions {
+            0 if self.popup == Popup::None => {
+                (Message::TogglePopup(Popup::EmojiPanel), Popup::EmojiPanel)
+            }
+            1 if self.popup == Popup::EmojiPanel && !self.library.stickers.is_empty() => (
+                Message::Compose(ComposeAction::ShowExpressions(ExpressionTab::Sticker)),
+                Popup::EmojiPanel,
+            ),
+            2 if self.popup == Popup::EmojiPanel => (Message::EscapePressed, Popup::None),
+            _ => {
+                log::error!("Offline benchmark picker was not ready for its next cue");
+                return iced::exit();
+            }
+        };
+        let action = self.handle_message(message);
+        if self.popup != expected_popup
+            || (picker.step % actions == 1 && self.expression_tab != ExpressionTab::Sticker)
+        {
+            log::error!("Offline benchmark picker did not reach the expected state");
+            return iced::exit();
+        }
+
+        picker.step += 1;
+        if picker.step == crate::benchmark::Plan::ZEUS.picker_rounds * actions {
+            // Dispatch alone does not verify frames or complete the tour.
+            log::info!("Offline benchmark dispatched {} picker cues", picker.step);
+            let (search, next) = benchmark_search::Driver::start(picker.epoch);
+            self.benchmark_search = Some(search);
+            return Task::batch([action, next]);
+        }
+        let next = wait_for_benchmark_picker(&picker);
+        self.benchmark_picker = Some(picker);
+        Task::batch([action, next])
     }
 
     fn init_demo_pairing(&mut self) {
@@ -889,6 +1266,7 @@ impl AppState {
             self.take_timeline_snap(),
             self.take_draft_save(),
             self.take_quote_measure(),
+            self.take_benchmark_page_measure(),
         ]
         .into_iter()
         .flatten()
@@ -1004,7 +1382,9 @@ impl AppState {
                 self.scrolled_from_bottom = from_bottom;
                 self.flush_pending_reads();
             }
-            Message::Timeline(action) => self.handle_timeline_action(action, Instant::now()),
+            Message::Timeline(action) => {
+                self.observe_benchmark_scroll_edge(action, Instant::now());
+            }
             Message::QuoteJump(action) => return self.handle_quote_jump(action),
             Message::JumpToBottom => {
                 self.scrolled_from_bottom = 0.0;
@@ -1166,6 +1546,52 @@ impl AppState {
             Message::Updates(action) => return self.handle_updates(action),
             Message::Account(action) => return self.handle_account(action),
             Message::Shortcut(shortcut) => return self.handle_shortcut(shortcut),
+            Message::BenchmarkFirstRedraw => {
+                if let Some((mut marks, initial_chat)) = self.benchmark_first_redraw.take() {
+                    let epoch = Instant::now();
+                    if let Err(error) =
+                        self.complete_benchmark_first_redraw(&mut marks, initial_chat.clone())
+                    {
+                        log::error!("Could not start the offline benchmark tour: {error}");
+                        return iced::exit();
+                    }
+                    let (marks, phase) = match benchmark_marks::Marks::start(marks, epoch) {
+                        Ok(started) => started,
+                        Err(error) => {
+                            log::error!(
+                                "Could not start offline benchmark phase telemetry: {error}"
+                            );
+                            return iced::exit();
+                        }
+                    };
+                    self.benchmark_marks = Some(marks);
+                    return Task::batch([self.start_benchmark_churn(epoch, &initial_chat), phase]);
+                }
+            }
+            Message::BenchmarkPhaseTick => return self.advance_benchmark_phase(Instant::now()),
+            Message::BenchmarkChurnTick => return self.advance_benchmark_churn(Instant::now()),
+            Message::BenchmarkScroll(action) => {
+                return self.benchmark_scroll_action(action, Instant::now());
+            }
+            Message::BenchmarkScrollTick => return self.tick_benchmark_scroll(Instant::now()),
+            Message::BenchmarkPickerTick => return self.advance_benchmark_picker(Instant::now()),
+            Message::BenchmarkSearchTick => return self.advance_benchmark_search(Instant::now()),
+            Message::BenchmarkSearchObserved(round, total, visible) => {
+                return self.observe_benchmark_search(round, total, visible);
+            }
+            Message::BenchmarkSearchWheelObserved(round, returned, verified) => {
+                return self.observe_benchmark_search_wheel(round, returned, verified);
+            }
+            Message::BenchmarkWindowTick => return self.advance_benchmark_window(Instant::now()),
+            Message::BenchmarkWindowObserved(expected, minimized) => {
+                return self.observe_benchmark_window(expected, minimized, Instant::now());
+            }
+            Message::BenchmarkRestoreRedraw => {
+                return self.observe_benchmark_restore_redraw(Instant::now());
+            }
+            Message::BenchmarkWindowSettled(observed) => {
+                return self.observe_benchmark_settled(observed, Instant::now());
+            }
             Message::Calls(action) => self.handle_calls(action),
             Message::AudioDevices(action) => return self.handle_audio_devices(action),
             Message::Desktop(action) => return self.handle_desktop(action),
@@ -1176,6 +1602,15 @@ impl AppState {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = Vec::with_capacity(3);
+        if self.benchmark_first_redraw.is_some() {
+            subs.push(iced::window::frames().map(|_| Message::BenchmarkFirstRedraw));
+        } else if self
+            .benchmark_window
+            .as_ref()
+            .is_some_and(benchmark_window::Driver::awaiting_redraw)
+        {
+            subs.push(iced::window::frames().map(|_| Message::BenchmarkRestoreRedraw));
+        }
         subs.push(
             iced::window::resize_events()
                 .map(|(_id, size)| Message::WindowResized(size.width, size.height)),
@@ -1229,6 +1664,7 @@ impl AppState {
             );
         }
         subs.extend(self.quote_jump_frames());
+        subs.extend(self.benchmark_scroll_ticks());
         if self.media_hub_refresh_due() {
             subs.push(
                 iced::time::every(media_hub::REFRESH_DELAY)
@@ -1585,6 +2021,10 @@ impl AppState {
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        self.select_chat_with_demo_limit(chat_id, None);
+    }
+
+    fn select_chat_with_demo_limit(&mut self, chat_id: ChatId, demo_limit: Option<usize>) {
         // The hub shows every chat, so what was opened from it must not outlive it:
         // the viewer would offer to reply into the chat being selected.
         if self.library.media_hub.take().is_some() {
@@ -1630,7 +2070,10 @@ impl AppState {
         self.note_chat_opened(&chat_id, unread);
 
         if let Some(store) = &self.demo_store {
-            let (page, has_more) = store.initial_page(&chat_id);
+            let (page, has_more) = match demo_limit {
+                Some(limit) => store.newest_page(&chat_id, limit),
+                None => store.initial_page(&chat_id),
+            };
             let details = store.details_by_chat.get(&chat_id).cloned();
             self.with_chat_window(|win| {
                 win.load_page(&chat_id, page, has_more, false);
@@ -2986,6 +3429,234 @@ mod tests {
             initial_theme: ThemeMode::Dark,
             phone_pair: None,
         }
+    }
+
+    #[test]
+    fn benchmark_churn_stays_anchored_to_the_first_redraw() {
+        assert_eq!(benchmark_churn_due(0), Duration::from_millis(44_600));
+        assert_eq!(benchmark_churn_due(1), Duration::from_millis(45_200));
+        assert_eq!(benchmark_churn_due(49), Duration::from_millis(74_000));
+    }
+
+    #[test]
+    fn benchmark_churn_opens_only_due_chat_and_does_not_replay_a_stall() {
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let maya = ChatId::from(CHAT_MAYA);
+        let rust_core = ChatId::from(CHAT_RUST_CORE);
+        let epoch = Instant::now();
+        state.handle_select_chat(rust_core.clone());
+        let anchor = Arc::clone(&state.messages.last().unwrap().id);
+        use floating_date::{TimelineAction, TimelineRow};
+
+        state.handle_timeline_action(
+            TimelineAction::Shown(TimelineRow::Message(Arc::clone(&anchor))),
+            epoch,
+        );
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: rust_core.clone(),
+            initial_anchor: anchor,
+            targets: vec![maya.clone(), rust_core.clone()].into_iter(),
+            completed: 0,
+        });
+
+        let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(44_599));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&rust_core));
+        assert_eq!(state.benchmark_churn.as_ref().unwrap().completed, 0);
+
+        let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(44_600));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&maya));
+        assert!(!state.messages.is_empty());
+        assert!(state.messages.iter().all(|message| message.chat_id == maya));
+        assert_eq!(state.benchmark_churn.as_ref().unwrap().completed, 1);
+
+        let _ = state.advance_benchmark_churn(epoch + Duration::from_millis(45_301));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&maya));
+        assert!(state.benchmark_churn.is_none());
+    }
+
+    #[test]
+    fn benchmark_churn_rejects_a_cached_but_no_longer_visible_anchor() {
+        use floating_date::{TimelineAction, TimelineRow};
+
+        let (mut state, _) = AppState::boot(demo_config(DemoMode::DemoChats));
+        let initial_chat = ChatId::from(CHAT_RUST_CORE);
+        let other_chat = ChatId::from(CHAT_MAYA);
+        state.handle_select_chat(initial_chat.clone());
+        let anchor = Arc::clone(&state.messages.last().unwrap().id);
+        let row = TimelineRow::Message(Arc::clone(&anchor));
+        let epoch = Instant::now();
+        assert!(!state.benchmark_anchor_visible(&initial_chat, &anchor));
+        state.handle_timeline_action(TimelineAction::Shown(row.clone()), epoch);
+        assert!(state.benchmark_anchor_visible(&initial_chat, &anchor));
+        assert!(!state.benchmark_anchor_visible(&other_chat, &anchor));
+        state.handle_timeline_action(TimelineAction::Hidden(row), epoch);
+
+        state.benchmark_churn = Some(BenchmarkChurn {
+            epoch,
+            initial_chat: initial_chat.clone(),
+            initial_anchor: anchor,
+            targets: vec![other_chat].into_iter(),
+            completed: 0,
+        });
+        let _ = state.advance_benchmark_churn(epoch + benchmark_churn_due(0));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&initial_chat));
+        assert!(state.benchmark_churn.is_none());
+    }
+
+    #[test]
+    fn benchmark_boot_installs_the_supplied_dataset_without_a_session() {
+        let mut dataset = demo_seed::build_demo_dataset();
+        let AuthState::Connected { self_name, .. } = &mut dataset.auth else {
+            panic!("benchmark test dataset must be connected");
+        };
+        *self_name = "Synthetic benchmark profile".to_owned();
+        let initial_chat = dataset.initial_active_chat.clone();
+        let cache = std::path::Path::new("disposable-benchmark-cache");
+
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        assert_eq!(state.profile_name_draft, "Synthetic benchmark profile");
+        assert!(state.active_chat_id.is_none());
+        assert!(state.messages.is_empty());
+        assert!(state.active_details.is_none());
+
+        let mut marks = Vec::new();
+        state
+            .complete_benchmark_first_redraw(&mut marks, initial_chat.clone())
+            .unwrap();
+        assert!(!marks.is_empty());
+        assert_eq!(state.active_chat_id.as_ref(), Some(&initial_chat));
+        assert!(!state.messages.is_empty());
+        assert!(state.backend.is_none());
+        assert_eq!(state.config.demo_mode, DemoMode::DemoChats);
+        assert_eq!(state.config.cache_dir, cache);
+        assert_eq!(state.config.data_dir, cache.join("profile"));
+        assert_eq!((state.window_width, state.window_height), (1280.0, 800.0));
+    }
+
+    #[test]
+    fn benchmark_sidebar_only_uses_fixture_results_for_nonempty_queries() {
+        let cache = std::path::Path::new("disposable-benchmark-search-cache");
+        let dataset = demo_seed::core_benchmark_dataset(cache, 1_704_067_200_000, &[]);
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        assert!(state.benchmark_sidebar_matches().is_none());
+        state.search_query = "the".to_owned();
+        let (total, hits) = state.benchmark_sidebar_matches().unwrap();
+        assert!(total > 64);
+        assert_eq!(hits.len(), 64);
+        assert!(state.active_chat_id.is_none());
+
+        // Use the same fixture to prove the non-benchmark branch never
+        // exposes these cross-chat results through normal sidebar searches.
+        state.offline_benchmark = false;
+        assert!(state.benchmark_sidebar_matches().is_none());
+    }
+
+    #[test]
+    fn benchmark_sidebar_types_and_scrolls_each_real_result_list() {
+        use crate::views::chat_list::{
+            BENCHMARK_SEARCH_FIRST_ID, BENCHMARK_SEARCH_LAST_ID, BENCHMARK_SEARCH_RESULTS_ID, view,
+        };
+        use iced::mouse::{Event as MouseEvent, ScrollDelta};
+        use iced::widget::Id;
+
+        let cache = std::path::Path::new("disposable-benchmark-search-layout");
+        let dataset = demo_seed::core_benchmark_dataset(cache, 1_704_067_200_000, &[]);
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 0);
+
+        for query in crate::benchmark::Plan::ZEUS.search_queries {
+            for character in query.chars() {
+                let mut ui = iced_test::simulator(view(&state));
+                ui.click(Id::new(CHAT_SEARCH_ID))
+                    .expect("visible search input");
+                let _ = ui.typewrite(&character.to_string());
+                for message in ui.into_messages().collect::<Vec<_>>() {
+                    let _ = state.update(message);
+                }
+            }
+            assert_eq!(state.search_query, query);
+            let (total, _) = state.benchmark_sidebar_matches().unwrap();
+            let viewport_id = Id::new(BENCHMARK_SEARCH_RESULTS_ID);
+            let first = Id::new(BENCHMARK_SEARCH_FIRST_ID);
+            let last = Id::new(BENCHMARK_SEARCH_LAST_ID);
+            let mut ui = iced_test::simulator(view(&state));
+            let heading = format!("{total} matching messages");
+            assert!(ui.find(heading.as_str()).is_ok());
+            let viewport = ui
+                .find(viewport_id.clone())
+                .expect("scrollable result list");
+            ui.click(first.clone())
+                .expect("first result starts visible");
+            assert!(ui.click(last.clone()).is_err());
+
+            // Apply real wheel messages to the result widget, not the chat
+            // timeline or a count of matches in the backing fixture.
+            for (wheel_y, shown, hidden) in [
+                (-12_000.0, last, first.clone()),
+                (12_000.0, first, Id::new(BENCHMARK_SEARCH_LAST_ID)),
+            ] {
+                ui.point_at(viewport.bounds().center());
+                let _ = ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled {
+                    delta: ScrollDelta::Pixels { x: 0.0, y: wheel_y },
+                })]);
+                ui.click(shown).expect("wheel reached the expected result");
+                assert!(ui.click(hidden).is_err());
+            }
+
+            drop(ui);
+            let _ = state.update(Message::SearchChatsChanged(String::new()));
+            let mut ui = iced_test::simulator(view(&state));
+            assert!(
+                ui.find(viewport_id).is_err(),
+                "clearing restores the chat list"
+            );
+        }
+    }
+
+    #[test]
+    fn benchmark_picker_uses_local_fixture_stickers_without_a_session() {
+        let dataset = demo_seed::build_demo_dataset();
+        let initial_chat = dataset.initial_active_chat.clone();
+        let cache = std::path::Path::new("disposable-benchmark-cache");
+        let mut state = AppState::boot_benchmark_dataset(cache, dataset, 123);
+        state
+            .complete_benchmark_first_redraw(Vec::new(), initial_chat)
+            .unwrap();
+
+        let epoch = Instant::now();
+        state.benchmark_picker = Some(BenchmarkPicker { epoch, step: 0 });
+        assert_eq!(benchmark_picker_due(0), Duration::from_millis(75_100));
+        assert_eq!(benchmark_picker_due(1), Duration::from_millis(76_000));
+        assert_eq!(benchmark_picker_due(23), Duration::from_millis(91_800));
+
+        let _ = state.advance_benchmark_picker(epoch + Duration::from_millis(75_099));
+        assert_eq!(state.popup, Popup::None);
+        let _ = state.advance_benchmark_picker(epoch + benchmark_picker_due(0));
+        let _ = state.advance_benchmark_picker(epoch + benchmark_picker_due(1));
+        assert_eq!(state.popup, Popup::EmojiPanel);
+        assert_eq!(state.expression_tab, ExpressionTab::Sticker);
+        assert!(state.backend.is_none());
+        assert_eq!(state.library.stickers.len(), 12);
+        for (index, sticker) in state.library.stickers.iter().enumerate() {
+            let id = format!("picker-animated-{index}");
+            assert_eq!(sticker.id.as_ref(), id.as_str());
+            assert!(sticker.is_animated);
+            assert_eq!(sticker.last_used_ts, 123);
+            assert_eq!(sticker.attachment.download_state, MediaDownloadState::Ready);
+            assert_eq!(
+                sticker.attachment.local_path,
+                Some(cache.join(format!("{id}.webp")))
+            );
+        }
+
+        for step in 2..24 {
+            let _ = state.advance_benchmark_picker(epoch + benchmark_picker_due(step));
+            assert_eq!(state.popup == Popup::None, step % 3 == 2);
+            assert_eq!(state.benchmark_picker.is_none(), step == 23);
+        }
+        assert_eq!(state.popup, Popup::None);
     }
 
     #[test]

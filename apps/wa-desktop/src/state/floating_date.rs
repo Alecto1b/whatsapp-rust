@@ -84,6 +84,33 @@ impl AppState {
         self.floating_date = FloatingDate::default();
     }
 
+    pub(super) fn prune_benchmark_timeline_rows(&mut self) {
+        let active: HashSet<_> = self
+            .messages
+            .iter()
+            .map(|message| message.id.as_ref())
+            .collect();
+        self.floating_date.in_view.retain(|row| match row {
+            TimelineRow::Message(id) => active.contains(id.as_ref()),
+            TimelineRow::DateMarker(_) => false,
+        });
+    }
+
+    pub(super) fn benchmark_anchor_visible(
+        &self,
+        chat_id: &crate::model::ChatId,
+        message_id: &Arc<str>,
+    ) -> bool {
+        self.active_chat_id.as_ref() == Some(chat_id)
+            && self
+                .messages
+                .iter()
+                .any(|message| message.id == *message_id && message.chat_id == *chat_id)
+            && self
+                .floating_date
+                .shows(&TimelineRow::Message(Arc::clone(message_id)))
+    }
+
     /// The day of the topmost message on screen, unless its own inline date
     /// separator is already in view.
     pub fn floating_date_label(&self) -> Option<String> {

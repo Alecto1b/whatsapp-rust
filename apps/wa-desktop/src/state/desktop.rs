@@ -164,6 +164,17 @@ impl AppState {
         (state, Task::batch([boot, tray, window]))
     }
 
+    /// Open the isolated fixture at its planned logical size. The default
+    /// desktop shell has no persistent window settings, tray or link receiver.
+    pub fn open_benchmark_window(&mut self) -> Task<Message> {
+        self.desktop.prefs = WindowPrefs {
+            width: self.window_width,
+            height: self.window_height,
+            ..WindowPrefs::default()
+        };
+        self.show_window()
+    }
+
     pub fn window_scale(&self, _window: window::Id) -> f32 {
         self.desktop.prefs.zoom.factor()
     }

@@ -29,6 +29,7 @@ use crate::model::{
     ChatSummary, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind, MessageContent, Popup,
     PresenceState, QuotedMessage, ReceiptStatus, RightDrawerMode, ThemeMode, UiMessage,
 };
+use crate::state::benchmark_scroll::BENCHMARK_SCROLL_ANCHOR_ID;
 use crate::state::floating_date::TimelineRow;
 use crate::state::motion::Motion;
 use crate::state::playback::NotePlayback;
@@ -677,15 +678,17 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
             spacing::XS
         };
 
+        let row = container(row_widget)
+            .width(Length::Fill)
+            .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap));
+        let row = if state.benchmark_page_anchor(&msg.id) {
+            row.id(BENCHMARK_SCROLL_ANCHOR_ID).into()
+        } else {
+            jump_target(mode, state.quote_jump_row(&msg.id), row)
+        };
         feed = feed.push(timeline_cues::tracked(
             TimelineRow::Message(msg.id.clone()),
-            jump_target(
-                mode,
-                state.quote_jump_row(&msg.id),
-                container(row_widget)
-                    .width(Length::Fill)
-                    .padding(Padding::new(0.0).top(top_gap).bottom(bottom_gap)),
-            ),
+            row,
         ));
         prev_sender = Some(sender_key);
     }

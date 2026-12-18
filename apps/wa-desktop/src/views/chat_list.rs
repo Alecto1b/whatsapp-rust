@@ -7,8 +7,8 @@ use super::rich_text as formatting;
 use super::{FONT_BOLD, FONT_MEDIUM, format_chat_timestamp, header_button};
 use crate::backend::api::ChatList;
 use crate::model::{
-    ChatFilter, ChatSummary, Confirmation, MediaBadge, NavTab, Popup, PresenceState, ReceiptStatus,
-    ThemeMode, Withheld,
+    ChatFilter, ChatSummary, Confirmation, MediaBadge, MessageContent, NavTab, Popup,
+    PresenceState, ReceiptStatus, ThemeMode, UiMessage, Withheld,
 };
 use crate::state::chats::ChatsAction;
 use crate::state::{AppState, CHAT_SEARCH_ID, Message};
@@ -19,6 +19,10 @@ use iced::widget::{
     button, column, container, hover, rich_text, row, scrollable, space, span, text, text_input,
 };
 use iced::{Alignment, Element, Length, Padding};
+
+pub(crate) const BENCHMARK_SEARCH_RESULTS_ID: &str = "benchmark-search-results";
+pub(crate) const BENCHMARK_SEARCH_FIRST_ID: &str = "benchmark-search-first";
+pub(crate) const BENCHMARK_SEARCH_LAST_ID: &str = "benchmark-search-last";
 
 const CHEVRON_SIZE: f32 = 20.0;
 const CHEVRON_BOTTOM_INSET: f32 = 14.0;
@@ -52,8 +56,16 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         top_items.push(archived_banner_row(mode, state.archived_count));
     }
 
-    let visible_chats = state.visible_chats();
+    if let Some((total, messages)) = state.benchmark_sidebar_matches() {
+        top_items.push(benchmark_search_results(state, total, messages));
+        return container(column(top_items).width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(styles::surface_panel(mode))
+            .into();
+    }
 
+    let visible_chats = state.visible_chats();
     let list_body: Element<'_, Message> = if visible_chats.is_empty() {
         let empty_text = if !state.search_query.trim().is_empty() {
             "No chats match your search"
@@ -134,6 +146,62 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .height(Length::Fill)
         .style(styles::surface_panel(mode))
         .into()
+}
+
+/// Offline-only result widgets. The live sidebar still uses its normal
+/// chat filter, and this view never reads or navigates the live message store.
+fn benchmark_search_results<'a>(
+    state: &'a AppState,
+    total: usize,
+    messages: Vec<&'a UiMessage>,
+) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    let p = palette(mode);
+    let mut rows = column![
+        text(format!("{total} matching messages"))
+            .size(typography::CHAT_TITLE)
+            .color(p.text_primary)
+    ];
+    let last_index = messages.len().saturating_sub(1);
+    for (index, message) in messages.into_iter().enumerate() {
+        let body = match &message.content {
+            MessageContent::Text(body) | MessageContent::Link { text: body, .. } => body,
+            MessageContent::Media {
+                caption: Some(body),
+                ..
+            } => body,
+            _ => continue,
+        };
+        let title = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == message.chat_id)
+            .map_or(message.chat_id.as_str(), |chat| chat.title.as_ref());
+        let row = container(column![
+            ellipsis(title, typography::CHAT_TITLE, p.text_primary),
+            ellipsis(body, typography::CHAT_PREVIEW, p.text_secondary),
+        ])
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::SM, spacing::XS]));
+        let row = if index == 0 {
+            row.id(BENCHMARK_SEARCH_FIRST_ID)
+        } else if index == last_index {
+            row.id(BENCHMARK_SEARCH_LAST_ID)
+        } else {
+            row
+        };
+        rows = rows.push(row);
+    }
+    scrollable(
+        rows.spacing(spacing::XS)
+            .padding(Padding::from([spacing::XS, layout::CHAT_LIST_INSET]))
+            .width(Length::Fill),
+    )
+    .id(BENCHMARK_SEARCH_RESULTS_ID)
+    .height(Length::Fill)
+    .direction(styles::thin_scrollbar())
+    .style(styles::scrollbar(mode))
+    .into()
 }
 
 fn header_bar<'a>(

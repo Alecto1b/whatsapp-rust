@@ -18,7 +18,7 @@ jobs:
   linux:
     name: Build and test desktop
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -41,6 +41,85 @@ jobs:
         run: cargo clippy --locked -p wa-desktop --all-targets -- -D warnings
       - name: Run desktop tests
         run: xvfb-run -a cargo test --locked -p wa-desktop
+      # Temporary draft-only validation. Keep the standard test lane unchanged.
+      - name: Smoke test offline benchmark in X11 with CPU Vulkan
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 119
+        timeout-minutes: 30
+        env:
+          # Use optimized code for the timed path, but this is not a release or comparison build.
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: |
+          set -euo pipefail
+          # Winit loads the X11 keyboard library dynamically at window startup.
+          sudo apt-get install -y libxkbcommon-x11-0 libvulkan1 openbox x11-utils
+          fixture="$RUNNER_TEMP/wa-benchmark-reference"
+          mkdir -p "$fixture"/{photos,videos,stickers}
+          source=https://raw.githubusercontent.com/ItIsNotKeshav/Zeus/e2d891dae31529761701bbf7aa117daa915411b0/assets/demo
+          for asset in photos/{launch,engine,venue,dusk,spacewalk}.jpg videos/launch.mp4 stickers/astronaut-float.webp; do
+            curl --proto '=https' --fail --silent --show-error --max-time 30 \
+              "$source/$asset" --output "$fixture/$asset"
+          done
+          manifest="$PWD/apps/wa-desktop/scripts/zeus-benchmark-fixture.sha256"
+          (cd "$fixture" && sha256sum --check --strict "$manifest")
+          # Same build, fixture, resolution and timing in every fresh display/profile.
+          # Lavapipe is CPU Vulkan, not a hardware GPU benchmark.
+          cpu_icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
+          test -n "$cpu_icd" && test -r "$cpu_icd"
+          cargo build --locked --release -p wa-desktop
+
+          run_tour() {
+            local name="$1" mode="$2"
+            local screen='-screen 0 1440x1000x24'
+            if [[ "$mode" == cpu-vulkan-no-mit-shm ]]; then
+              screen+=' -extension MIT-SHM'
+            fi
+            printf '\nOffline benchmark run: %s (%s)\n' "$name" "$mode"
+            xvfb-run -a -s "$screen" bash -euo pipefail -c '
+              query="$(xdpyinfo -queryExtensions)"
+              shm=absent
+              if grep -Eq "^[[:space:]]+MIT-SHM([[:space:]]|$)" <<< "$query"; then
+                shm=present
+              fi
+              printf "X11 MIT-SHM: %s\n" "$shm"
+              case "$3:$shm" in
+                cpu-vulkan:present|cpu-vulkan-no-mit-shm:absent) ;;
+                *) echo "Unexpected X11 extension state" >&2; exit 2 ;;
+              esac
+              openbox --sm-disable > "$RUNNER_TEMP/wa-benchmark-openbox-$2.log" 2>&1 &
+              wm=$!
+              trap "kill $wm 2>/dev/null || true" EXIT
+              case "$3" in
+                cpu-vulkan|cpu-vulkan-no-mit-shm)
+                  export ICED_BACKEND=wgpu WGPU_BACKEND=vulkan VK_DRIVER_FILES="$4"
+                  flags=(--expect-cpu-vulkan)
+                  ;;
+                *) exit 2 ;;
+              esac
+              if [[ "$3" == cpu-vulkan-no-mit-shm ]]; then
+                flags+=(--attribute-pss)
+              fi
+              for attempt in $(seq 1 50); do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-fA-F][0-9a-fA-F]*"; then
+                  python3 apps/wa-desktop/scripts/check_native_benchmark.py \
+                    target/release/wa-desktop "$1" --output-root "$RUNNER_TEMP" "${flags[@]}"
+                  exit 0
+                fi
+                kill -0 "$wm"
+                sleep 0.1
+              done
+              echo "Openbox did not establish a window manager" >&2
+              exit 1
+            ' _ "$fixture" "$name" "$mode" "$cpu_icd"
+          }
+
+          run_tour lavapipe-1 cpu-vulkan
+          run_tour lavapipe-2 cpu-vulkan
+          # Same adapter and tour with MIT-SHM disabled for the instrumented run.
+          # Intrusive mapping snapshots are not used for performance comparisons.
+          if ! run_tour lavapipe-mapping-diagnostic cpu-vulkan-no-mit-shm; then
+            echo "::warning::Mapping diagnostic did not complete the same tour; do not interpret partial data."
+          fi
 
   linux-release:
     name: Build optimized desktop
