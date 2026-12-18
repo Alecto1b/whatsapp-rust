@@ -1392,19 +1392,12 @@ mod tests {
 
     #[test]
     fn demo_history_is_not_used_as_the_result_of_a_live_search() {
-        use crate::backend::BackendHandle;
-        use crate::backend::test_support::temp_dir;
         use crate::model::{AppError, BackendCommand, BackendEvent, ChatSearchKey};
-        use crate::views::test_support::demo_state;
+        use crate::state::chat_search::fixture_with_backend;
         use iced_test::Simulator;
         use std::sync::Arc;
 
-        let mut state = demo_state("search-current-query");
-        let (backend, commands) =
-            BackendHandle::with_command_receiver(&temp_dir("search-current-query-backend"))
-                .expect("fake backend");
-        state.backend = Some(backend);
-        state.demo_store = None;
+        let (mut state, commands) = fixture_with_backend();
         let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
         let mut alfa = state.messages[0].clone();
         alfa.from_me = false;

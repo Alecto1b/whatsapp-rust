@@ -41,6 +41,16 @@ pub struct EventRequest {
     pub end_ts: Option<i64>,
 }
 
+/// Identifies exactly which timeline transition was checked. Never a download request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoicePair {
+    pub session: u64,
+    pub owner: Arc<str>,
+    pub chat: ChatId,
+    pub ids: [Arc<str>; 2],
+    pub paths: [PathBuf; 2],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceClip {
     pub path: PathBuf,
@@ -172,6 +182,7 @@ pub const fn privacy_options(category: &PrivacyCategory) -> &'static [PrivacyVal
 
 #[derive(Debug, Clone)]
 pub enum FeatureCommand {
+    CheckVoicePair(Box<VoicePair>),
     Forward {
         sources: Vec<UiMessage>,
         targets: Vec<ChatId>,
@@ -427,6 +438,10 @@ pub enum CodeSet {
 
 #[derive(Debug, Clone)]
 pub enum FeatureEvent {
+    VoicePairChecked {
+        pair: Box<VoicePair>,
+        allowed: bool,
+    },
     MessageContentChanged {
         chat_id: ChatId,
         message_id: Arc<str>,

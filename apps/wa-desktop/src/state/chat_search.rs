@@ -67,6 +67,24 @@ impl ChatSearch {
 }
 
 #[cfg(test)]
+pub(crate) fn fixture_with_backend() -> (
+    super::AppState,
+    async_channel::Receiver<crate::model::BackendCommand>,
+) {
+    use crate::backend::BackendHandle;
+    use crate::backend::test_support::temp_dir;
+    use crate::views::test_support::demo_state;
+
+    let mut state = demo_state("search-current-query");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("search-current-query-backend"))
+            .expect("fake backend");
+    state.backend = Some(backend);
+    state.demo_store = None;
+    (state, commands)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
