@@ -1,5 +1,7 @@
 use super::{AppState, Message};
-use crate::model::{AppError, ChatId, DemoMode};
+use crate::model::{
+    AppError, AuthState, ChatId, ComposerMode, DemoMode, MessageContent, QuotedMessage, UiMessage,
+};
 use crate::state::text_buffer::TextBuffer;
 use iced::Task;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ChatDrafts(BTreeMap<ChatId, Arc<str>>);
+
+/// Reply targets and their preview metadata belong to this session only.
+#[derive(Default)]
+pub(super) struct ReplyDrafts {
+    // Keep this identity through temporary disconnects; no old draft may
+    // reappear if the backend reconnects as a different account.
+    owner: Option<Arc<str>>,
+    by_chat: BTreeMap<ChatId, ComposerMode>,
+}
+
+fn same_chat_quote(quote: &QuotedMessage, chat: &ChatId) -> bool {
+    quote
+        .origin_chat
+        .as_ref()
+        .is_none_or(|origin| origin == chat)
+}
 
 fn file(data_dir: &Path) -> PathBuf {
     data_dir.join("drafts.json")
@@ -78,6 +96,27 @@ impl AppState {
             return;
         };
         let text = self.composer.text().to_string();
+        if !text.trim().is_empty()
+            && (matches!(self.auth, AuthState::Connected { .. })
+                || self.reply_drafts.owner.is_some())
+            && match &self.composer_mode {
+                ComposerMode::ReplyingTo(quote) => {
+                    same_chat_quote(quote, &chat_id)
+                        && (quote.origin_chat.is_some()
+                            || self.messages.iter().any(|message| {
+                                message.chat_id == chat_id && message.id == quote.message_id
+                            }))
+                }
+                ComposerMode::ReplyUnavailable => true,
+                ComposerMode::Normal => false,
+            }
+        {
+            self.reply_drafts
+                .by_chat
+                .insert(chat_id.clone(), self.composer_mode.clone());
+        } else {
+            self.reply_drafts.by_chat.remove(&chat_id);
+        }
         if self.chat_drafts.set(chat_id, &text) {
             self.drafts_dirty = true;
         }
@@ -88,9 +127,118 @@ impl AppState {
             .chat_drafts
             .get(chat_id)
             .map_or_else(TextBuffer::default, TextBuffer::new);
+        self.composer_mode = self
+            .reply_drafts
+            .by_chat
+            .remove(chat_id)
+            .unwrap_or_default();
+    }
+
+    /// A known lost quote must not quietly turn the next Enter into a plain
+    /// send. The unavailable strip keeps the text editable and offers Cancel.
+    pub(super) fn invalidate_reply_draft(
+        &mut self,
+        chat_id: &ChatId,
+        invalid: impl Fn(&QuotedMessage) -> bool,
+    ) {
+        let update = |mode: &mut ComposerMode| {
+            if let ComposerMode::ReplyingTo(quote) = mode
+                && same_chat_quote(quote, chat_id)
+                && invalid(quote)
+            {
+                *mode = ComposerMode::ReplyUnavailable;
+            }
+        };
+        self.with_reply_draft_modes(chat_id, update);
+    }
+
+    pub(super) fn refresh_reply_draft_text(
+        &mut self,
+        chat_id: &ChatId,
+        message_id: &str,
+        new_text: &str,
+    ) {
+        self.with_reply_draft_modes(chat_id, |mode| {
+            if let ComposerMode::ReplyingTo(quote) = mode
+                && same_chat_quote(quote, chat_id)
+                && quote.message_id.as_ref() == message_id
+            {
+                let line = new_text.replace(['\n', '\r'], " ");
+                let mut chars = line.chars();
+                quote.preview = chars.by_ref().take(96).collect();
+                if chars.next().is_some() {
+                    quote.preview.push_str("...");
+                }
+            }
+        });
+    }
+
+    fn with_reply_draft_modes(&mut self, chat_id: &ChatId, update: impl Fn(&mut ComposerMode)) {
+        if self.active_chat_id.as_ref() == Some(chat_id) {
+            update(&mut self.composer_mode);
+        }
+        if let Some(mode) = self.reply_drafts.by_chat.get_mut(chat_id) {
+            update(mode);
+        }
+    }
+
+    pub(super) fn check_reply_draft_page(&mut self, chat: &ChatId, messages: &[UiMessage]) {
+        if self.reply_drafts.by_chat.contains_key(chat)
+            || (self.active_chat_id.as_ref() == Some(chat)
+                && matches!(self.composer_mode, ComposerMode::ReplyingTo(_)))
+        {
+            // An absent row does not prove deletion in a bounded window.
+            for message in messages.iter().filter(|message| &message.chat_id == chat) {
+                self.check_reply_draft_replacement(message);
+            }
+        }
+    }
+
+    pub(super) fn check_reply_draft_replacement(&mut self, message: &UiMessage) {
+        self.invalidate_reply_draft(&message.chat_id, |quote| {
+            quote.message_id == message.id
+                && (matches!(
+                    message.content,
+                    MessageContent::Revoked | MessageContent::Withheld(_)
+                ) || quote
+                    .sender_jid
+                    .as_ref()
+                    .is_some_and(|sender| *sender != message.sender_jid))
+        });
+    }
+
+    pub(super) fn reply_drafts_auth_changed(&mut self, auth: &AuthState) {
+        if matches!(
+            auth,
+            AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
+        ) {
+            return; // the account reset has already cleared the draft store
+        }
+        if self.reply_drafts.owner.is_none()
+            && let AuthState::Connected { self_jid, .. } = &self.auth
+        {
+            self.reply_drafts.owner = Some(self_jid.clone());
+        }
+        if let AuthState::Connected { self_jid, .. } = auth {
+            if self
+                .reply_drafts
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner != self_jid)
+            {
+                self.drop_all_drafts();
+            }
+            self.reply_drafts.owner = Some(self_jid.clone());
+        }
+    }
+
+    fn drop_reply_drafts(&mut self) {
+        self.reply_drafts = ReplyDrafts::default();
+        self.composer_mode = ComposerMode::Normal;
     }
 
     pub(super) fn drop_draft(&mut self, chat_id: &ChatId) {
+        self.reply_drafts.by_chat.remove(chat_id);
         if self.chat_drafts.remove(chat_id) {
             self.drafts_dirty = true;
         }
@@ -99,6 +247,7 @@ impl AppState {
     pub(super) fn drop_all_drafts(&mut self) {
         self.drafts_dirty = true;
         self.chat_drafts = ChatDrafts::default();
+        self.drop_reply_drafts();
         self.composer.clear();
     }
 
@@ -249,5 +398,245 @@ mod tests {
         ))));
         assert_eq!(state.draft_of(&ChatId::from(CHAT_MAYA)), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use crate::backend::BackendHandle;
+    use crate::backend::test_support::temp_dir;
+    use crate::model::{
+        AuthState, BackendCommand, BackendEvent, ChatId, ComposerMode, MessageContent,
+        QuotedMessage, ThemeMode, Withheld,
+    };
+    use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN};
+    use crate::state::{AppState, Message};
+    use crate::views::test_support::{demo_state_with, shows_label};
+    use std::sync::Arc;
+
+    const TEXT: &str = "Yes, that time works.";
+    const PREVIEW: &str = "Synthetic reply preview marker";
+
+    fn open(state: &mut AppState, chat: &str) {
+        let _ = state.update(Message::SelectChat(ChatId::from(chat)));
+    }
+
+    fn replying(
+        label: &str,
+    ) -> (
+        AppState,
+        QuotedMessage,
+        async_channel::Receiver<BackendCommand>,
+    ) {
+        let mut state = demo_state_with(label, ThemeMode::Dark, true);
+        let target = state
+            .messages
+            .iter()
+            .find(|message| matches!(message.content, MessageContent::Text(_)))
+            .expect("synthetic text note");
+        let quote = QuotedMessage {
+            message_id: target.id.clone(),
+            sender_name: target.sender_name.clone(),
+            sender_color_idx: target.sender_color_idx,
+            preview: PREVIEW.to_string(),
+            media_badge: None,
+            sender_jid: Some(target.sender_jid.clone()),
+            origin_chat: Some(target.chat_id.clone()),
+        };
+        let _ = state.update(Message::StartReply(quote.clone()));
+        state.type_draft(TEXT);
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(label)).expect("backend");
+        state.backend = Some(backend);
+        (state, quote, commands)
+    }
+
+    fn switch(state: &mut AppState) {
+        open(state, CHAT_OWEN);
+        assert!(state.composer.is_empty());
+        assert_eq!(state.composer_mode, ComposerMode::Normal);
+        open(state, CHAT_MAYA);
+    }
+
+    fn sent(
+        commands: &async_channel::Receiver<BackendCommand>,
+    ) -> Vec<(ChatId, String, Option<QuotedMessage>)> {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                BackendCommand::SendText {
+                    chat_id,
+                    text,
+                    reply_to,
+                    ..
+                } => Some((chat_id, text, reply_to)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn send_over_fixture_backend(state: &mut AppState) {
+        // Preserve the synthetic navigation fixture until the only real entry
+        // point being asserted, SendText, is intercepted by the fake channel.
+        state.demo_store = None;
+        let _ = state.update(Message::SendComposerMessage);
+    }
+
+    #[test]
+    fn a_typed_reply_restores_its_visible_quote_and_send_command_only_in_its_chat() {
+        let (mut state, quote, commands) = replying("reply-draft-switch");
+        open(&mut state, CHAT_OWEN);
+        assert_eq!(state.composer_mode, ComposerMode::Normal);
+        assert!(!shows_label(&state, PREVIEW));
+        assert!(sent(&commands).is_empty());
+        open(&mut state, CHAT_MAYA);
+        assert_eq!(state.composer.text(), TEXT);
+        assert_eq!(state.composer_mode, ComposerMode::ReplyingTo(quote.clone()));
+        assert!(shows_label(&state, PREVIEW));
+        assert!(sent(&commands).is_empty());
+        send_over_fixture_backend(&mut state);
+        assert_eq!(
+            sent(&commands),
+            [(ChatId::from(CHAT_MAYA), TEXT.into(), Some(quote))]
+        );
+    }
+
+    #[test]
+    fn cancelling_the_quote_preserves_plain_text_even_after_another_switch() {
+        let (mut state, _, commands) = replying("reply-draft-cancel");
+        switch(&mut state);
+        let _ = state.update(Message::CancelComposerMode);
+        switch(&mut state);
+        assert_eq!(state.composer.text(), TEXT);
+        assert_eq!(state.composer_mode, ComposerMode::Normal);
+        send_over_fixture_backend(&mut state);
+        assert_eq!(
+            sent(&commands),
+            [(ChatId::from(CHAT_MAYA), TEXT.into(), None)]
+        );
+    }
+
+    #[test]
+    fn lost_quote_keeps_text_but_cannot_silently_send_it_plain() {
+        for replaced in 0..3 {
+            let (mut state, quote, commands) =
+                replying(&format!("reply-draft-unavailable-{replaced}"));
+            let mut target = state
+                .messages
+                .iter()
+                .find(|msg| msg.id == quote.message_id)
+                .unwrap()
+                .clone();
+            open(&mut state, CHAT_OWEN);
+            let event = match replaced {
+                0 => BackendEvent::MessageRevoked {
+                    chat_id: target.chat_id,
+                    message_id: target.id,
+                },
+                1 => {
+                    target.content = MessageContent::Withheld(Withheld::ViewOnce);
+                    BackendEvent::MessageUpserted(Box::new(target))
+                }
+                _ => {
+                    target.content = MessageContent::Withheld(Withheld::ViewOnce);
+                    BackendEvent::MessagesLoaded {
+                        chat_id: target.chat_id.clone(),
+                        messages: vec![target],
+                        has_more_local: true,
+                        prepend: false,
+                    }
+                }
+            };
+            let _ = state.update(Message::BackendEvent(Box::new(event)));
+            open(&mut state, CHAT_MAYA);
+            assert_eq!(state.composer.text(), TEXT);
+            assert_eq!(state.composer_mode, ComposerMode::ReplyUnavailable);
+            assert!(shows_label(&state, "Reply target unavailable"));
+            assert!(!shows_label(&state, PREVIEW));
+            send_over_fixture_backend(&mut state);
+            assert!(sent(&commands).is_empty());
+            assert_eq!(state.composer.text(), TEXT);
+            let _ = state.update(Message::CancelComposerMode);
+            send_over_fixture_backend(&mut state);
+            assert_eq!(
+                sent(&commands),
+                [(ChatId::from(CHAT_MAYA), TEXT.into(), None)]
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_or_an_ordinary_content_update_keeps_the_same_reply() {
+        let (mut state, quote, commands) = replying("reply-draft-edit");
+        open(&mut state, CHAT_OWEN);
+        let chat_id = ChatId::from(CHAT_MAYA);
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::MessageEdited {
+                chat_id: chat_id.clone(),
+                message_id: quote.message_id.clone(),
+                new_text: "edited source".to_string(),
+            },
+        )));
+        let feature = crate::backend::api::FeatureEvent::MessageContentChanged {
+            chat_id: chat_id.clone(),
+            message_id: quote.message_id.clone(),
+            content: MessageContent::Text("edited source".to_string()),
+        };
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::Feature(
+            Box::new(feature),
+        ))));
+        open(&mut state, CHAT_MAYA);
+        let new_quote = QuotedMessage {
+            preview: "edited source".to_string(),
+            ..quote
+        };
+        assert_eq!(
+            state.composer_mode,
+            ComposerMode::ReplyingTo(new_quote.clone())
+        );
+        send_over_fixture_backend(&mut state);
+        assert_eq!(sent(&commands), [(chat_id, TEXT.into(), Some(new_quote))]);
+    }
+
+    #[test]
+    fn chat_removal_logout_or_a_different_account_cannot_restore_reply_drafts() {
+        for reason in 0..3 {
+            let (mut state, _, commands) = replying(&format!("reply-draft-scope-{reason}"));
+            open(&mut state, CHAT_OWEN);
+            let event = match reason {
+                0 => BackendEvent::ChatRemoved(ChatId::from(CHAT_MAYA)),
+                1 => BackendEvent::AuthChanged(AuthState::LoggedOut {
+                    reason: String::new(),
+                }),
+                _ => {
+                    let _ = state.update(Message::BackendEvent(Box::new(
+                        BackendEvent::AuthChanged(AuthState::Disconnected {
+                            reason: "synthetic network drop".into(),
+                        }),
+                    )));
+                    BackendEvent::AuthChanged(AuthState::Connected {
+                        self_jid: Arc::from("some-other-test-account"),
+                        self_name: String::new(),
+                        self_about: String::new(),
+                    })
+                }
+            };
+            let _ = state.update(Message::BackendEvent(Box::new(event)));
+            open(&mut state, CHAT_MAYA);
+            assert!(state.composer.is_empty());
+            assert_eq!(state.composer_mode, ComposerMode::Normal);
+            assert!(sent(&commands).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_saved_text_draft_does_not_serialize_quote_metadata() {
+        let (mut state, _, _) = replying("reply-draft-on-disk");
+        open(&mut state, CHAT_OWEN);
+        let dir = temp_dir("reply-draft-json");
+        state.chat_drafts.save(&dir).expect("draft saved");
+        let serialized = std::fs::read_to_string(dir.join("drafts.json")).unwrap();
+        assert!(serialized.contains(TEXT));
+        assert!(!serialized.contains(PREVIEW));
+        assert!(!serialized.contains("message_id"));
     }
 }
