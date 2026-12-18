@@ -175,3 +175,57 @@ fn whitespace_unloaded_and_locked_chats_do_not_gain_draft_priority() {
     assert_eq!(state.draft_of(&ChatId::from("D")), Some("a parked draft"));
     assert_eq!(ids(&state), ["C", "P", "B", "A"]);
 }
+
+#[test]
+fn same_timestamp_rows_keep_the_canonical_jid_tiebreaker_within_each_tier() {
+    let mut state = fixture("same_timestamp_parked_order");
+    state.chats.push(test_chat("T", "Topic T"));
+    state.chats.reverse();
+    for chat in &mut state.chats {
+        chat.last_message_ts = 100;
+    }
+    sort_chats(&mut state.chats);
+    assert_eq!(ids(&state), ["C", "P", "A", "B", "D", "T"]);
+
+    // Park them in reverse lexical order: parking order is not a tiebreaker.
+    park(&mut state, "D");
+    park(&mut state, "A");
+    assert_eq!(ids(&state), ["C", "P", "A", "D", "B", "T"]);
+    assert_eq!(
+        state
+            .chats
+            .iter()
+            .map(|chat| chat.id.as_str())
+            .collect::<Vec<_>>(),
+        ["C", "P", "A", "B", "D", "T", "X"],
+        "sorting the display does not rewrite canonical JID order",
+    );
+}
+
+#[test]
+fn adjacent_chat_shortcuts_follow_displayed_order_and_do_not_wrap() {
+    use super::shortcuts::Shortcut::{NextChat, PreviousChat};
+
+    let mut state = fixture("keyboard_parked_order");
+    park(&mut state, "A");
+    assert_eq!(state.active_chat_id.as_ref().map(ChatId::as_str), Some("B"));
+
+    for (shortcut, expected) in [
+        (PreviousChat, "A"),
+        (NextChat, "B"),
+        (NextChat, "D"),
+        (NextChat, "D"), // no wrap after the final visible row
+        (PreviousChat, "B"),
+        (PreviousChat, "A"),
+        (PreviousChat, "P"),
+        (PreviousChat, "C"),
+        (PreviousChat, "C"), // no wrap before the first pinned row
+    ] {
+        let _ = state.update(Message::Shortcut(shortcut));
+        assert_eq!(
+            state.active_chat_id.as_ref().map(ChatId::as_str),
+            Some(expected),
+            "{shortcut:?} should follow the rendered projection",
+        );
+    }
+}
