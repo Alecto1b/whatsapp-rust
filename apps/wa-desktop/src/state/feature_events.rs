@@ -54,6 +54,9 @@ impl AppState {
                 }
             }
             FeatureEvent::MediaHubLoaded { ticket, page } => self.media_hub_loaded(ticket, page),
+            FeatureEvent::VoicePairChecked { pair, allowed } => {
+                self.voice_pair_checked(*pair, allowed)
+            }
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
             FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {

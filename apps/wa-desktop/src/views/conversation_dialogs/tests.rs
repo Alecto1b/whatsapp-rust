@@ -250,3 +250,38 @@ fn reordering_by_pointer_and_cancelling_sends_nothing() {
     assert!(state.drafts.poll.is_none());
     assert_eq!(state.messages.len(), initial);
 }
+
+#[test]
+fn tab_to_the_last_poll_option_reveals_it_without_scrolling_the_timeline() {
+    use crate::state::compose::{POLL_QUESTION_ID, poll_option_id};
+    let mut state = demo_state("poll-field-scroll");
+    state.window_height = 460.0;
+    let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+    for _ in 2..crate::backend::api::MAX_POLL_OPTIONS {
+        let _ = state.update(Message::Compose(ComposeAction::AddPollOption));
+    }
+    interact(&mut state, dialog, |ui| {
+        let question = iced::widget::Id::new(POLL_QUESTION_ID);
+        let last = poll_option_id(crate::backend::api::MAX_POLL_OPTIONS - 1);
+        ui.click(question.clone()).expect("question visible");
+        assert!(
+            ui.find(last.clone())
+                .expect("last")
+                .visible_bounds()
+                .is_none()
+        );
+        let _ = ui.simulate(press(Named::Tab, Modifiers::SHIFT));
+        let target = ui.find(last).expect("last");
+        assert!(
+            target
+                .visible_bounds()
+                .is_some_and(|v| v.height >= target.bounds().height - 0.5)
+        );
+        let _ = ui.simulate(press(Named::Tab, Modifiers::empty()));
+        let back = ui.find(question).expect("question");
+        assert!(
+            back.visible_bounds()
+                .is_some_and(|v| v.height >= back.bounds().height - 0.5)
+        );
+    });
+}

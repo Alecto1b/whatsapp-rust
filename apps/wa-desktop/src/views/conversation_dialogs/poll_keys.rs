@@ -1,7 +1,9 @@
 //! Keyboard handling is limited to this form's focused fields. It never
 //! intercepts text editing, IME, Enter-to-submit, or global shortcuts.
 use crate::state::Message;
-use crate::state::compose::{ComposeAction, POLL_QUESTION_ID, PollMove, poll_option_id};
+use crate::state::compose::{
+    ComposeAction, POLL_QUESTION_ID, PollFieldFocus, PollMove, poll_option_id,
+};
 use iced::advanced::widget::operation::{self, Outcome, focusable};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer};
@@ -96,12 +98,18 @@ impl Widget<Message, Theme, Renderer> for PollKeys<'_> {
                             let id = next
                                 .checked_sub(1)
                                 .map_or_else(|| Id::new(POLL_QUESTION_ID), poll_option_id);
-                            self.content.as_widget_mut().operate(
-                                tree,
-                                layout,
-                                renderer,
-                                &mut focusable::focus(id),
-                            );
+                            let mut focus = PollFieldFocus::new(id);
+                            self.content
+                                .as_widget_mut()
+                                .operate(tree, layout, renderer, &mut focus);
+                            if let Outcome::Chain(mut scroll) = Operation::<()>::finish(&focus) {
+                                self.content.as_widget_mut().operate(
+                                    tree,
+                                    layout,
+                                    renderer,
+                                    scroll.as_mut(),
+                                );
+                            }
                             shell.request_redraw();
                         }
                         Command::Move(direction) => {

@@ -17,7 +17,9 @@ use iced::Task;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod poll_focus;
 mod poll_order;
+pub(crate) use poll_focus::{POLL_SCROLL_ID, PollFieldFocus};
 pub use poll_order::PollMove;
 pub(crate) use poll_order::poll_option_id;
 
@@ -264,7 +266,9 @@ impl AppState {
                     .as_mut()
                     .and_then(|p| p.move_option(index, direction))
                 {
-                    return iced::widget::operation::focus(poll_option_id(dest));
+                    return iced::advanced::widget::operate(PollFieldFocus::new(poll_option_id(
+                        dest,
+                    )));
                 }
             }
             ComposeAction::TogglePollMultiple => {

@@ -1,6 +1,7 @@
 use super::super::overlays::{dialog_header, modal};
 use super::{DIALOG_WIDTH, field, footer, list_height};
 use crate::backend::api::MAX_POLL_OPTIONS;
+use crate::state::compose::POLL_SCROLL_ID;
 use crate::state::compose::{ComposeAction, POLL_QUESTION_ID, PollDraft, PollMove, poll_option_id};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, spacing, styles, typography};
@@ -94,14 +95,14 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
         DIALOG_WIDTH,
         column![
             dialog_header(mode, "Create poll", Message::Compose(ComposeAction::Cancel)),
-            container(
-                scrollable(
-                    container(poll_keys::scope(fields.into(), draft.options.len()))
-                        .padding(Padding::ZERO.right(spacing::MD))
-                )
-                .direction(styles::thin_scrollbar())
-                .style(styles::scrollbar(mode))
-            )
+            container(poll_keys::scope(
+                scrollable(container(fields).padding(Padding::ZERO.right(spacing::MD)))
+                    .id(POLL_SCROLL_ID)
+                    .direction(styles::thin_scrollbar())
+                    .style(styles::scrollbar(mode))
+                    .into(),
+                draft.options.len()
+            ))
             .max_height(list_height(state))
             .width(Length::Fill),
             multiple,
