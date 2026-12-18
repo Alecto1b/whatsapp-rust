@@ -17,6 +17,12 @@ use iced::Task;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod poll_focus;
+mod poll_order;
+pub(crate) use poll_focus::{POLL_SCROLL_ID, PollFieldFocus};
+pub use poll_order::PollMove;
+pub(crate) use poll_order::poll_option_id;
+
 pub const POLL_QUESTION_ID: &str = "poll-question";
 pub const EVENT_NAME_ID: &str = "event-name";
 pub const CONTACT_SEARCH_ID: &str = "contact-picker-search";
@@ -116,6 +122,7 @@ pub enum ComposeAction {
     PollOptionChanged(usize, String),
     AddPollOption,
     RemovePollOption(usize),
+    MovePollOption(usize, PollMove),
     TogglePollMultiple,
     SubmitPoll,
     VotePoll {
@@ -250,6 +257,18 @@ impl AppState {
                     && index < poll.options.len()
                 {
                     poll.options.remove(index);
+                }
+            }
+            ComposeAction::MovePollOption(index, direction) => {
+                if let Some(dest) = self
+                    .drafts
+                    .poll
+                    .as_mut()
+                    .and_then(|p| p.move_option(index, direction))
+                {
+                    return iced::advanced::widget::operate(PollFieldFocus::new(poll_option_id(
+                        dest,
+                    )));
                 }
             }
             ComposeAction::TogglePollMultiple => {

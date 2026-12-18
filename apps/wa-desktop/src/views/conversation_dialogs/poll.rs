@@ -1,11 +1,15 @@
 use super::super::overlays::{dialog_header, modal};
 use super::{DIALOG_WIDTH, field, footer, list_height};
 use crate::backend::api::MAX_POLL_OPTIONS;
-use crate::state::compose::{ComposeAction, POLL_QUESTION_ID, PollDraft};
+use crate::state::compose::POLL_SCROLL_ID;
+use crate::state::compose::{ComposeAction, POLL_QUESTION_ID, PollDraft, PollMove, poll_option_id};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, row, scrollable, text, toggler};
 use iced::{Alignment, Element, Length, Padding};
+
+#[path = "poll_keys.rs"]
+mod poll_keys;
 
 pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Message> {
     let mode = state.theme_mode;
@@ -26,18 +30,33 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
             option,
             move |value| Message::Compose(ComposeAction::PollOptionChanged(index, value)),
             submit.clone(),
-        );
+        )
+        .id(poll_option_id(index));
+        let move_button = |label: &'static str, direction: PollMove| {
+            button(text(label).size(typography::FILTER_CHIP))
+                .padding(spacing::SM)
+                .style(styles::secondary_pill_button(mode))
+                .on_press_maybe(
+                    direction
+                        .destination(index, draft.options.len())
+                        .map(|_| Message::Compose(ComposeAction::MovePollOption(index, direction))),
+                )
+        };
         let remove = removable.then(|| {
             button(icon(Icon::Close, 14.0, p.text_secondary))
                 .padding(spacing::SM)
                 .style(styles::icon_button(mode))
                 .on_press(Message::Compose(ComposeAction::RemovePollOption(index)))
         });
-        row![input]
-            .push(remove)
-            .spacing(spacing::XS)
-            .align_y(Alignment::Center)
-            .into()
+        row![
+            input,
+            move_button("Up", PollMove::Up),
+            move_button("Down", PollMove::Down)
+        ]
+        .push(remove)
+        .spacing(spacing::XS)
+        .align_y(Alignment::Center)
+        .into()
     }))
     .spacing(spacing::SM);
 
@@ -65,6 +84,7 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
             submit.clone(),
         ),
         label("Options"),
+        label("Tab to an option; Alt+↑ or Alt+↓ moves it."),
         options,
     ]
     .push(add)
@@ -75,11 +95,14 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
         DIALOG_WIDTH,
         column![
             dialog_header(mode, "Create poll", Message::Compose(ComposeAction::Cancel)),
-            container(
+            container(poll_keys::scope(
                 scrollable(container(fields).padding(Padding::ZERO.right(spacing::MD)))
+                    .id(POLL_SCROLL_ID)
                     .direction(styles::thin_scrollbar())
                     .style(styles::scrollbar(mode))
-            )
+                    .into(),
+                draft.options.len()
+            ))
             .max_height(list_height(state))
             .width(Length::Fill),
             multiple,
