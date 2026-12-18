@@ -138,6 +138,7 @@ struct RowExtras<'a> {
     spinner_frame: u8,
     sender_photo: Option<&'a Path>,
     reactors: Option<Element<'a, Message>>,
+    poll_controls: poll::Controls,
     motion: &'a Motion,
     /// Whether clicking the quoted reply jumps to the message it quotes.
     quote_jumps: bool,
@@ -657,6 +658,11 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
                     .then(|| state.photo_of(&msg.sender_jid))
                     .flatten(),
                 reactors: reactors::layer(state, &msg.id),
+                poll_controls: poll::Controls::for_message(
+                    &state.popup,
+                    msg,
+                    state.selection.is_some(),
+                ),
                 motion: &state.motion,
                 quote_jumps: state.selection.is_none(),
             },
@@ -781,6 +787,7 @@ fn message_row<'a>(
         spinner_frame,
         sender_photo,
         reactors: reactors_panel,
+        poll_controls,
         motion,
         quote_jumps,
     } = extras;
@@ -796,6 +803,7 @@ fn message_row<'a>(
             spinner_frame,
             sender_photo,
             reactors: None,
+            poll_controls,
             motion,
             quote_jumps,
         },
@@ -892,6 +900,7 @@ fn message_bubble<'a>(
         spinner_frame,
         sender_photo: _,
         reactors: _,
+        poll_controls,
         motion: _,
         quote_jumps,
     } = extras;
@@ -990,7 +999,7 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback, spinner_frame),
+                    message_content_view(mode, msg, playback, spinner_frame, poll_controls),
                     space().width(Length::Fill),
                     metadata_row(mode, msg)
                 ]
@@ -1006,7 +1015,7 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback, spinner_frame),
+                    message_content_view(mode, msg, playback, spinner_frame, poll_controls),
                     metadata_row(mode, msg)
                 ]
                 .spacing(spacing::MD)
@@ -1019,9 +1028,21 @@ fn message_bubble<'a>(
             .into(),
         );
     } else if is_visual {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(message_content_view(
+            mode,
+            msg,
+            playback,
+            spinner_frame,
+            poll_controls,
+        ));
     } else {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(message_content_view(
+            mode,
+            msg,
+            playback,
+            spinner_frame,
+            poll_controls,
+        ));
         sections.push(
             container(metadata_row(mode, msg))
                 .width(Length::Fill)
@@ -1195,6 +1216,7 @@ fn message_content_view<'a>(
     msg: &'a UiMessage,
     playback: NotePlayback<'a>,
     spinner_frame: u8,
+    poll_controls: poll::Controls,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
@@ -1211,7 +1233,9 @@ fn message_content_view<'a>(
             caption.as_deref(),
             (playback, spinner_frame),
         ),
-        MessageContent::Poll { .. } => poll::view(mode, msg).unwrap_or_else(|| space().into()),
+        MessageContent::Poll { .. } => {
+            poll::view(mode, msg, poll_controls).unwrap_or_else(|| space().into())
+        }
         MessageContent::Revoked => row![
             icon(Icon::Block, 14.0, p.text_muted),
             text("This message was deleted")
