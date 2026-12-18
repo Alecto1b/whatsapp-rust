@@ -1527,6 +1527,8 @@ impl UiCacheStore {
         Ok(())
     }
 
+    // Seed legacy cache rows only. A live confirmation needs a connection receipt.
+    #[cfg(test)]
     pub fn update_chat_blocked(
         &self,
         chat_id: &ChatId,

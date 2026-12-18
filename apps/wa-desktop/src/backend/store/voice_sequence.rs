@@ -9,6 +9,8 @@ use diesel::sql_types::Binary;
 struct VoiceRow {
     #[diesel(sql_type = Text)]
     id: String,
+    #[diesel(sql_type = Text)]
+    sender_jid: String,
     #[diesel(sql_type = Nullable<Text>)]
     content_json: Option<String>,
     #[diesel(sql_type = Nullable<Binary>)]
@@ -18,9 +20,9 @@ struct VoiceRow {
 }
 
 const PAIR_SQL: &str = "
-SELECT m.id, m.content_json, p.proto,
+SELECT m.id, m.sender_jid, m.content_json, p.proto,
        (m.from_me = 0 AND m.content_kind = 'media' AND c.is_locked = 0
-        AND c.is_blocked = 0 AND COALESCE(l.view_once,0) = 0 AND l.expires_at IS NULL) AS eligible
+        AND (?3 = 1 OR c.is_blocked = 0) AND COALESCE(l.view_once,0) = 0 AND l.expires_at IS NULL) AS eligible
 FROM messages m JOIN chats c ON c.jid = m.chat_jid
 JOIN messages anchor ON anchor.chat_jid = m.chat_jid AND anchor.id = ?2
 LEFT JOIN message_limits l ON l.chat_jid = m.chat_jid AND l.id = m.id
@@ -29,7 +31,7 @@ WHERE m.chat_jid = ?1 AND (m.timestamp,m.id) >= (anchor.timestamp,anchor.id)
 ORDER BY m.timestamp,m.id LIMIT 2";
 
 impl UiCacheStore {
-    pub(crate) fn can_chain_voice_pair(
+    pub(crate) fn retained_voice_pair_matches(
         &self,
         pair: &VoicePair,
         files: &Path,
@@ -38,11 +40,17 @@ impl UiCacheStore {
         let rows = sql_query(PAIR_SQL)
             .bind::<Text, _>(pair.chat.as_str())
             .bind::<Text, _>(pair.ids[0].as_ref())
+            // The live bridge must separately prove blocklist membership; for
+            // groups/offline mode a positive legacy chat flag remains a veto.
+            .bind::<Integer, _>(i32::from(
+                pair.account.is_some() && !pair.chat.is_group() && !pair.chat.is_newsletter(),
+            ))
             .load::<VoiceRow>(&mut conn)
             .map_err(|e| AppError::Database(format!("check voice sequence: {e}")))?;
         Ok(rows.len() == 2
             && rows.iter().enumerate().all(|(index, row)| {
-                row.matches(&pair.chat, &pair.ids[index], &pair.paths[index], files)
+                row.sender_jid == pair.senders[index].as_ref()
+                    && row.matches(&pair.chat, &pair.ids[index], &pair.paths[index], files)
             }))
     }
 }

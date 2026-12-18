@@ -7,7 +7,7 @@ use crate::backend::api::{
     BlockedContact, DisappearingTimer, PrivacyCategory, PrivacyValue, privacy_options,
 };
 use crate::model::ThemeMode;
-use crate::state::account::AccountAction;
+use crate::state::account::{AccountAction, BlockedPhase};
 use crate::state::desktop::WindowShortcut;
 use crate::state::shortcuts::Shortcut;
 use crate::state::{AppState, Message};
@@ -317,7 +317,26 @@ pub(super) fn privacy_page<'a>(
     )
 }
 
-fn blocked_contact(mode: ThemeMode, contact: &BlockedContact) -> Element<'_, Message> {
+fn blocked_contact(
+    mode: ThemeMode,
+    contact: &BlockedContact,
+    ticket: Option<u64>,
+) -> Element<'_, Message> {
+    let unblock = button(
+        text("Unblock")
+            .size(typography::FILTER_CHIP)
+            .font(FONT_MEDIUM),
+    )
+    .padding(Padding::from([5.0, 12.0]))
+    .style(styles::secondary_pill_button(mode));
+    let unblock = if let Some(ticket) = ticket {
+        unblock.on_press(Message::Account(AccountAction::Unblock {
+            ticket,
+            chat_id: contact.jid.clone(),
+        }))
+    } else {
+        unblock
+    };
     row![
         avatar(mode, AvatarSubject::Person, None, layout::AVATAR_HEADER),
         ellipsis(
@@ -325,16 +344,7 @@ fn blocked_contact(mode: ThemeMode, contact: &BlockedContact) -> Element<'_, Mes
             typography::CHAT_TITLE,
             palette(mode).text_primary
         ),
-        button(
-            text("Unblock")
-                .size(typography::FILTER_CHIP)
-                .font(FONT_MEDIUM)
-        )
-        .padding(Padding::from([5.0, 12.0]))
-        .style(styles::secondary_pill_button(mode))
-        .on_press(Message::Account(AccountAction::Unblock(
-            contact.jid.clone()
-        ))),
+        unblock,
     ]
     .spacing(spacing::MD)
     .align_y(Alignment::Center)
@@ -343,17 +353,55 @@ fn blocked_contact(mode: ThemeMode, contact: &BlockedContact) -> Element<'_, Mes
 
 pub(super) fn blocked_page(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
-    if state.account.blocked.is_empty() {
-        return page(vec![note(mode, "No blocked contacts")]);
+    let blocked = &state.account.blocked;
+    let phase = state.blocked_display_phase();
+    let mut items = Vec::new();
+    let retry_action = || AccountAction::RetryBlocked(blocked.request_ticket());
+    let status = match (phase, blocked.contacts().is_empty()) {
+        (BlockedPhase::NotRequested, _) => Some((
+            "Blocked contacts have not loaded",
+            "Load blocked contacts",
+            AccountAction::LoadBlocked,
+        )),
+        (BlockedPhase::Loading, true) => {
+            Some(("Loading blocked contacts…", "Retry", retry_action()))
+        }
+        (BlockedPhase::Loading, false) => {
+            Some(("Refreshing blocked contacts…", "Retry", retry_action()))
+        }
+        (BlockedPhase::Failed, true) => {
+            Some(("Couldn’t load blocked contacts", "Retry", retry_action()))
+        }
+        (BlockedPhase::Failed, false) => Some((
+            "Couldn’t refresh blocked contacts. Showing last loaded list.",
+            "Retry",
+            retry_action(),
+        )),
+        (BlockedPhase::Ready, _) => None,
+    };
+    if let Some((description, label, action)) = status {
+        let retry = button(text(label).size(typography::FILTER_CHIP).font(FONT_MEDIUM))
+            .padding(Padding::from([5.0, 12.0]))
+            .style(styles::secondary_pill_button(mode))
+            .on_press(Message::Account(action));
+        items.push(
+            row![note(mode, description), retry]
+                .spacing(spacing::MD)
+                .align_y(Alignment::Center)
+                .into(),
+        );
+    } else if blocked.contacts().is_empty() {
+        items.push(note(mode, "No blocked contacts"));
     }
-    page(
-        state
-            .account
-            .blocked
+
+    let ticket = state.blocked_action_ticket();
+    items.extend(
+        blocked
+            .contacts()
             .iter()
-            .map(|contact| blocked_contact(mode, contact))
-            .collect(),
-    )
+            .map(|contact| blocked_contact(mode, contact, ticket)),
+    );
+    page(items)
 }
 
 pub(super) fn shortcuts_page<'a>(mode: ThemeMode) -> Element<'a, Message> {
