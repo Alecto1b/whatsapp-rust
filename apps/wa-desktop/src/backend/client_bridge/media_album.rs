@@ -83,7 +83,9 @@ pub(super) fn album_counts(
     } else {
         rules.min_items
     };
-    (i64::from(images + videos) >= needed).then_some(AlbumCounts { images, videos })
+    // A server rollout may change the threshold, but an album needs two visual items.
+    (i64::from(images) + i64::from(videos) >= needed.max(2))
+        .then_some(AlbumCounts { images, videos })
 }
 
 fn count(files: &[(MediaKind, bool)], kind: MediaKind) -> u32 {
@@ -227,6 +229,32 @@ mod tests {
                 videos: 1
             })
         );
+    }
+
+    #[test]
+    fn album_thresholds_never_allow_fewer_than_two_photos_or_videos() {
+        let person = jid("15550100001@s.whatsapp.net");
+        for threshold in [-1, 0, 1] {
+            let rules = AlbumRules {
+                min_items: threshold,
+                min_items_with_caption: threshold,
+                ..RULES
+            };
+            let docs = [(MediaKind::Document, false); 2];
+            let one_visual = [(MediaKind::Image, false), (MediaKind::Document, false)];
+            let one_captioned = [(MediaKind::Video, true), (MediaKind::Audio, false)];
+            assert_eq!(album_counts(rules, &person, &docs), None);
+            assert_eq!(album_counts(rules, &person, &one_visual), None);
+            assert_eq!(album_counts(rules, &person, &one_captioned), None);
+            let mixed = [(MediaKind::Image, true), (MediaKind::Video, false)];
+            assert_eq!(
+                album_counts(rules, &person, &mixed),
+                Some(AlbumCounts {
+                    images: 1,
+                    videos: 1
+                })
+            );
+        }
     }
 
     #[test]
