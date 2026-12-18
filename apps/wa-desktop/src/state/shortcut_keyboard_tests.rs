@@ -598,3 +598,178 @@ fn global_chat_search_respects_edit_focus_and_resumes_after_cancel() {
         };
     }
 }
+
+fn assert_adjacent_chat_shortcut_respects_edit(
+    key: &str,
+    code: Code,
+    shortcut: Shortcut,
+    neighbor: usize,
+) {
+    use crate::backend::{BackendHandle, test_support::temp_dir};
+    use crate::model::MessageContent;
+
+    let mut state = demo_state("keyboard-adjacent-chat-behind-edit");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let chats: Vec<_> = state
+        .visible_chats()
+        .into_iter()
+        .filter(|chat| chat.unread_count == 0 && !chat.is_group)
+        .take(3)
+        .map(|chat| chat.id.clone())
+        .collect();
+    assert_eq!(chats.len(), 3, "the fixture needs two visible neighbors");
+    let middle = &chats[1];
+    let _ = state.update(Message::SelectChat(middle.clone()));
+    let original = "Editable fixture";
+    let target = send_text(&mut state, original);
+    // Sending the seed message reorders the demo list; fix its order for this test.
+    state.chats.retain(|chat| chats.contains(&chat.id));
+    state
+        .chats
+        .sort_by_key(|chat| chats.iter().position(|id| id == &chat.id));
+    let ordinary = "Keep this unsent composer draft.";
+    let unsaved = "Unsaved edit";
+    state.type_draft(ordinary);
+    let open = state.update(Message::Edit(EditAction::Open(target.clone())));
+    state.type_edit(unsaved);
+
+    let dir = temp_dir("keyboard-adjacent-chat-commands");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("fake backend");
+    state.backend = Some(backend);
+
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = DesktopUi::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    apply_widget_tasks(&mut ui, &renderer, open);
+    let chord = || {
+        key_character(
+            key,
+            code,
+            Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+            false,
+        )
+    };
+    let event = chord();
+    let (statuses, messages) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+    assert!(
+        messages.is_empty(),
+        "unexpected widget action: {messages:?}"
+    );
+    let cache = ui.into_cache();
+    let mapped = from_event(event, statuses[0], iced::window::Id::unique());
+    assert!(matches!(mapped, Some(Message::Shortcut(action)) if action == shortcut));
+    let focus = state.update(mapped.expect("existing chat navigation shortcut"));
+
+    assert_eq!(state.active_chat_id.as_ref(), Some(middle));
+    let edit = state
+        .edit_draft
+        .as_ref()
+        .expect("the unsaved Edit stays open");
+    assert_eq!(&edit.chat_id, middle);
+    assert_eq!(edit.message_id, target);
+    assert_eq!(edit.input.text(), unsaved);
+    assert_eq!(state.composer.text(), ordinary);
+
+    let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    apply_widget_tasks(&mut ui, &renderer, focus);
+    let (_, typed) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &[key_character("x", Code::KeyX, Modifiers::empty(), true)],
+    );
+    assert!(matches!(
+        typed.as_slice(),
+        [Message::Edit(EditAction::Input(_))]
+    ));
+    let cache = ui.into_cache();
+    for message in typed {
+        let _ = state.update(message);
+    }
+    assert_eq!(
+        state.edit_draft.as_ref().unwrap().input.text(),
+        "Unsaved editx"
+    );
+    assert_eq!(state.composer.text(), ordinary);
+    assert!(
+        commands.try_recv().is_err(),
+        "the blocked shortcut emitted a command"
+    );
+    assert!(state.messages.iter().any(|message| {
+        message.id == target
+            && matches!(&message.content, MessageContent::Text(text) if text == original)
+    }));
+
+    let cancel = state.update(Message::Edit(EditAction::Cancel));
+    assert!(state.edit_draft.is_none());
+    let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    apply_widget_tasks(&mut ui, &renderer, cancel);
+    let event = chord();
+    let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+    drop(ui);
+    let mapped = from_event(event, statuses[0], iced::window::Id::unique());
+    assert!(matches!(mapped, Some(Message::Shortcut(action)) if action == shortcut));
+    let _ = state.update(mapped.expect("navigation works after Cancel"));
+    assert_eq!(state.active_chat_id.as_ref(), Some(&chats[neighbor]));
+    assert_eq!(state.draft_of(middle), Some(ordinary));
+    let _ = state.update(Message::SelectChat(middle.clone()));
+    assert_eq!(state.composer.text(), ordinary);
+    assert!(state.messages.iter().any(|message| {
+        message.id == target
+            && matches!(&message.content, MessageContent::Text(text) if text == original)
+    }));
+}
+
+#[test]
+fn next_chat_shortcut_respects_edit() {
+    assert_adjacent_chat_shortcut_respects_edit("}", Code::BracketRight, Shortcut::NextChat, 2);
+}
+
+#[test]
+fn previous_chat_shortcut_respects_edit() {
+    assert_adjacent_chat_shortcut_respects_edit("{", Code::BracketLeft, Shortcut::PreviousChat, 0);
+}
+
+#[test]
+fn adjacent_chat_shortcut_keeps_non_edit_popup_behavior() {
+    use crate::model::Popup;
+
+    let mut state = demo_state("keyboard-adjacent-chat-non-edit-popup");
+    let ids: Vec<_> = state
+        .visible_chats()
+        .into_iter()
+        .take(2)
+        .map(|chat| chat.id.clone())
+        .collect();
+    let [first, next] = ids.as_slice() else {
+        panic!("the fixture needs a visible adjacent chat");
+    };
+    let _ = state.update(Message::SelectChat(first.clone()));
+    state.popup = Popup::EmojiPanel;
+    assert!(state.edit_draft.is_none());
+    assert!(state.blocks_background_focus());
+
+    let event = key_character(
+        "}",
+        Code::BracketRight,
+        Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+        false,
+    );
+    let mapped = from_event(
+        event,
+        iced::event::Status::Captured,
+        iced::window::Id::unique(),
+    );
+    assert!(matches!(
+        mapped,
+        Some(Message::Shortcut(Shortcut::NextChat))
+    ));
+    let _ = state.update(mapped.expect("existing Next chat shortcut"));
+    assert_eq!(state.active_chat_id.as_ref(), Some(next));
+    assert_eq!(state.popup, Popup::None);
+}
