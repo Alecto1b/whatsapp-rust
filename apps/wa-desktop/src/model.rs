@@ -604,6 +604,8 @@ pub enum ComposerMode {
     #[default]
     Normal,
     ReplyingTo(QuotedMessage),
+    /// The draft still contains text, but its old reply target cannot be used.
+    ReplyUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

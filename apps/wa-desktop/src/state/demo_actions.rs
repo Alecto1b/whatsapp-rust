@@ -73,9 +73,16 @@ impl AppState {
             self.sync_demo_chat_summary_from_tail(chat_id);
             self.sync_demo_starred();
         }
+        if matches!(
+            content,
+            MessageContent::Withheld(_) | MessageContent::Revoked
+        ) {
+            self.invalidate_reply_draft(chat_id, |quote| quote.message_id.as_ref() == message_id);
+        }
     }
 
     pub(super) fn apply_edit(&mut self, chat_id: ChatId, message_id: Arc<str>, text: String) {
+        self.refresh_reply_draft_text(&chat_id, &message_id, &text);
         self.with_chat_window(|win| {
             win.patch_edit(&chat_id, message_id.as_ref(), text.clone());
         });
