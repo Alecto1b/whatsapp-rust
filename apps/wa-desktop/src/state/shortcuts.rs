@@ -313,6 +313,10 @@ impl AppState {
     }
 
     fn select_adjacent_chat(&mut self, step: isize) -> Task<Message> {
+        // Switching chats would clear an unsaved Edit draft.
+        if self.edit_draft.is_some() {
+            return Task::none();
+        }
         let ids: Vec<_> = self
             .visible_chats()
             .iter()

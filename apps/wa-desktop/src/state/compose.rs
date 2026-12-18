@@ -225,7 +225,7 @@ impl AppState {
                     chat_id,
                     question: String::new(),
                     options: vec![String::new(), String::new()],
-                    allow_multiple: false,
+                    allow_multiple: true,
                 });
                 return iced::widget::operation::focus(POLL_QUESTION_ID);
             }
