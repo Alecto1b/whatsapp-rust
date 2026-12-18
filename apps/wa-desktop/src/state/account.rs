@@ -95,6 +95,15 @@ impl BlockProjection {
     }
 }
 impl AccountState {
+    pub(super) fn from_preferences(preferences: Preferences) -> Self {
+        Self {
+            notifications: preferences.notifications,
+            default_timer: preferences.default_timer,
+            chats: preferences.chats,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn forget_block_observations(&mut self) {
         self.block_scope = None;
         self.projection = BlockProjection::default();

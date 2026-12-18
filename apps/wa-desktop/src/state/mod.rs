@@ -514,12 +514,7 @@ impl AppState {
             theme_override,
         );
         let mut state = Self {
-            account: AccountState {
-                notifications: preferences.notifications,
-                default_timer: preferences.default_timer,
-                chats: preferences.chats,
-                ..AccountState::default()
-            },
+            account: AccountState::from_preferences(preferences),
             selection: None,
             forward: None,
             edit_draft: None,
