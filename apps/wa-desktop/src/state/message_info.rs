@@ -145,7 +145,11 @@ impl AppState {
         let Some(open) = self.message_info.as_mut() else {
             return;
         };
-        if &open.chat_id != chat_id || open.message_id.as_ref() != message_id {
+        if self.right_drawer != RightDrawerMode::MessageInfo
+            || self.active_chat_id.as_ref() != Some(chat_id)
+            || &open.chat_id != chat_id
+            || open.message_id.as_ref() != message_id
+        {
             return;
         }
         open.info = match info {

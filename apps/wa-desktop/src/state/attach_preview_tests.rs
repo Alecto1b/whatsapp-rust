@@ -173,6 +173,39 @@ fn an_open_prompt_keeps_typing_and_enter_from_reaching_the_selection() {
 }
 
 #[test]
+fn cancel_discard_preserves_the_album_when_a_file_is_dropped_on_the_dialog() {
+    let mut live = live_chat("album_discard_drop");
+    let first = live.photo("first.png", (10, 10));
+    let second = live.photo("second.png", (10, 10));
+    let extra = live.photo("extra.png", (10, 10));
+    live.load(SendAs::Detect, vec![first.clone(), second.clone()]);
+    live.act(PreviewAction::CaptionChanged("one".into()));
+    live.act(PreviewAction::Select(1));
+    live.act(PreviewAction::CaptionChanged("two".into()));
+    live.act(PreviewAction::Close);
+
+    let dropped = live.state.update(Message::FileDropped(extra.clone()));
+    assert_eq!(dropped.units(), 0, "a modal drop must not start a decoder");
+    assert_eq!(prompt(&live), Some(PreviewPrompt::Discard));
+    live.act(PreviewAction::KeepEditing);
+    let preview = live.state.active_attach_preview().expect("kept album");
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.current().map(|item| &item.path), Some(&second));
+    assert!(live.sends().is_empty());
+    // Ordinary drops work again once the modal has closed. Do not execute
+    // this positive-control task: the two original items below stay unsent.
+    assert!(live.state.update(Message::FileDropped(extra)).units() > 0);
+    live.act(PreviewAction::Send);
+    assert_eq!(
+        live.sends(),
+        vec![
+            (first, Some("one".to_string()), MediaQuality::Standard),
+            (second, Some("two".to_string()), MediaQuality::Standard),
+        ]
+    );
+}
+
+#[test]
 fn files_added_after_the_selection_was_sent_do_not_reopen_it() {
     let mut live = live_chat("preview_late_add");
     let photo = live.photo("photo.png", (10, 10));

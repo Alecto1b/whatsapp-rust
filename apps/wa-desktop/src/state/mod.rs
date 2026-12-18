@@ -991,6 +991,12 @@ impl AppState {
                 return self.open_attach_preview(chat_id, send_as, paths);
             }
             Message::FileDropped(path) => {
+                // Window-level drops arrive even when the discard dialog covers the album.
+                if self.active_attach_preview().is_some_and(|preview| {
+                    preview.prompt == Some(attach_preview::PreviewPrompt::Discard)
+                }) {
+                    return Task::none();
+                }
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     return self.open_attach_preview(chat_id, SendAs::Detect, vec![path]);
                 }

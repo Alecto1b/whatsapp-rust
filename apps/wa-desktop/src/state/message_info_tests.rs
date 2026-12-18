@@ -137,6 +137,40 @@ fn switching_chats_hides_the_info_of_the_previous_one() {
 }
 
 #[test]
+fn a_late_info_failure_is_not_shown_after_leaving_the_drawer() {
+    use crate::model::Popup;
+    use crate::state::demo_seed::CHAT_MAYA;
+    use crate::views::test_support::{click_label, shows_label};
+
+    for leave in [
+        Message::SelectChat(ChatId::from(CHAT_MAYA)),
+        Message::ToggleRightDrawer(RightDrawerMode::Closed),
+    ] {
+        let Live {
+            mut state,
+            commands,
+            message_id,
+        } = live("message-info-late-failure");
+        let _ = state.update(Message::TogglePopup(Popup::MessageMenu(Arc::clone(
+            &message_id,
+        ))));
+        click_label(&mut state, "Message info");
+        assert_eq!(info_requests(&commands), 1);
+        assert!(shows_label(&state, "Message info"));
+
+        let _ = state.update(leave);
+        assert!(state.open_message_info().is_none());
+        let _ = state.update(feature(FeatureEvent::MessageInfoLoaded {
+            chat_id: ChatId::from(CHAT_OWEN),
+            message_id,
+            info: Err("store closed".to_string()),
+        }));
+        assert!(!shows_label(&state, LOAD_FAILED));
+        assert!(state.toast_error.is_none());
+    }
+}
+
+#[test]
 fn group_members_sit_in_the_furthest_step_with_the_rest_counted() {
     let info = MessageInfo {
         receipts: vec![
