@@ -38,7 +38,7 @@ impl super::AppState {
         self.profile_name_draft.clear();
         self.profile_about_draft.clear();
         self.account.privacy.clear();
-        self.account.blocked.clear();
+        self.account.blocked.reset();
         self.account.profile_photo = None;
         self.refresh_local_memory_stats();
     }

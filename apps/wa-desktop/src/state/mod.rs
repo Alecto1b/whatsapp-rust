@@ -2535,6 +2535,7 @@ impl AppState {
                     self.drop_all_drafts();
                     self.warm.clear();
                 }
+                self.update_blocked_session(&auth);
                 self.auth = auth;
                 if became_connected {
                     self.request_live_chats();

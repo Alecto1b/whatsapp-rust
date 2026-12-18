@@ -279,7 +279,9 @@ pub enum FeatureCommand {
         category: PrivacyCategory,
         value: PrivacyValue,
     },
-    LoadBlocked,
+    LoadBlocked {
+        ticket: u64,
+    },
     SetDefaultTimer(DisappearingTimer),
     SetChatTimer {
         chat_id: ChatId,
@@ -463,7 +465,11 @@ pub enum FeatureEvent {
         reactors: Vec<Reactor>,
     },
     PrivacyLoaded(Vec<(PrivacyCategory, PrivacyValue)>),
-    BlockedLoaded(Vec<BlockedContact>),
+    BlockedLoaded {
+        ticket: u64,
+        /// None means the load failed; the generic error is emitted separately.
+        contacts: Option<Vec<BlockedContact>>,
+    },
     DefaultTimerChanged(DisappearingTimer),
     ChatTimerChanged {
         chat_id: ChatId,

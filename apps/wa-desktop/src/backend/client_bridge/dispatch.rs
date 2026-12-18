@@ -100,7 +100,7 @@ impl BridgeContext {
             FeatureCommand::SetPrivacy { category, value } => {
                 self.set_privacy(category, value).await
             }
-            FeatureCommand::LoadBlocked => self.emit_blocked().await,
+            FeatureCommand::LoadBlocked { ticket } => self.emit_blocked(ticket).await,
             FeatureCommand::SetDefaultTimer(timer) => self.set_default_timer(timer).await,
             FeatureCommand::SetChatTimer { chat_id, timer } => {
                 let failed = chat_id.clone();

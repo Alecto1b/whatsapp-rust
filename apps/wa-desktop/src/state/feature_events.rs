@@ -55,7 +55,9 @@ impl AppState {
             }
             FeatureEvent::MediaHubLoaded { ticket, page } => self.media_hub_loaded(ticket, page),
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
-            FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
+            FeatureEvent::BlockedLoaded { ticket, contacts } => {
+                self.account.blocked.finish(ticket, contacts);
+            }
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {
                 self.security_code_loaded(chat_id, codes);
             }

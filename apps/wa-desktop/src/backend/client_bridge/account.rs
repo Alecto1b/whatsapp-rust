@@ -39,7 +39,26 @@ impl BridgeContext {
         self.emit_privacy().await
     }
 
-    pub(super) async fn emit_blocked(&self) -> Result<(), AppError> {
+    pub(super) async fn emit_blocked(&self, ticket: u64) -> Result<(), AppError> {
+        match self.read_blocked().await {
+            Ok(contacts) => {
+                self.emit_feature(FeatureEvent::BlockedLoaded {
+                    ticket,
+                    contacts: Some(contacts),
+                });
+                Ok(())
+            }
+            Err(err) => {
+                self.emit_feature(FeatureEvent::BlockedLoaded {
+                    ticket,
+                    contacts: None,
+                });
+                Err(err)
+            }
+        }
+    }
+
+    async fn read_blocked(&self) -> Result<Vec<BlockedContact>, AppError> {
         let client = self.connected()?;
         let jids: Vec<String> = client
             .blocking()
@@ -49,20 +68,17 @@ impl BridgeContext {
             .into_iter()
             .map(|entry| entry.jid.to_non_ad_string())
             .collect();
-        let blocked = self
-            .with_store(move |store| {
-                jids.into_iter()
-                    .map(|jid| {
-                        Ok(BlockedContact {
-                            name: Arc::from(store.display_name(&jid)?),
-                            jid: ChatId::new(jid),
-                        })
+        self.with_store(move |store| {
+            jids.into_iter()
+                .map(|jid| {
+                    Ok(BlockedContact {
+                        name: Arc::from(store.display_name(&jid)?),
+                        jid: ChatId::new(jid),
                     })
-                    .collect::<Result<Vec<_>, AppError>>()
-            })
-            .await?;
-        self.emit_feature(FeatureEvent::BlockedLoaded(blocked));
-        Ok(())
+                })
+                .collect::<Result<Vec<_>, AppError>>()
+        })
+        .await
     }
 
     pub(super) async fn set_default_timer(&self, timer: DisappearingTimer) -> Result<(), AppError> {
@@ -154,5 +170,27 @@ impl BridgeContext {
         let saved = off_thread(move || save_photo(&dir, &response.id, &jpeg)).await?;
         self.emit_feature(FeatureEvent::ProfilePhotoChanged(Some(saved)));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::session_end::tests::{linked_account, run};
+    use crate::backend::api::{FeatureCommand, FeatureEvent};
+    use crate::model::{BackendCommand, BackendEvent};
+
+    #[test]
+    fn blocked_request_without_connection_emits_failure_and_the_existing_error() {
+        let mut account = linked_account("blocked-list-offline");
+        run(account.ctx.handle_command(BackendCommand::Feature(Box::new(
+            FeatureCommand::LoadBlocked { ticket: 7 },
+        ))));
+
+        let events = account.drain();
+        assert!(matches!(
+            events.as_slice(),
+            [BackendEvent::Feature(event), BackendEvent::ToastError(_)]
+            if matches!(event.as_ref(), FeatureEvent::BlockedLoaded { ticket: 7, contacts: None })
+        ));
     }
 }

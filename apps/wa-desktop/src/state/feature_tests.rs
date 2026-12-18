@@ -688,10 +688,24 @@ fn unblocking_removes_the_contact_from_the_blocked_list() {
     let maya = ChatId::from(CHAT_MAYA);
     let _ = state.update(Message::ToggleBlockChat(maya.clone()));
     let _ = state.update(Message::Account(AccountAction::LoadBlocked));
-    assert!(state.account.blocked.iter().any(|c| c.jid == maya));
+    assert!(
+        state
+            .account
+            .blocked
+            .contacts()
+            .iter()
+            .any(|c| c.jid == maya)
+    );
     let _ = state.update(Message::Account(AccountAction::Unblock(maya.clone())));
     let _ = state.update(Message::Account(AccountAction::LoadBlocked));
-    assert!(state.account.blocked.iter().all(|c| c.jid != maya));
+    assert!(
+        state
+            .account
+            .blocked
+            .contacts()
+            .iter()
+            .all(|c| c.jid != maya)
+    );
 }
 
 #[test]
