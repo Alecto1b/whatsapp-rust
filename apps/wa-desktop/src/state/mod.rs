@@ -1435,6 +1435,11 @@ impl AppState {
                 return self.handle_edit(EditAction::Cancel);
             }
             self.edit_draft = None;
+        } else if self.drafts.contacts.is_some()
+            && self.drafts.contact_form.is_none()
+            && self.active_chat_id.is_some()
+        {
+            return self.handle_compose(ComposeAction::Cancel);
         } else if self.drafts.poll.is_some()
             || self.drafts.event.is_some()
             || self.drafts.contacts.is_some()
