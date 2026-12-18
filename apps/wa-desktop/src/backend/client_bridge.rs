@@ -1307,29 +1307,15 @@ impl BridgeContext {
                     });
                 }
             }
-            BackendCommand::SearchMessagesInChat {
-                chat_id,
-                query,
-                limit,
-            } => {
+            BackendCommand::SearchMessagesInChat { key, limit } => {
                 let store = self.store.clone();
-                let cid = chat_id.clone();
-                let q = query.clone();
-                match tokio::task::spawn_blocking(move || {
-                    store.search_messages_in_chat(&cid, &q, limit)
+                let request = key.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    store.search_messages_in_chat(&request.chat_id, &request.query, limit)
                 })
                 .await
-                {
-                    Ok(Ok(results)) => {
-                        self.emit(BackendEvent::SearchResults {
-                            chat_id,
-                            query,
-                            results,
-                        });
-                    }
-                    Ok(Err(err)) => self.emit_error(err),
-                    Err(err) => self.emit_error(AppError::Backend(err.to_string())),
-                }
+                .unwrap_or_else(|err| Err(AppError::Backend(err.to_string())));
+                self.emit(BackendEvent::SearchResults { key, outcome });
             }
             BackendCommand::LoadChatDetails { chat_id } => {
                 let store = self.store.clone();

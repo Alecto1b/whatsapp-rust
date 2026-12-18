@@ -124,7 +124,7 @@ impl AppState {
             return;
         }
         let chat_id = details.chat_id.clone();
-        self.right_drawer = RightDrawerMode::GroupInvite;
+        self.set_right_drawer(RightDrawerMode::GroupInvite);
         let known = self
             .groups
             .invite

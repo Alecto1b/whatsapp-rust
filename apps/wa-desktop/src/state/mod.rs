@@ -2,6 +2,7 @@ pub mod account;
 pub mod attach_preview;
 pub mod audio_devices;
 pub mod calls;
+pub(crate) mod chat_search;
 pub mod chat_settings;
 mod chat_timer;
 pub mod chat_window;
@@ -349,7 +350,7 @@ pub struct AppState {
     /// The account's synced `setting_unarchiveChats`, `None` until the phone sends it.
     pub unarchive_chats: Option<bool>,
     pub search_in_chat_query: String,
-    pub search_in_chat_results: Vec<UiMessage>,
+    chat_search: chat_search::ChatSearch,
     pub statuses: Vec<StatusItem>,
     pub active_status_id: Option<Arc<str>>,
     pub status_elapsed_ms: u64,
@@ -604,7 +605,7 @@ impl AppState {
             person_chats: Default::default(),
             unarchive_chats: None,
             search_in_chat_query: String::new(),
-            search_in_chat_results: Vec::new(),
+            chat_search: chat_search::ChatSearch::default(),
             statuses: Vec::new(),
             active_status_id: None,
             status_elapsed_ms: 0,
@@ -720,6 +721,19 @@ impl AppState {
 
     pub fn is_narrow_single_pane(&self) -> bool {
         self.layout_breakpoint().is_single_pane()
+    }
+
+    pub(crate) fn shows_narrow_conversation(&self) -> bool {
+        match self.nav_tab {
+            NavTab::Chats | NavTab::Archived => self.active_chat_id.is_some(),
+            NavTab::Channels => self.library.channel_feed.is_some(),
+            NavTab::Calls
+            | NavTab::Status
+            | NavTab::Communities
+            | NavTab::Starred
+            | NavTab::Settings
+            | NavTab::NewChat => false,
+        }
     }
 
     pub fn active_chat(&self) -> Option<&ChatSummary> {
@@ -905,6 +919,7 @@ impl AppState {
             Message::WindowResized(width, height) => {
                 self.window_width = width;
                 self.window_height = height;
+                self.reconcile_search_drawer_visibility();
             }
             Message::WindowFocusChanged(focused) => {
                 if focused {
@@ -1489,7 +1504,7 @@ impl AppState {
         } else if self.right_drawer == RightDrawerMode::SearchInChat {
             self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
         } else if self.right_drawer != RightDrawerMode::Closed {
-            self.right_drawer = RightDrawerMode::Closed;
+            self.set_right_drawer(RightDrawerMode::Closed);
         } else if self.active_chat_id.is_some() {
             self.handle_close_active_chat();
         }
@@ -1512,7 +1527,7 @@ impl AppState {
                 | RightDrawerMode::GroupInvite
                 | RightDrawerMode::GroupPermissions
         ) {
-            self.right_drawer = RightDrawerMode::ChatInfo;
+            self.set_right_drawer(RightDrawerMode::ChatInfo);
         }
         self.release_capture();
         self.close_video();
@@ -1559,8 +1574,9 @@ impl AppState {
                 | NavTab::Communities
                 | NavTab::Settings
         ) {
-            self.right_drawer = RightDrawerMode::Closed;
+            self.set_right_drawer(RightDrawerMode::Closed);
         }
+        self.reconcile_search_drawer_visibility();
         match tab {
             NavTab::Chats | NavTab::Archived => self.request_live_chats(),
             NavTab::Starred => {
@@ -1611,8 +1627,7 @@ impl AppState {
             self.popup = Popup::None;
             self.confirm = None;
             self.reset_timeline_for_new_chat();
-            self.search_in_chat_query.clear();
-            self.search_in_chat_results.clear();
+            self.clear_search_in_chat();
             self.active_details = None;
             self.media_viewer = None;
         }
@@ -1677,10 +1692,9 @@ impl AppState {
         self.popup = Popup::None;
         self.confirm = None;
         self.reset_timeline_for_new_chat();
-        self.right_drawer = RightDrawerMode::Closed;
+        self.set_right_drawer(RightDrawerMode::Closed);
         self.active_details = None;
-        self.search_in_chat_query.clear();
-        self.search_in_chat_results.clear();
+        self.clear_search_in_chat();
         self.media_viewer = None;
         self.refresh_local_memory_stats();
     }
@@ -2052,16 +2066,42 @@ impl AppState {
         });
     }
 
-    fn handle_toggle_right_drawer(&mut self, mode: RightDrawerMode) {
-        if self.right_drawer == mode {
-            self.right_drawer = RightDrawerMode::Closed;
-            if matches!(mode, RightDrawerMode::SearchInChat) {
-                self.search_in_chat_query.clear();
-                self.search_in_chat_results.clear();
-            }
+    fn clear_search_in_chat(&mut self) {
+        self.search_in_chat_query.clear();
+        self.chat_search.clear();
+    }
+
+    fn search_has_visible_pane(&self) -> bool {
+        use crate::views::geometry::{ShellBreakpoint, breakpoint_for_width};
+
+        breakpoint_for_width(self.window_width) != ShellBreakpoint::Narrow
+            || self.shows_narrow_conversation()
+    }
+
+    fn reconcile_search_drawer_visibility(&mut self) {
+        if self.right_drawer == RightDrawerMode::SearchInChat && !self.search_has_visible_pane() {
+            self.set_right_drawer(RightDrawerMode::Closed);
+        }
+    }
+
+    fn set_right_drawer(&mut self, mode: RightDrawerMode) {
+        if mode == RightDrawerMode::SearchInChat && !self.search_has_visible_pane() {
             return;
         }
+        if self.right_drawer == RightDrawerMode::SearchInChat
+            && mode != RightDrawerMode::SearchInChat
+        {
+            self.clear_search_in_chat();
+        }
         self.right_drawer = mode;
+    }
+
+    fn handle_toggle_right_drawer(&mut self, mode: RightDrawerMode) {
+        if self.right_drawer == mode {
+            self.set_right_drawer(RightDrawerMode::Closed);
+            return;
+        }
+        self.set_right_drawer(mode);
         if matches!(mode, RightDrawerMode::Encryption) {
             self.request_security_code();
         }
@@ -2078,37 +2118,53 @@ impl AppState {
     }
 
     fn handle_search_in_chat_changed(&mut self, query: String) {
-        self.search_in_chat_query = query;
-        if self.search_in_chat_query.trim().is_empty() {
-            self.search_in_chat_results.clear();
+        if !self.search_in_chat_accepts_input() {
             return;
         }
-        if let Some(store) = &self.demo_store
-            && let Some(chat_id) = &self.active_chat_id
-        {
-            self.search_in_chat_results =
-                store.search_in_chat(chat_id, &self.search_in_chat_query, 50);
+        self.search_in_chat_query = query;
+        self.chat_search
+            .retain_query(self.active_chat_id.as_ref(), &self.search_in_chat_query);
+        if self.demo_store.is_some() {
+            self.handle_submit_search_in_chat();
         }
     }
 
     fn handle_submit_search_in_chat(&mut self) {
+        if !self.search_in_chat_accepts_input() {
+            return;
+        }
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
-        let query = self.search_in_chat_query.trim().to_string();
-        if query.is_empty() {
-            self.search_in_chat_results.clear();
+        const LIMIT: usize = 50;
+        let Some(key) = self.chat_search.start(chat_id, &self.search_in_chat_query) else {
             return;
-        }
+        };
         if let Some(store) = &self.demo_store {
-            self.search_in_chat_results = store.search_in_chat(&chat_id, &query, 50);
-            return;
+            let results = store.search_in_chat(&key.chat_id, &key.query, LIMIT);
+            self.chat_search.finish(&key, Ok(results));
+        } else if !self.backend.as_ref().is_some_and(|backend| {
+            backend.try_send(BackendCommand::SearchMessagesInChat {
+                key: key.clone(),
+                limit: LIMIT,
+            })
+        }) {
+            self.chat_search.finish(&key, Err(()));
         }
-        self.send_backend(BackendCommand::SearchMessagesInChat {
-            chat_id,
-            query,
-            limit: 50,
-        });
+    }
+
+    fn search_in_chat_accepts_input(&self) -> bool {
+        self.right_drawer == RightDrawerMode::SearchInChat
+            && self.search_has_visible_pane()
+            && !matches!(
+                self.auth,
+                AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
+            )
+    }
+
+    pub(crate) fn search_in_chat_status(&self) -> &chat_search::SearchStatus {
+        self.chat_search
+            .status(self.active_chat_id.as_ref(), &self.search_in_chat_query)
     }
 
     fn handle_toggle_pin_chat(&mut self, chat_id: ChatId) {
@@ -2236,7 +2292,7 @@ impl AppState {
     fn handle_clear_chat(&mut self, chat_id: ChatId) {
         if self.active_chat_id.as_ref() == Some(&chat_id) {
             self.with_chat_window(ChatWindow::clear);
-            self.search_in_chat_results.clear();
+            self.chat_search.clear();
         }
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview.clear();
@@ -2530,6 +2586,9 @@ impl AppState {
                     auth,
                     AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
                 ) {
+                    if self.right_drawer == RightDrawerMode::SearchInChat {
+                        self.set_right_drawer(RightDrawerMode::Closed);
+                    }
                     self.reset_chat_scoped_features();
                     self.forget_attach_previews();
                     self.drop_all_drafts();
@@ -2787,16 +2846,13 @@ impl AppState {
                     self.send_backend(BackendCommand::LoadStarredMessages);
                 }
             }
-            BackendEvent::SearchResults {
-                chat_id,
-                query,
-                results,
-            } => {
-                if self.active_chat_id.as_ref() == Some(&chat_id)
-                    && self.search_in_chat_query.trim() == query.trim()
-                {
-                    self.search_in_chat_results = results;
-                }
+            BackendEvent::SearchResults { key, outcome } => {
+                self.chat_search.finish(
+                    &key,
+                    outcome.map_err(|err| {
+                        log::warn!("chat search failed: {err}");
+                    }),
+                );
             }
             BackendEvent::ChatDetailsLoaded(details) => {
                 let details = *details;
@@ -3100,7 +3156,9 @@ mod tests {
         // Search in chat finds the edited message.
         let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
         let _ = state.update(Message::SearchInChatChanged("Edited demo".to_string()));
-        assert!(state.search_in_chat_results.iter().any(|m| m.id == sent_id));
+        assert!(
+            matches!(state.search_in_chat_status(), chat_search::SearchStatus::Complete(rows) if rows.iter().any(|m| m.id == sent_id))
+        );
 
         // Switch chats -> previous messages are cleared & new chat loads -> switch back preserves edits.
         let maya = ChatId::from(CHAT_MAYA);

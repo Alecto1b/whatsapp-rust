@@ -158,7 +158,9 @@ fn escape_clears_chat_search_without_leaving_the_active_chat() {
     let sent = send_text(&mut state, text);
     let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
     let _ = state.update(Message::SearchInChatChanged(text.into()));
-    assert!(state.search_in_chat_results.iter().any(|m| m.id == sent));
+    assert!(
+        matches!(state.search_in_chat_status(), super::chat_search::SearchStatus::Complete(rows) if rows.iter().any(|m| m.id == sent))
+    );
 
     let _ = state.update(Message::Shortcut(Shortcut::Escape));
     assert_eq!(state.right_drawer, RightDrawerMode::Closed);
@@ -168,7 +170,10 @@ fn escape_clears_chat_search_without_leaving_the_active_chat() {
     assert_eq!(state.right_drawer, RightDrawerMode::SearchInChat);
     assert_eq!(state.active_chat_id, active);
     assert!(state.search_in_chat_query.is_empty());
-    assert!(state.search_in_chat_results.is_empty());
+    assert!(matches!(
+        state.search_in_chat_status(),
+        super::chat_search::SearchStatus::Idle
+    ));
 }
 
 #[test]

@@ -259,16 +259,7 @@ fn authenticated_shell(state: &AppState) -> Element<'_, Message> {
             overlay_right_drawer(state, base.into(), drawer_open)
         }
         ShellBreakpoint::Narrow => {
-            let show_conversation = match state.nav_tab {
-                NavTab::Chats | NavTab::Archived => state.active_chat_id.is_some(),
-                NavTab::Channels => state.library.channel_feed.is_some(),
-                NavTab::Calls
-                | NavTab::Status
-                | NavTab::Communities
-                | NavTab::Starred
-                | NavTab::Settings
-                | NavTab::NewChat => false,
-            };
+            let show_conversation = state.shows_narrow_conversation();
             let active_pane = if show_conversation {
                 main_pane(state)
             } else {

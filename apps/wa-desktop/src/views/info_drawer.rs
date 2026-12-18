@@ -5,6 +5,7 @@ use crate::model::{
     ChatDetails, ChatId, ChatSummary, Confirmation, GroupParticipantInfo, MediaKind,
     MediaThumbItem, MessageContent, NavTab, RightDrawerMode, ThemeMode, UiMessage,
 };
+use crate::state::chat_search::SearchStatus;
 use crate::state::chats::ChatsAction;
 use crate::state::{AppState, Message, SEARCH_IN_CHAT_ID};
 use crate::theme::{self, Icon, icon, layout, palette, radius, spacing, styles, typography};
@@ -191,48 +192,46 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
         .padding(Padding::from([spacing::HUGE, spacing::XL]))
         .into()
     } else {
-        let matches = collect_search_matches(state, query);
-        if matches.is_empty() {
-            container(
-                text("No messages found")
-                    .size(typography::CHAT_PREVIEW)
-                    .color(p.text_secondary),
-            )
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .padding(Padding::from([spacing::XXXL, spacing::LG]))
-            .into()
-        } else {
-            let now_secs = wacore::time::now_secs();
-            let count_label = if matches.len() == 1 {
-                "1 matching message".to_string()
-            } else {
-                format!("{} matching messages", matches.len())
-            };
-
-            let mut list = column![
-                container(
-                    text(count_label)
-                        .size(typography::CHAT_TIME)
-                        .color(p.text_muted),
-                )
-                .padding(Padding::from([spacing::XS, spacing::LG]).bottom(spacing::SM)),
-            ]
-            .width(Length::Fill);
-
-            for msg in matches {
-                list = list.push(search_result_row(mode, msg, query, now_secs));
-                list = list.push(
-                    container(horizontal_divider(mode)).padding(Padding::from([0.0, spacing::LG])),
-                );
+        match state.search_in_chat_status() {
+            SearchStatus::Idle => search_notice(mode, "Press Enter to search", false),
+            SearchStatus::Pending => search_notice(mode, "Searching messages…", false),
+            SearchStatus::Failed => search_notice(mode, "Couldn't search messages", true),
+            SearchStatus::Complete(matches) if matches.is_empty() => {
+                search_notice(mode, "No messages found", false)
             }
+            SearchStatus::Complete(matches) => {
+                let now_secs = wacore::time::now_secs();
+                let count_label = if matches.len() == 1 {
+                    "1 matching message".to_string()
+                } else {
+                    format!("{} matching messages", matches.len())
+                };
 
-            scrollable(list)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .direction(styles::thin_scrollbar())
-                .style(styles::scrollbar(mode))
-                .into()
+                let mut list = column![
+                    container(
+                        text(count_label)
+                            .size(typography::CHAT_TIME)
+                            .color(p.text_muted),
+                    )
+                    .padding(Padding::from([spacing::XS, spacing::LG]).bottom(spacing::SM)),
+                ]
+                .width(Length::Fill);
+
+                for msg in matches {
+                    list = list.push(search_result_row(mode, msg, query, now_secs));
+                    list = list.push(
+                        container(horizontal_divider(mode))
+                            .padding(Padding::from([0.0, spacing::LG])),
+                    );
+                }
+
+                scrollable(list)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .direction(styles::thin_scrollbar())
+                    .style(styles::scrollbar(mode))
+                    .into()
+            }
         }
     };
 
@@ -249,20 +248,27 @@ fn search_messages_view(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-fn collect_search_matches<'a>(state: &'a AppState, query: &str) -> Vec<&'a UiMessage> {
-    if !state.search_in_chat_results.is_empty() {
-        return state.search_in_chat_results.iter().collect();
+fn search_notice(mode: ThemeMode, label: &'static str, retry: bool) -> Element<'static, Message> {
+    let p = palette(mode);
+    let mut content = column![
+        text(label)
+            .size(typography::CHAT_PREVIEW)
+            .color(p.text_secondary),
+    ]
+    .spacing(spacing::SM)
+    .align_x(Alignment::Center);
+    if retry {
+        content = content.push(
+            button(text("Retry"))
+                .style(styles::drawer_row_button(mode))
+                .on_press(Message::SubmitSearchInChat),
+        );
     }
-    let needle = query.to_lowercase();
-    state
-        .messages
-        .iter()
-        .rev()
-        .filter(|msg| {
-            searchable_text(&msg.content)
-                .is_some_and(|haystack| haystack.to_lowercase().contains(&needle))
-        })
-        .collect()
+    container(content)
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .padding(Padding::from([spacing::XXXL, spacing::LG]))
+        .into()
 }
 
 fn searchable_text(content: &MessageContent) -> Option<&str> {
@@ -1382,6 +1388,109 @@ mod tests {
         );
         assert_eq!(peer_line(&saved, "Alice", number).as_deref(), Some(number));
         assert_eq!(peer_line(&saved, number, number), None);
+    }
+
+    #[test]
+    fn demo_history_is_not_used_as_the_result_of_a_live_search() {
+        use crate::backend::BackendHandle;
+        use crate::backend::test_support::temp_dir;
+        use crate::model::{AppError, BackendCommand, BackendEvent, ChatSearchKey};
+        use crate::views::test_support::demo_state;
+        use iced_test::Simulator;
+        use std::sync::Arc;
+
+        let mut state = demo_state("search-current-query");
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir("search-current-query-backend"))
+                .expect("fake backend");
+        state.backend = Some(backend);
+        state.demo_store = None;
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
+        let mut alfa = state.messages[0].clone();
+        alfa.from_me = false;
+        alfa.sender_name = Arc::from("Fixture author");
+        alfa.content = MessageContent::Text("alfa only".into());
+        let mut zebra = alfa.clone();
+        zebra.content = MessageContent::Text("zebra only".into());
+        state.messages.push(zebra.clone());
+
+        let next_search = || {
+            while let Ok(command) = commands.try_recv() {
+                if let BackendCommand::SearchMessagesInChat { key, .. } = command {
+                    return key;
+                }
+            }
+            panic!("expected search command");
+        };
+        let respond = |state: &mut AppState,
+                       key: ChatSearchKey,
+                       outcome: Result<Vec<UiMessage>, AppError>| {
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::SearchResults { key, outcome },
+            )));
+        };
+        let has_label = |state: &AppState, label: &str| {
+            let mut ui = Simulator::with_size(iced::Settings::default(), (450., 720.), view(state));
+            ui.find(label).is_ok()
+        };
+
+        let _ = state.update(Message::SearchInChatChanged("alfa".into()));
+        let _ = state.update(Message::SubmitSearchInChat);
+        let old = next_search();
+        respond(&mut state, old.clone(), Ok(vec![alfa]));
+        assert!(has_label(&state, "1 matching message"));
+
+        let _ = state.update(Message::SearchInChatChanged(" zebra ".into()));
+        assert!(has_label(&state, "Press Enter to search"));
+        assert!(!has_label(&state, "1 matching message"));
+        let _ = state.update(Message::SubmitSearchInChat);
+        let first = next_search();
+        assert_eq!(first.query.as_ref(), "zebra");
+        assert!(has_label(&state, "Searching messages…"));
+        assert!(!has_label(&state, "1 matching message"));
+
+        respond(
+            &mut state,
+            first.clone(),
+            Err(AppError::Backend("fixture failed".into())),
+        );
+        assert!(has_label(&state, "Couldn't search messages"));
+        assert!(!has_label(&state, "No messages found"));
+        assert!(!has_label(&state, "1 matching message"));
+        let messages = {
+            let mut ui =
+                Simulator::with_size(iced::Settings::default(), (450., 720.), view(&state));
+            ui.click("Retry").expect("retry is actionable");
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        assert!(matches!(messages.as_slice(), [Message::SubmitSearchInChat]));
+        for message in messages {
+            let _ = state.update(message);
+        }
+        let retry = next_search();
+        assert_ne!(first, retry);
+        respond(&mut state, old, Ok(vec![zebra.clone()]));
+        respond(
+            &mut state,
+            first,
+            Err(AppError::Backend("late error".into())),
+        );
+        assert!(has_label(&state, "Searching messages…"));
+        respond(&mut state, retry, Ok(vec![]));
+        assert!(has_label(&state, "No messages found"));
+        assert!(!has_label(&state, "1 matching message"));
+
+        let _ = state.update(Message::SubmitSearchInChat);
+        let success = next_search();
+        respond(&mut state, success, Ok(vec![zebra]));
+        assert!(has_label(&state, "1 matching message"));
+        let mut ui = Simulator::with_size(iced::Settings::default(), (450., 720.), view(&state));
+        ui.click("Fixture author")
+            .expect("current result row is actionable");
+        assert!(matches!(
+            ui.into_messages().collect::<Vec<_>>().as_slice(),
+            [Message::SelectChat(chat_id)] if Some(chat_id) == state.active_chat_id.as_ref()
+        ));
     }
 
     #[test]

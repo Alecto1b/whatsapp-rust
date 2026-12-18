@@ -721,6 +721,13 @@ pub enum AppError {
     Protocol(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSearchKey {
+    pub chat_id: ChatId,
+    pub query: Arc<str>,
+    pub generation: u64,
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
@@ -754,8 +761,7 @@ pub enum BackendCommand {
         count: u32,
     },
     SearchMessagesInChat {
-        chat_id: ChatId,
-        query: String,
+        key: ChatSearchKey,
         limit: usize,
     },
     LoadChatDetails {
@@ -939,9 +945,8 @@ pub enum BackendEvent {
         starred: bool,
     },
     SearchResults {
-        chat_id: ChatId,
-        query: String,
-        results: Vec<UiMessage>,
+        key: ChatSearchKey,
+        outcome: Result<Vec<UiMessage>, AppError>,
     },
     ChatDetailsLoaded(Box<ChatDetails>),
     StarredMessagesLoaded(Vec<StarredMessageItem>),
