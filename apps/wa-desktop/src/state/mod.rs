@@ -42,6 +42,7 @@ pub mod security_code;
 pub mod selection;
 mod session_end;
 pub mod shortcuts;
+mod status_expiry;
 mod status_reply;
 pub mod text_buffer;
 pub mod unread_divider;
@@ -274,6 +275,7 @@ pub enum Message {
     StatusReplyChanged(String),
     SendStatusReply,
     StatusTick,
+    ExpireStatuses(i64),
     EscapePressed,
     UpdateProfileNameInput(String),
     SaveProfileName,
@@ -904,7 +906,12 @@ impl AppState {
                 self.window_width = width;
                 self.window_height = height;
             }
-            Message::WindowFocusChanged(focused) => self.handle_window_focus(focused),
+            Message::WindowFocusChanged(focused) => {
+                if focused {
+                    self.expire_cached_statuses(wacore::time::now_secs());
+                }
+                self.handle_window_focus(focused);
+            }
             Message::NotificationClicked(chat_id) => {
                 return self.handle_notification_click(chat_id);
             }
@@ -1107,20 +1114,32 @@ impl AppState {
                     self.send_backend(BackendCommand::Reconnect);
                 }
             }
-            Message::SelectStatus(status_id) => self.show_status(Some(status_id)),
+            Message::SelectStatus(status_id) => {
+                self.expire_cached_statuses(wacore::time::now_secs());
+                if self.statuses.iter().any(|status| status.id == status_id) {
+                    self.show_status(Some(status_id));
+                }
+            }
             Message::CloseStatusViewer => self.show_status(None),
             Message::StatusReplyChanged(reply) => self.status_reply = reply,
-            Message::SendStatusReply => self.send_status_reply(),
+            Message::SendStatusReply => {
+                self.expire_cached_statuses(wacore::time::now_secs());
+                self.send_status_reply();
+            }
             Message::StatusTick => {
-                if !self.status_reply.is_empty() {
+                if self.active_status_id.is_none() || !self.status_reply.is_empty() {
                     return Task::none();
                 }
                 self.status_elapsed_ms += STATUS_TICK_MS;
                 if self.status_elapsed_ms >= STATUS_DURATION_MS {
-                    let next = self.adjacent_status(1);
-                    self.show_status(next);
+                    self.expire_cached_statuses(wacore::time::now_secs());
+                    if self.active_status_id.is_some() {
+                        let next = self.adjacent_status(1);
+                        self.show_status(next);
+                    }
                 }
             }
+            Message::ExpireStatuses(now_secs) => self.expire_cached_statuses(now_secs),
             Message::EscapePressed => return self.dismiss_topmost(),
             Message::UpdateProfileNameInput(name) => {
                 self.profile_name_draft = name;
@@ -1189,6 +1208,7 @@ impl AppState {
                     .map(|_| Message::StatusTick),
             );
         }
+        subs.push(self.status_expiry_subscription());
         subs.push(iced::event::listen_with(shortcuts::from_event));
         if self.new_contact_field_navigation() {
             subs.push(iced::event::listen_with(chats::contact_tab_event));
@@ -1564,7 +1584,8 @@ impl AppState {
                 self.groups.new_group = None;
                 self.load_contacts();
             }
-            NavTab::Calls | NavTab::Status => {}
+            NavTab::Status => self.expire_cached_statuses(wacore::time::now_secs()),
+            NavTab::Calls => {}
         }
     }
 

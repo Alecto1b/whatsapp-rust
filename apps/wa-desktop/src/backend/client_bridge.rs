@@ -10,8 +10,8 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, StatusItem, UiMessage,
-    avatar_color_index_for,
+    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, STATUS_LIFETIME_SECS,
+    StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -55,8 +55,6 @@ pub(crate) use media_send::local_attachment;
 use older_history::{
     HistorySyncKind, PendingOlderHistories, PendingOlderHistory, history_sync_kind,
 };
-
-const STATUS_LIFETIME_SECS: i64 = 24 * 60 * 60;
 
 const BRIDGE_INTEREST_KINDS: &[EventKind] = &[
     EventKind::FavoriteStickerUpdate,
