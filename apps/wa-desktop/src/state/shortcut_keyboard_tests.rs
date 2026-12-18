@@ -57,6 +57,138 @@ fn run_keys(
     (statuses, messages)
 }
 
+fn new_group_key(extra: Modifiers) -> Event {
+    key_character(
+        "N",
+        Code::KeyN,
+        Modifiers::CTRL | Modifiers::SHIFT | extra,
+        false,
+    )
+}
+
+fn apply_new_group_shortcut(
+    state: &mut crate::state::AppState,
+    extra: Modifiers,
+) -> iced::Task<Message> {
+    state.update(
+        from_event(
+            new_group_key(extra),
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("documented New group shortcut"),
+    )
+}
+
+#[test]
+fn new_group_shortcuts_open_existing_picker_and_leave_draft_unsent() {
+    use crate::state::groups::{GroupAction, NewGroupStep};
+
+    for extra in [Modifiers::empty(), Modifiers::ALT] {
+        let mut state = demo_state("keyboard-new-group-picker");
+        let size = Size::new(1440.0, 900.0);
+        let _ = state.update(Message::WindowResized(size.width, size.height));
+        state.type_draft("Keep this unsent draft.");
+        let active = state.active_chat_id.clone();
+        let initial_chats = state.chats.len();
+        let initial_messages = state.messages.len();
+        let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+            .expect("headless renderer");
+        let mut ui = DesktopUi::build(
+            crate::views::root(&state),
+            size,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        ui.operate(&renderer, &mut focusable::focus(COMPOSER_ID.into()));
+        let event = new_group_key(extra);
+        let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+        let cache = ui.into_cache();
+        let task = state.update(
+            from_event(event, statuses[0], iced::window::Id::unique())
+                .expect("documented New group shortcut"),
+        );
+
+        assert_eq!(state.nav_tab, NavTab::NewChat);
+        let group = state
+            .groups
+            .new_group
+            .as_ref()
+            .expect("existing member picker");
+        assert_eq!(group.step, NewGroupStep::Members);
+        assert!(group.picker.picked.is_empty());
+        assert!(!group.creating);
+        let mut clicked = demo_state("mouse-new-group-picker");
+        let _ = clicked.update(Message::SelectNavTab(NavTab::NewChat));
+        let _ = clicked.update(Message::Groups(GroupAction::StartNewGroup));
+        assert_eq!(state.groups.new_group, clicked.groups.new_group);
+
+        let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        apply_widget_tasks(&mut ui, &renderer, task);
+        let (_, typed) = run_keys(
+            &mut ui,
+            &mut renderer,
+            &[key_character("s", Code::KeyS, Modifiers::empty(), true)],
+        );
+        let (_, enter) = run_keys(
+            &mut ui,
+            &mut renderer,
+            &press(Named::Enter, Modifiers::empty()),
+        );
+        drop(ui);
+        assert!(
+            enter.is_empty(),
+            "Enter must not send the draft or create a group"
+        );
+        for message in typed {
+            let _ = state.update(message);
+        }
+        let group = state.groups.new_group.as_ref().expect("member picker");
+        assert_eq!(group.picker.query, "s");
+        assert!(!group.creating);
+        assert_eq!(state.active_chat_id, active);
+        assert_eq!(state.chats.len(), initial_chats);
+        assert_eq!(state.messages.len(), initial_messages);
+        assert_eq!(state.composer.text(), "Keep this unsent draft.");
+
+        let _ = apply_new_group_shortcut(&mut state, extra);
+        assert_eq!(state.groups.new_group.as_ref().unwrap().picker.query, "s");
+    }
+}
+
+#[test]
+fn new_group_shortcuts_leave_foreground_layers_and_inactive_shell_alone() {
+    use crate::model::AuthState;
+
+    for extra in [Modifiers::empty(), Modifiers::ALT] {
+        let mut state = demo_state("keyboard-new-group-foreground");
+        send_text(&mut state, "An editable message");
+        let _ = state.update(Message::Edit(EditAction::OpenLast));
+        assert!(state.edit_draft.is_some());
+        let _ = apply_new_group_shortcut(&mut state, extra);
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        assert!(state.groups.new_group.is_none());
+        assert!(state.edit_draft.is_some());
+        let _ = state.update(Message::Edit(EditAction::Cancel));
+
+        let _ = state.update(Message::WindowResized(820.0, 720.0));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        assert!(state.is_right_drawer_overlay());
+        let _ = apply_new_group_shortcut(&mut state, extra);
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        assert!(state.groups.new_group.is_none());
+        assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        state.auth = AuthState::LoggedOut {
+            reason: "synthetic logged-out session".into(),
+        };
+        let _ = apply_new_group_shortcut(&mut state, extra);
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        assert!(state.groups.new_group.is_none());
+    }
+}
+
 #[test]
 fn new_chat_shortcut_routes_typing_and_ime_to_search_not_the_open_draft() {
     let mut state = demo_state("keyboard-open-contact-search");

@@ -36,8 +36,9 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 32] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
+    (CTRL_ALT_SHIFT, Press::Letter('n'), Shortcut::NewGroup),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_ALT_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
     (CTRL_ALT, Press::Named(Named::Tab), Shortcut::NextChat),
@@ -121,6 +122,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 31] = [
 fn describe(shortcut: Shortcut) -> &'static str {
     match shortcut {
         Shortcut::NewChat => "New chat",
+        Shortcut::NewGroup => "New group",
         Shortcut::SearchChats => "Search chats",
         Shortcut::SearchInChat => "Search in chat",
         Shortcut::ArchiveChat => "Archive chat",

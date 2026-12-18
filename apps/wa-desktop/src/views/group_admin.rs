@@ -152,6 +152,7 @@ pub(super) fn dialog(state: &AppState) -> Option<Element<'_, Message>> {
                 Message::Groups(GroupAction::CloseAddMembers),
             ),
             picker: &adding.picker,
+            search_id: "add-group-members-search",
             people: state.add_member_candidates(),
             next: (
                 Icon::CheckSingle,

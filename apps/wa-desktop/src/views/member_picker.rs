@@ -20,6 +20,7 @@ const ROUND_BUTTON: f32 = 48.0;
 pub(super) struct PickerScreen<'a> {
     pub header: Element<'a, Message>,
     pub picker: &'a MemberPicker,
+    pub search_id: &'static str,
     /// The people offered, already filtered by the picker's query.
     pub people: Vec<Cow<'a, ChatSummary>>,
     pub next: (Icon, Message),
@@ -122,6 +123,7 @@ pub(super) fn view<'a>(state: &'a AppState, screen: PickerScreen<'a>) -> Element
     .vertical_spacing(spacing::SM);
 
     let search = text_input("Search name or number", &picker.query)
+        .id(screen.search_id)
         .on_input(|query| Message::Groups(GroupAction::PickerQuery(query)))
         .size(typography::CHAT_PREVIEW)
         .padding(Padding::from([9.0, spacing::LG]))
