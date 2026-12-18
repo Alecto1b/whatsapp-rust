@@ -1484,6 +1484,7 @@ impl AppState {
     fn reset_chat_scoped_features(&mut self) {
         self.selection = None;
         self.forward = None;
+        self.pins.dialog = None;
         self.edit_draft = None;
         self.drafts = Drafts::default();
         self.library.media_index = None;

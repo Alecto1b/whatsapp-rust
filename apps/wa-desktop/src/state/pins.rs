@@ -174,7 +174,6 @@ impl AppState {
 
     pub(super) fn load_chat_pins(&mut self, chat_id: &ChatId) {
         self.pins.banner_index = None;
-        self.pins.dialog = None;
         if self.demo_store.is_none() {
             self.send_feature(FeatureCommand::LoadPins {
                 chat_id: chat_id.clone(),
@@ -474,6 +473,37 @@ mod tests {
     fn pin(state: &mut AppState, id: &Arc<str>) {
         let _ = state.update(pins(PinAction::Pin(Arc::clone(id))));
         let _ = state.update(pins(PinAction::ConfirmPin));
+    }
+
+    #[test]
+    fn removing_the_open_chat_dismisses_its_pin_duration_picker() {
+        use crate::model::Popup;
+        use crate::views::test_support::{click_label, shows_label};
+
+        let mut state = open(CHAT_MAYA);
+        let id = last_text_id(&state);
+        let commands = live(&mut state);
+        let _ = state.update(Message::TogglePopup(Popup::MessageMenu(id)));
+        click_label(&mut state, "Pin");
+        click_label(&mut state, "24 hours");
+        let removed = |chat: &str| {
+            Message::BackendEvent(Box::new(BackendEvent::ChatRemoved(ChatId::from(chat))))
+        };
+        let _ = state.update(removed(CHAT_RUST_CORE));
+        assert!(shows_label(&state, "Choose how long your pin lasts"));
+        assert!(matches!(
+            state.pins.dialog,
+            Some(PinDialog::Length {
+                length: PinLength::Day,
+                ..
+            })
+        ));
+
+        let _ = state.update(removed(CHAT_MAYA));
+        assert!(state.active_chat_id.is_none());
+        assert!(!shows_label(&state, "Choose how long your pin lasts"));
+        assert!(state.pins.dialog.is_none());
+        assert!(features(&commands).is_empty());
     }
 
     #[test]
