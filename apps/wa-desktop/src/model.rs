@@ -91,6 +91,8 @@ pub enum Popup {
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),
+    /// A group participant's menu in the info drawer, by participant address.
+    ParticipantMenu(Arc<str>),
     /// The microphone and speaker menu of the call card.
     CallAudio,
     MediaHubSort,
@@ -187,6 +189,8 @@ pub enum RightDrawerMode {
     Media,
     Disappearing,
     Encryption,
+    GroupInvite,
+    GroupPermissions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -891,6 +895,10 @@ pub enum BackendEvent {
         mentions_me: bool,
     },
     LiveReactionReceived(ReactionAlert),
+    /// A local send succeeded. Never emitted by replay, optimistic rows or receipts.
+    OutgoingMessageSent {
+        owner: Arc<str>,
+    },
     StatusRemoved(Arc<str>),
     AccountKindLoaded(AccountKind),
     AccountRemoved,

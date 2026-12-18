@@ -115,6 +115,7 @@ impl BridgeContext {
                 Ok(())
             }
             FeatureCommand::SetProfilePhoto { path } => self.set_profile_photo(path).await,
+            FeatureCommand::Group(command) => self.run_group(command).await,
             FeatureCommand::LoadPins { chat_id } => self.emit_pins(chat_id).await,
             FeatureCommand::SetPin {
                 owner,

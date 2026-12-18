@@ -39,6 +39,7 @@ pub enum LibraryDialog {
     EditList(Arc<str>),
     PickChat { purpose: PickPurpose, query: String },
     Mute(super::mute::MuteDialog),
+    MessageAdmin,
     Theme(super::preferences::ThemeChoice),
 }
 
@@ -232,6 +233,7 @@ impl AppState {
             Popup::None
             | Popup::ListMenu
             | Popup::ListChipMenu(_)
+            | Popup::ParticipantMenu(_)
             | Popup::PinnedBannerMenu
             | Popup::AttachMenu
             | Popup::EmojiPanel

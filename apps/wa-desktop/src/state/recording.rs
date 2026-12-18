@@ -109,6 +109,32 @@ fn discard_file(path: &Path) {
 }
 
 impl AppState {
+    pub(crate) fn camera_visible(&self) -> bool {
+        let (CameraState::Capturing { chat_id } | CameraState::Pending { chat_id, .. }) =
+            &self.camera
+        else {
+            return false;
+        };
+        self.active_chat_id.as_ref() == Some(chat_id) && self.compose_block_in(chat_id).is_none()
+    }
+
+    pub(super) fn suspend_blocked_recording(&mut self, chat_id: &ChatId) -> Task<Message> {
+        if self.compose_block_in(chat_id).is_some() {
+            match &self.voice {
+                VoiceState::Starting { chat_id: target } if target == chat_id => {
+                    self.voice = VoiceState::Idle;
+                }
+                VoiceState::Recording {
+                    chat_id: target, ..
+                } if target == chat_id => {
+                    return self.pause_voice();
+                }
+                _ => {}
+            }
+        }
+        Task::none()
+    }
+
     pub fn is_recording_voice(&self) -> bool {
         matches!(self.voice, VoiceState::Recording { .. })
     }
@@ -170,7 +196,7 @@ impl AppState {
             CaptureAction::TakePhoto => return self.take_photo(),
             CaptureAction::PhotoTaken(chat_id, result) => {
                 self.hold_photo(chat_id, result);
-                if matches!(self.camera, CameraState::Pending { .. }) {
+                if matches!(self.camera, CameraState::Pending { .. }) && self.camera_visible() {
                     return iced::widget::operation::focus(PHOTO_CAPTION_ID);
                 }
             }
@@ -202,7 +228,7 @@ impl AppState {
     }
 
     fn start_voice(&mut self) -> Task<Message> {
-        if !matches!(self.voice, VoiceState::Idle) {
+        if !matches!(self.voice, VoiceState::Idle) || self.compose_block().is_some() {
             return Task::none();
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
@@ -231,6 +257,10 @@ impl AppState {
     }
 
     fn record_voice(&mut self, chat_id: ChatId, microphone: Option<DeviceId>) {
+        if self.compose_block_in(&chat_id).is_some() {
+            self.voice = VoiceState::Idle;
+            return;
+        }
         let stem = format!("voice_{}", wacore::time::now_millis());
         match VoiceRecording::start(
             self.launcher.as_ref(),
@@ -326,9 +356,12 @@ impl AppState {
     }
 
     fn resume_voice(&mut self) {
-        let VoiceState::Paused { raw, .. } = &self.voice else {
+        let VoiceState::Paused { raw, chat_id, .. } = &self.voice else {
             return;
         };
+        if self.compose_block_in(chat_id).is_some() {
+            return;
+        }
         match VoiceRecording::resume(self.launcher.as_ref(), raw.clone()) {
             Ok(recording) => {
                 self.stop_draft_playback();
@@ -406,6 +439,12 @@ impl AppState {
     }
 
     fn finish_voice(&mut self) -> Task<Message> {
+        if let VoiceState::Paused { chat_id, .. } | VoiceState::Recording { chat_id, .. } =
+            &self.voice
+            && self.compose_block_in(chat_id).is_some()
+        {
+            return Task::none();
+        }
         if let VoiceState::Paused { .. } = self.voice {
             self.stop_draft_playback();
             let VoiceState::Paused {
@@ -460,6 +499,12 @@ impl AppState {
                 return;
             }
         };
+        if self.compose_block_in(&chat_id).is_some() {
+            discard_file(&clip.path);
+            self.toast_error =
+                Some("Voice message not sent: you can't send messages to this group.".into());
+            return;
+        }
         if !self.is_demo_mode() {
             self.send_feature(FeatureCommand::SendVoiceNote { chat_id, clip });
             return;
@@ -489,7 +534,7 @@ impl AppState {
     }
 
     fn take_photo(&mut self) -> Task<Message> {
-        if self.camera != CameraState::Idle {
+        if self.camera != CameraState::Idle || self.compose_block().is_some() {
             return Task::none();
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
@@ -533,6 +578,9 @@ impl AppState {
     }
 
     fn send_photo(&mut self) {
+        if !self.camera_visible() {
+            return;
+        }
         match std::mem::take(&mut self.camera) {
             CameraState::Pending {
                 chat_id,

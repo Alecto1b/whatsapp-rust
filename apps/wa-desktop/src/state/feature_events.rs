@@ -1,8 +1,9 @@
-use super::AppState;
+use super::{AppState, Message};
 use crate::backend::api::FeatureEvent;
+use iced::Task;
 
 impl AppState {
-    pub(super) fn handle_feature_event(&mut self, event: FeatureEvent) {
+    pub(super) fn handle_feature_event(&mut self, event: FeatureEvent) -> Task<Message> {
         match event {
             FeatureEvent::MessageContentChanged {
                 chat_id,
@@ -25,6 +26,9 @@ impl AppState {
             FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
             FeatureEvent::PersonChatsLoaded(pairs) => {
                 self.person_chats = super::person_chats::PersonChats::new(pairs);
+            }
+            FeatureEvent::ArchiveSettingLoaded { unarchive_chats } => {
+                self.unarchive_chats = unarchive_chats;
             }
             FeatureEvent::NumberLookedUp { digits, chat_id } => {
                 self.number_looked_up(digits, chat_id);
@@ -71,6 +75,8 @@ impl AppState {
                 self.save_preferences();
             }
             FeatureEvent::ProfilePhotoChanged(path) => self.account.profile_photo = path,
+            FeatureEvent::Group(event) => return self.group_event(event),
         }
+        Task::none()
     }
 }
