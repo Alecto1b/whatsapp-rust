@@ -1,6 +1,6 @@
 use crate::model::{
     ChannelSummary, ChatId, HubPage, HubQuery, HubTicket, MediaAttachment, MessageContent,
-    StatusItem, UiMessage,
+    RecipientReceipt, StatusItem, UiMessage,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -288,6 +288,10 @@ pub enum FeatureCommand {
     LoadSecurityCode {
         chat_id: ChatId,
     },
+    LoadMessageInfo {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    },
     SetProfilePhoto {
         path: PathBuf,
     },
@@ -477,6 +481,22 @@ pub enum FeatureEvent {
         /// The codes WhatsApp Web would offer, the one it shows first leading.
         codes: Result<Vec<(CodeSet, Arc<str>)>, String>,
     },
+    ReceiptRecorded {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+    },
+    MessageInfoLoaded {
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        info: Result<MessageInfo, String>,
+    },
     ProfilePhotoChanged(Option<PathBuf>),
     Group(GroupEvent),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MessageInfo {
+    pub receipts: Vec<RecipientReceipt>,
+    /// How many people a group message was sent to, when that was kept at send time.
+    pub members: Option<u32>,
 }

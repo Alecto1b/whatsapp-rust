@@ -62,6 +62,15 @@ pub fn last_seen(at: NaiveDateTime, now: NaiveDateTime) -> String {
     }
 }
 
+pub fn date_and_time(at: NaiveDateTime, now: NaiveDateTime) -> String {
+    let time = hour_minute(at);
+    match days_before(at, now) {
+        0 => format!("Today at {time}"),
+        1 => format!("Yesterday at {time}"),
+        _ => format!("{} at {time}", at.format("%d/%m/%Y")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +114,15 @@ mod tests {
         assert_eq!(
             last_seen(utc(NOW - DAY), now),
             "last seen yesterday at 15:30"
+        );
+        assert_eq!(date_and_time(now, now), "Today at 15:30");
+        assert_eq!(
+            date_and_time(utc(NOW - DAY - 60), now),
+            "Yesterday at 15:29"
+        );
+        assert_eq!(
+            date_and_time(utc(1_704_067_200), now),
+            "01/01/2024 at 00:00"
         );
     }
 }

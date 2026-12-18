@@ -4,6 +4,7 @@ use super::media_job::{
 };
 use super::media_send::local_attachment;
 use super::session_end::tests::{Account, linked_account, run};
+use crate::backend::store::AudienceMember;
 use crate::model::{
     AppError, BackendCommand, BackendEvent, ChatFilter, ChatId, MediaQuality, MessageContent,
     ReceiptStatus, SendAs, UiMessage, optimistic_id,
@@ -29,6 +30,7 @@ struct GatedUploader {
     ids: AtomicUsize,
     gates: Mutex<HashMap<Vec<u8>, oneshot::Receiver<()>>>,
     expirations: Mutex<HashMap<Vec<u8>, Option<u32>>>,
+    audience: Vec<AudienceMember>,
     rules: Option<AlbumRules>,
     refuse_messages: bool,
     log: Mutex<Vec<Sent>>,
@@ -85,6 +87,7 @@ impl MediaUploader for GatedUploader {
             .insert(bytes.clone(), options.ephemeral_expiration);
         let gate = self.gates.lock().expect("gates").remove(&bytes);
         let sent_name = format!("{}.pdf", String::from_utf8_lossy(&bytes));
+        let audience = self.audience.clone();
         Box::pin(async move {
             let wait = gate.ok_or_else(|| AppError::Media("upload failed".to_string()))?;
             wait.await
@@ -92,6 +95,7 @@ impl MediaUploader for GatedUploader {
             Ok(SentMedia {
                 message: Arc::new(wa::Message::default()),
                 attachment: local_attachment(Path::new(&sent_name), SendAs::Document, None),
+                audience,
             })
         })
     }
@@ -253,6 +257,44 @@ fn out_of_order_uploads_confirm_their_own_bubbles() {
     assert_eq!(file_name(&second_row).as_deref(), Some("second.pdf"));
     assert_eq!(first_row.receipt, ReceiptStatus::Sent);
     assert_eq!(second_row.receipt, ReceiptStatus::Sent);
+}
+
+#[test]
+fn a_group_file_keeps_who_it_was_sent_to() {
+    let mut account = linked_account("media-audience");
+    let member = |jid: &str| AudienceMember {
+        member: jid.to_string(),
+        alternate: None,
+    };
+    let uploader = Arc::new(GatedUploader {
+        audience: vec![
+            member("15550100002@s.whatsapp.net"),
+            member("15550100003@s.whatsapp.net"),
+        ],
+        ..GatedUploader::default()
+    });
+    let open = uploader.gate(b"shared");
+    let shared = file(&account, "shared.pdf", b"shared");
+    let temp = optimistic_id(1);
+    let group = ChatId::from("120363000000000077@g.us");
+
+    let id = run(async {
+        let job = MediaSendJob {
+            chat_id: group.clone(),
+            ..job(shared, &temp)
+        };
+        account.ctx.spawn_media_send(job, deps(&account, &uploader));
+        open.send(()).expect("gate");
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |e| {
+            confirmed(e, &temp).is_some_and(|id| sent(e, &id))
+        })
+        .await;
+        confirmed(&seen, &temp).expect("message id")
+    });
+
+    let audience = account.ctx.store.message_audience(&group, &id);
+    assert_eq!(audience.expect("audience"), Some(2));
 }
 
 #[test]
@@ -540,4 +582,80 @@ fn photos_go_out_on_their_own_when_albums_are_off_or_the_parent_fails() {
         assert_eq!(album_keys(&sent), vec![None; 4]);
         assert_eq!(parents, vec![None; 4]);
     }
+}
+
+#[test]
+fn a_group_read_during_upload_is_published_when_the_send_completes() {
+    use wacore::types::events::Receipt;
+    use wacore::types::message::MessageSource;
+    use wacore::types::presence::ReceiptType;
+
+    const MEMBER: &str = "15550100002@s.whatsapp.net";
+    let mut account = linked_account("media-early-group-read");
+    let uploader = Arc::new(GatedUploader {
+        audience: vec![AudienceMember {
+            member: MEMBER.to_owned(),
+            alternate: None,
+        }],
+        ..GatedUploader::default()
+    });
+    let open = uploader.gate(b"shared");
+    let shared = file(&account, "shared.pdf", b"shared");
+    let temp = optimistic_id(1);
+    let group = ChatId::from("120363000000000077@g.us");
+
+    run(async {
+        let job = MediaSendJob {
+            chat_id: group.clone(),
+            ..job(shared, &temp)
+        };
+        account.ctx.spawn_media_send(job, deps(&account, &uploader));
+        let mut seen = Vec::new();
+        events_until(&account, &mut seen, |events| {
+            confirmed(events, &temp).is_some()
+        })
+        .await;
+        let id = confirmed(&seen, &temp).expect("message id");
+        let receipt = Receipt::builder()
+            .message_ids(vec![id.as_ref().into()])
+            .source(MessageSource {
+                chat: group.as_str().parse().expect("group"),
+                sender: MEMBER.parse().expect("member"),
+                ..MessageSource::default()
+            })
+            .timestamp(wacore::time::now_utc())
+            .r#type(ReceiptType::Read)
+            .offline(false)
+            .build();
+        account.ctx.apply_receipt(&receipt).await;
+
+        let store = &account.ctx.store;
+        let stored = || store.get_message(&group, &id).expect("query").expect("row");
+        assert_eq!(stored().receipt, ReceiptStatus::Pending);
+        assert_eq!(
+            store.message_receipts(&group, &id).expect("receipts").len(),
+            1
+        );
+
+        open.send(()).expect("gate");
+        let completed = |event: &BackendEvent| match event {
+            BackendEvent::MessageUpserted(message)
+                if message.id == id && message.receipt != ReceiptStatus::Pending =>
+            {
+                Some(message.receipt)
+            }
+            _ => None,
+        };
+        events_until(&account, &mut seen, |events| {
+            events.iter().any(|event| completed(event).is_some())
+        })
+        .await;
+
+        assert_eq!(
+            store.group_ticks(&group, &id).expect("ticks"),
+            Some(ReceiptStatus::Read)
+        );
+        assert_eq!(stored().receipt, ReceiptStatus::Read);
+        assert_eq!(seen.iter().find_map(completed), Some(ReceiptStatus::Read));
+    });
 }

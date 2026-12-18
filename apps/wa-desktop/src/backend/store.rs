@@ -28,6 +28,7 @@ mod link_preview;
 mod media_hub;
 mod message_limits;
 mod reactions;
+mod receipts;
 
 pub use archive_setting::ArchiveRevision;
 
@@ -37,6 +38,7 @@ pub use extras::{
 use identity::{
     contact_rows_tx, peer_tx, resolve_contact_name_tx, retitle_all_tx, retitle_contact_chats_tx,
 };
+pub use receipts::{AudienceMember, ReceiptFrom, group_receipt};
 
 type SqlitePool = Pool<ConnectionManager<SqliteConnection>>;
 type SqliteConn = PooledConnection<ConnectionManager<SqliteConnection>>;
@@ -563,6 +565,7 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(archive_setting::ARCHIVE_SETTING_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(receipts::RECEIPTS_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,

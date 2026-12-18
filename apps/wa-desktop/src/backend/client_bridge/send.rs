@@ -8,7 +8,7 @@ use crate::backend::outbound::{
     OWN_VOTER, contacts_label, contacts_message, event_label, library_sticker_proto,
     new_poll_content, rebuild_message, sticker_proto, tally_votes, toggle_selection, validate_poll,
 };
-use crate::backend::store::sticker_id;
+use crate::backend::store::{AudienceMember, sticker_id};
 use crate::model::{
     AppError, BackendEvent, ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent,
     ReceiptStatus, UiMessage, avatar_color_index_for,
@@ -36,6 +36,7 @@ pub(super) struct Outbound {
     pub content: MessageContent,
     pub is_forwarded: bool,
     pub sender: Option<Jid>,
+    pub audience: Vec<AudienceMember>,
 }
 
 pub(super) fn uploaded_attachment(
@@ -132,10 +133,12 @@ impl BridgeContext {
         };
         let stored = message.clone();
         let body = payload.clone();
+        let audience = outbound.audience;
         let summary = self
             .with_store(move |store| {
                 let summary = store.upsert_sent_message(&stored)?;
                 store.save_payload(&stored.chat_id, &stored.id, &body)?;
+                store.save_audience(&stored.chat_id, &stored.id, &audience)?;
                 Ok(summary)
             })
             .await?;
@@ -169,6 +172,7 @@ impl BridgeContext {
                 content,
                 is_forwarded: false,
                 sender: None,
+                audience: AudienceMember::of_send(sent.group_audience.as_deref()),
             },
             &sent.message,
         )
@@ -206,6 +210,7 @@ impl BridgeContext {
                         content: forwarded_content(&source.content),
                         is_forwarded: true,
                         sender: None,
+                        audience: AudienceMember::of_send(sent.group_audience.as_deref()),
                     },
                     &sent.message,
                 )
@@ -254,6 +259,7 @@ impl BridgeContext {
                 content: new_poll_content(&poll),
                 is_forwarded: false,
                 sender: Some(created.creator().clone()),
+                audience: AudienceMember::of_send(sent.group_audience.as_deref()),
             },
             &sent.message,
         )
@@ -389,6 +395,7 @@ impl BridgeContext {
                 content: MessageContent::Unsupported(event_label(&event.name)),
                 is_forwarded: false,
                 sender: Some(created.creator().clone()),
+                audience: AudienceMember::of_send(sent.group_audience.as_deref()),
             },
             &sent.message,
         )

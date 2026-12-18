@@ -50,6 +50,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         RightDrawerMode::Encryption => super::encryption_drawer::view(state),
         RightDrawerMode::GroupInvite => super::group_info::invite_drawer(state),
         RightDrawerMode::GroupPermissions => super::group_permissions::drawer(state),
+        RightDrawerMode::MessageInfo => super::message_info_drawer::view(state),
     };
 
     container(body)

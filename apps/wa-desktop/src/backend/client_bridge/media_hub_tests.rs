@@ -93,6 +93,7 @@ async fn what_is_sent_from_here_takes_the_chat_timer() {
                 content: MessageContent::Text("https://example.com".to_string()),
                 is_forwarded: false,
                 sender: None,
+                audience: Vec::new(),
             },
             &wa::Message::default(),
         )

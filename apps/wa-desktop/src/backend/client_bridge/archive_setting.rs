@@ -588,6 +588,7 @@ mod tests {
                 content: MessageContent::Text("on my way".to_string()),
                 is_forwarded: false,
                 sender: None,
+                audience: Vec::new(),
             },
             &wa::Message::default(),
         ))

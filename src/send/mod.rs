@@ -27,7 +27,9 @@ use crate::request::IqError;
 use thiserror::Error;
 
 mod actions;
+mod audience;
 mod requests;
+pub use audience::{GroupAudience, GroupAudienceMember};
 pub use requests::{EditRequest, SendRequest};
 pub(crate) mod group_repair;
 mod tctoken_lifecycle;
@@ -423,6 +425,8 @@ struct SendBranchOutput {
     /// entry it came from. Handed to the phash waiter as its exclude list.
     dm_devices: Option<std::sync::Arc<wacore::send::ResolvedDmDevices>>,
     group_devices: Option<std::sync::Arc<wacore::send::ResolvedGroupDevices>>,
+    /// Group sender-key sends only.
+    group_audience: Option<std::sync::Arc<GroupAudience>>,
     /// Pairwise group-direct sends refresh the group/device topology too, so
     /// they must not cross a connection generation while preparing encryption.
     requires_connection_generation_check: bool,
@@ -576,6 +580,7 @@ impl SendBranchOutput {
             recipient_fanout: None,
             dm_devices: None,
             group_devices: None,
+            group_audience: None,
             requires_connection_generation_check: false,
             dm_unreached: Vec::new(),
         }
@@ -1112,6 +1117,8 @@ pub(crate) struct SendPipelineOptions<'a> {
     /// Capture the identity actually selected by the encryption branch, not a
     /// later metadata lookup that can change namespaces after the send.
     pub(crate) creation_sender: Option<&'a mut Option<Jid>>,
+    /// Capture who the group branch addressed, from the snapshot it used.
+    pub(crate) group_audience: Option<&'a mut Option<std::sync::Arc<GroupAudience>>>,
 }
 
 /// The devices a freshly resolved fan-out holds that the sent stanza did not.
@@ -1175,6 +1182,9 @@ pub struct SendResult {
     /// took it" reads [`RecipientFanout::is_partial`] and
     /// [`RecipientFanout::skipped_primary`] here and decides its own policy.
     pub recipient_fanout: Option<RecipientFanout>,
+    /// For a group message, the members it was sent to, which is the set whose
+    /// receipts say who got it. `None` for every other send shape.
+    pub group_audience: Option<std::sync::Arc<GroupAudience>>,
 }
 
 impl SendResult {
@@ -1838,6 +1848,7 @@ impl Client {
                 message_id: crate::MessageId::try_from(request_id)?,
                 to: result_to,
                 recipient_fanout: None,
+                group_audience: None,
                 message,
             });
         }
@@ -1851,6 +1862,7 @@ impl Client {
         // frame (prologue + epilogue) embeds here without a second box; the
         // shim's Box::pin above still keeps `send_message`'s future
         // pointer-sized for callers embedding it in their own futures.
+        let mut group_audience = None;
         let recipient_fanout = self
             .send_message_impl(
                 to,
@@ -1864,6 +1876,7 @@ impl Client {
                     group_metadata_freshness,
                     device_freshness,
                     creation_sender,
+                    group_audience: Some(&mut group_audience),
                     ..Default::default()
                 },
             )
@@ -1872,6 +1885,7 @@ impl Client {
             message_id: crate::MessageId::try_from(request_id)?,
             to: result_to,
             recipient_fanout,
+            group_audience,
             message,
         })
     }
@@ -2152,6 +2166,7 @@ impl Client {
             message_id: crate::MessageId::try_from(request_id)?,
             to,
             recipient_fanout: None,
+            group_audience: None,
             message: std::sync::Arc::new(message),
         })
     }
@@ -2895,6 +2910,7 @@ impl Client {
         let request_id = borrowed_stanza_id
             .unwrap_or_else(|| self.generate_message_id_at(sent_at.unix_secs_u64()));
         let result_to = to.clone();
+        let mut group_audience = None;
         let recipient_fanout = self
             .send_message_impl(
                 to,
@@ -2908,6 +2924,7 @@ impl Client {
                         None => Vec::new(),
                     },
                     borrowed_message_id,
+                    group_audience: Some(&mut group_audience),
                     ..Default::default()
                 },
             )
@@ -2916,6 +2933,7 @@ impl Client {
             message_id: crate::MessageId::try_from(request_id)?,
             to: result_to,
             recipient_fanout,
+            group_audience,
             message,
         })
     }
@@ -2994,6 +3012,7 @@ impl Client {
             group_history_notice,
             history_expected_phash,
             mut creation_sender,
+            group_audience: audience_capture,
         } = options;
         // Callers that already stamped their message hand the instant down; the
         // rest sample here so the pipeline below still has exactly one.
@@ -3101,6 +3120,7 @@ impl Client {
             recipient_fanout,
             dm_devices: covered_dm_devices,
             group_devices,
+            group_audience,
             requires_connection_generation_check,
             dm_unreached,
         } = if peer && !to.is_group() {
@@ -3151,6 +3171,9 @@ impl Client {
             && let Some(sender) = outbound_group_sender_identity.as_ref()
         {
             *capture = Some(sender.clone());
+        }
+        if let Some(capture) = audience_capture {
+            *capture = group_audience;
         }
 
         // The outbound advance must be durable BEFORE the stanza hits the wire:
@@ -3419,6 +3442,7 @@ impl Client {
         // stale without a member sending something first.
         let group_ack_phash: Option<wacore_binary::CompactString>;
         let group_devices;
+        let group_audience;
         let mut distribution_guard: Option<async_lock::MutexGuardArc<()>> = None;
         let node = {
             // No send-level lock: encrypt_group_message serializes the
@@ -3481,6 +3505,11 @@ impl Client {
             // resolve_skdm_targets and prepare_group_stanza both read the
             // participant list and expect self to be present.
             let group_info = ensure_self_in_group(group_info, &own_sending_jid);
+            group_audience = Some(std::sync::Arc::new(GroupAudience::new(
+                std::sync::Arc::clone(&group_info),
+                own_jid.clone(),
+                own_lid.clone(),
+            )));
 
             // Side-effect-free cold check: does the sender key record exist,
             // and has its chain advanced past the rotation threshold? Reads
@@ -3817,6 +3846,7 @@ impl Client {
             issue_tc_token_after_send: false,
             ack_phash: group_ack_phash,
             group_devices,
+            group_audience,
             requires_connection_generation_check: false,
             recipient_fanout: None,
             dm_devices: None,
@@ -4053,6 +4083,7 @@ impl Client {
             recipient_fanout: (!is_status_addon).then_some(prepared.recipient_fanout),
             dm_devices: (!is_status_addon).then_some(dm_devices),
             group_devices: None,
+            group_audience: None,
             requires_connection_generation_check: false,
             dm_unreached: if is_status_addon {
                 Vec::new()
@@ -4240,6 +4271,7 @@ impl Client {
             recipient_fanout: Some(direct_fanout),
             dm_devices: None,
             group_devices: None,
+            group_audience: None,
             requires_connection_generation_check: true,
             dm_unreached: prepared.unreached_devices,
         })
@@ -4436,6 +4468,7 @@ mod tests {
     mod action_identity_tests;
     mod creation_tests;
     mod dm_peer_identity_tests;
+    mod group_audience_tests;
     mod message_reference_tests;
     mod privacy_tokens;
     mod request_tests;

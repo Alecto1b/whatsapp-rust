@@ -22,6 +22,7 @@ pub mod groups;
 pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
+pub mod message_info;
 pub mod motion;
 pub mod mute;
 pub mod new_chat;
@@ -243,6 +244,7 @@ pub enum Message {
     MediaViewer(media_viewer::ViewerAction),
     ToggleRightDrawer(RightDrawerMode),
     SwitchSecurityCode,
+    OpenMessageInfo(Arc<str>),
     SetChatTimer(ChatId, crate::backend::api::DisappearingTimer),
     SearchInChatChanged(String),
     SubmitSearchInChat,
@@ -339,6 +341,7 @@ pub struct AppState {
     pub groups: groups::Groups,
     number_lookup: Option<(String, new_chat::NumberLookup)>,
     security_code: Option<(ChatId, security_code::SecurityCode)>,
+    message_info: Option<message_info::OpenMessageInfo>,
     pending_chat_timers: HashMap<ChatId, crate::backend::api::DisappearingTimer>,
     pub right_drawer: RightDrawerMode,
     pub active_details: Option<ChatDetails>,
@@ -596,6 +599,7 @@ impl AppState {
             groups: groups::Groups::default(),
             number_lookup: None,
             security_code: None,
+            message_info: None,
             pending_chat_timers: HashMap::new(),
             right_drawer: RightDrawerMode::Closed,
             active_details: None,
@@ -1063,6 +1067,7 @@ impl AppState {
             Message::MediaHub(action) => return self.handle_media_hub(action),
             Message::ToggleRightDrawer(mode) => self.handle_toggle_right_drawer(mode),
             Message::SwitchSecurityCode => self.switch_security_code(),
+            Message::OpenMessageInfo(message_id) => self.show_message_info(message_id),
             Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
@@ -1493,6 +1498,7 @@ impl AppState {
                 | RightDrawerMode::Disappearing
                 | RightDrawerMode::GroupInvite
                 | RightDrawerMode::GroupPermissions
+                | RightDrawerMode::MessageInfo
         ) {
             self.right_drawer = RightDrawerMode::ChatInfo;
         }
