@@ -155,6 +155,7 @@ impl AppState {
             speed,
             playing: false,
         });
+        self.track_mini_voice();
         self.voice_sequence.automatic = true;
         self.voice_sequence.armed = true;
         self.start_playback(path, 0, speed);
@@ -198,6 +199,7 @@ impl AppState {
 
     /// Empties the playback slot, keeping where its note was.
     fn release_playback(&mut self) {
+        self.mini_voice = None;
         self.voice_sequence = VoiceSequence::default();
         if let Some(outgoing) = self.playback.take()
             && outgoing.position_ms > 0
@@ -222,6 +224,9 @@ impl AppState {
                 (playback.path.clone(), playback.position_ms, playback.speed);
             self.voice_sequence.armed = true;
             self.voice_sequence.automatic = false;
+            // Terminal playback reports clear the footer but keep the replay
+            // slot. Revalidate the retained message, chat and owner on Play.
+            self.track_mini_voice();
             self.start_playback(&path, position_ms, speed);
             return;
         }
@@ -260,6 +265,7 @@ impl AppState {
             speed,
             playing: false,
         });
+        self.track_mini_voice();
         self.start_playback(&path, position_ms, speed);
     }
 
@@ -298,8 +304,27 @@ impl AppState {
             Ok(()) => playback.playing = true,
             Err(error) => {
                 playback.playing = false;
+                self.mini_voice = None;
                 self.toast_error = Some(error.to_string());
             }
+        }
+    }
+
+    // This is a resume of the already selected note, not a lookup in the new
+    // chat's timeline, and must not fall through into a background download.
+    pub(super) fn toggle_mini_voice_playback(&mut self) {
+        self.voice_sequence.disarm();
+        let Some(playback) = self.playback.as_mut() else {
+            return;
+        };
+        if playback.playing {
+            self.playback_engine.pause();
+            playback.playing = false;
+        } else {
+            let (path, position_ms, speed) =
+                (playback.path.clone(), playback.position_ms, playback.speed);
+            self.voice_sequence.automatic = true;
+            self.start_playback(&path, position_ms, speed);
         }
     }
 
@@ -366,6 +391,7 @@ impl AppState {
         }
         playback.playing = false;
         playback.position_ms = 0;
+        self.mini_voice = None;
         if std::mem::take(&mut self.voice_sequence.armed)
             && let Some(pair) = self.voice_pair(session)
         {
@@ -382,6 +408,7 @@ impl AppState {
             return;
         }
         let automatic = self.voice_sequence.automatic;
+        self.mini_voice = None;
         self.voice_sequence.disarm();
         let Some(playback) = self.playback.as_mut() else {
             return;

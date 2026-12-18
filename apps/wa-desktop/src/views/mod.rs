@@ -25,6 +25,7 @@ mod media_panel;
 mod media_viewer;
 mod member_picker;
 mod menus;
+mod mini_voice;
 mod motion;
 pub mod nav_rail;
 mod new_chat;
@@ -73,7 +74,11 @@ pub(super) const FONT_BOLD: Font = Font {
 pub fn root(state: &AppState) -> Element<'_, Message> {
     let shell = shows_shell(&state.auth, !state.chats.is_empty());
     let base: Element<'_, Message> = if shell {
-        authenticated_shell(state)
+        column![authenticated_shell(state)]
+            .push(mini_voice::view(state))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     } else {
         pairing::view(state)
     };
