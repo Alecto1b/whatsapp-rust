@@ -169,3 +169,84 @@ fn clicking_editor_after_keyboard_focus_on_close_restores_editor_action() {
     let message = state.messages.iter().find(|m| m.id == id).expect("message");
     assert_eq!(message.content, MessageContent::Text("updated".into()));
 }
+
+#[test]
+fn a_poll_option_can_move_twice_without_sending_or_changing_other_fields() {
+    use crate::state::compose::{POLL_QUESTION_ID, poll_option_id};
+
+    let mut state = demo_state("dialog_poll_reorder");
+    let initial = state.messages.len();
+    let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+    let _ = state.update(Message::Compose(ComposeAction::AddPollOption));
+    for (i, option) in ["Monday", "Tuesday", "Friday"].iter().enumerate() {
+        let _ = state.update(Message::Compose(ComposeAction::PollOptionChanged(
+            i,
+            (*option).into(),
+        )));
+    }
+    let _ = state.update(Message::Compose(ComposeAction::PollQuestionChanged(
+        "Day?".into(),
+    )));
+    let _ = state.update(Message::Compose(ComposeAction::TogglePollMultiple));
+    // The last field can be reached from the question without a pointer.
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(POLL_QUESTION_ID))
+            .expect("question");
+        let _ = ui.simulate(press(Named::Tab, Modifiers::SHIFT));
+        let _ = ui.simulate(press(Named::ArrowUp, Modifiers::ALT));
+    });
+    assert_eq!(
+        state.drafts.poll.as_ref().unwrap().options,
+        ["Monday", "Friday", "Tuesday"]
+    );
+    interact(&mut state, dialog, |ui| {
+        ui.click(poll_option_id(1)).expect("moved option");
+        let _ = ui.simulate(press(Named::ArrowUp, Modifiers::ALT));
+    });
+    let draft = state.drafts.poll.as_ref().unwrap();
+    assert_eq!(draft.request().options, ["Friday", "Monday", "Tuesday"]);
+    assert_eq!(draft.question, "Day?");
+    assert!(draft.allow_multiple);
+    assert_eq!(state.messages.len(), initial);
+    interact(&mut state, dialog, |ui| {
+        ui.click("Send").expect("submit");
+    });
+    assert!(state.drafts.poll.is_none());
+    assert_eq!(state.messages.len(), initial + 1);
+    let MessageContent::Poll {
+        question, options, ..
+    } = &state.messages.last().unwrap().content
+    else {
+        panic!("expected poll");
+    };
+    assert_eq!(question, "Day?");
+    assert_eq!(
+        options
+            .iter()
+            .map(|option| option.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Friday", "Monday", "Tuesday"]
+    );
+}
+
+#[test]
+fn reordering_by_pointer_and_cancelling_sends_nothing() {
+    let mut state = demo_state("dialog_poll_reorder_cancel");
+    let initial = state.messages.len();
+    let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+    for (i, v) in ["A", "B"].iter().enumerate() {
+        let _ = state.update(Message::Compose(ComposeAction::PollOptionChanged(
+            i,
+            (*v).into(),
+        )));
+    }
+    interact(&mut state, dialog, |ui| {
+        ui.click("Down").expect("move first down");
+    });
+    assert_eq!(state.drafts.poll.as_ref().unwrap().options, ["B", "A"]);
+    interact(&mut state, dialog, |ui| {
+        ui.click("Cancel").expect("cancel");
+    });
+    assert!(state.drafts.poll.is_none());
+    assert_eq!(state.messages.len(), initial);
+}
