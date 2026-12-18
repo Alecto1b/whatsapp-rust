@@ -58,6 +58,7 @@ impl AppState {
         message_id: &str,
         content: &MessageContent,
     ) {
+        self.mini_voice_did_replace(chat_id, message_id, content);
         let patched = self
             .messages
             .iter_mut()

@@ -38,7 +38,7 @@ impl FloatingDate {
         self.scrolled_at.is_some()
     }
 
-    fn shows(&self, row: &TimelineRow) -> bool {
+    pub(super) fn shows(&self, row: &TimelineRow) -> bool {
         self.in_view.contains(row)
     }
 }
