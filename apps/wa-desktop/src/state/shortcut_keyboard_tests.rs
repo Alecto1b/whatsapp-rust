@@ -1,5 +1,8 @@
-use super::{COMPOSER_ID, EditAction, Message, from_event};
+use super::{COMPOSER_ID, EditAction, Message, Shortcut, from_event};
+use crate::desktop::link::LaunchRequest;
 use crate::model::{NavTab, RightDrawerMode};
+use crate::state::compose::ComposeAction;
+use crate::state::desktop::DesktopAction;
 use crate::state::selection::ForwardAction;
 use crate::theme::UI_FONT;
 use crate::views::test_support::{demo_state, press, send_text};
@@ -242,6 +245,85 @@ fn key_character(value: &str, code: Code, modifiers: Modifiers, typed: bool) -> 
         repeat: false,
         text: typed.then(|| value.into()),
     })
+}
+
+#[test]
+fn escape_from_contact_picker_returns_typing_to_the_unsent_draft() {
+    let mut state = demo_state("keyboard-dismiss-contact-picker");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    state.type_draft("Draft");
+    let active = state.active_chat_id.clone();
+    let focus = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = DesktopUi::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    apply_widget_tasks(&mut ui, &renderer, focus);
+
+    let [escape] = press(Named::Escape, Modifiers::empty());
+    let (statuses, messages) = run_keys(&mut ui, &mut renderer, &[escape.clone(), escape.clone()]);
+    assert!(messages.is_empty());
+    let window = iced::window::Id::unique();
+    assert!(from_event(escape.clone(), statuses[0], window).is_none());
+    let dismiss =
+        from_event(escape, statuses[1], window).expect("dismiss after search loses focus");
+    let cache = ui.into_cache();
+    let focus = state.update(dismiss);
+    assert!(state.drafts.contacts.is_none());
+    assert_eq!(state.active_chat_id, active);
+    assert_eq!(state.composer.text(), "Draft");
+
+    let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+    apply_widget_tasks(&mut ui, &renderer, focus);
+    let (_, messages) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &[
+            Event::InputMethod(input_method::Event::Opened),
+            Event::InputMethod(input_method::Event::Preedit("候".into(), None)),
+            Event::InputMethod(input_method::Event::Preedit(String::new(), None)),
+            Event::InputMethod(input_method::Event::Commit("候".into())),
+            Event::InputMethod(input_method::Event::Closed),
+        ],
+    );
+    let (_, enter) = run_keys(
+        &mut ui,
+        &mut renderer,
+        &press(Named::Enter, Modifiers::empty()),
+    );
+    drop(ui);
+    for message in messages {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.composer.text(), "Draft候");
+    assert!(matches!(enter.as_slice(), [Message::SendComposerMessage]));
+}
+
+#[test]
+fn escape_keeps_existing_dismissal_when_a_desktop_link_stacks_a_contact_form() {
+    let mut state = demo_state("keyboard-dismiss-stacked-contact-dialogs");
+    state.type_draft("Draft");
+    let chat = state.active_chat_id.clone();
+    assert!(chat.is_some());
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+
+    let incoming = LaunchRequest::from_line("open 15550109876").expect("test number");
+    let _ = state.update(Message::Desktop(DesktopAction::Launched(incoming)));
+    assert_eq!(state.nav_tab, NavTab::NewChat);
+    assert!(state.drafts.contacts.is_some());
+    assert!(state.drafts.contact_form.is_some());
+    assert_eq!(state.active_chat_id, chat);
+
+    let _ = state.update(Message::Shortcut(Shortcut::Escape));
+    assert!(state.drafts.contacts.is_none());
+    assert!(state.drafts.contact_form.is_none());
+    assert_eq!(state.active_chat_id, chat);
+    assert_eq!(state.composer.text(), "Draft");
 }
 
 #[test]
