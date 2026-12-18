@@ -85,6 +85,10 @@ impl AppState {
         if p.from_me
             || p.chat_id != chat.id
             || chat.is_locked
+            || self
+                .active_details
+                .as_ref()
+                .is_some_and(|details| details.chat_id == chat.id && details.is_blocked)
             || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
             || self.playback_engine.session() != session
         {
@@ -139,6 +143,18 @@ impl AppState {
         self.voice_sequence.automatic = true;
         self.voice_sequence.armed = true;
         self.start_playback(path, 0, speed);
+    }
+
+    /// Block revokes consent for this uninterrupted run even if immediately
+    /// undone. Do not change the already playing note or manual Play.
+    pub(super) fn disarm_blocked_voice_sequence(&mut self, chat: &ChatId) {
+        if self
+            .playback
+            .as_ref()
+            .is_some_and(|playing| &playing.chat_id == chat)
+        {
+            self.voice_sequence.disarm();
+        }
     }
 
     pub fn set_playback_engine(&mut self, engine: PlaybackEngine) {
@@ -632,6 +648,55 @@ mod tests {
         state.messages[1].content = MessageContent::Withheld(crate::model::Withheld::ViewOnce);
         approve_pair(&mut state, pair);
         assert!(state.playback_of("second-voice").is_none());
+    }
+
+    #[test]
+    fn blocking_after_local_voice_approval_will_not_autoplay_even_if_unblocked_again() {
+        for remote in [false, true] {
+            let (mut state, _, commands) =
+                pair_playing(&format!("chain-block-before-reply-{remote}"));
+            let chat = state.active_chat_id.clone().expect("source chat");
+            let pair = request_pair(&mut state, &commands);
+            if remote {
+                let mut details = state.active_details.clone().expect("details");
+                details.is_blocked = true;
+                let _ = state.update(Message::BackendEvent(Box::new(
+                    crate::model::BackendEvent::ChatDetailsLoaded(Box::new(details.clone())),
+                )));
+                details.is_blocked = false;
+                let _ = state.update(Message::BackendEvent(Box::new(
+                    crate::model::BackendEvent::ChatDetailsLoaded(Box::new(details)),
+                )));
+            } else {
+                state.set_blocked(chat.clone(), true);
+                state.set_blocked(chat, false);
+            }
+            approve_pair(&mut state, pair);
+            assert!(state.playback_of("second-voice").is_none());
+            // Blocking must not change the existing explicit manual Play behavior.
+            toggle(&mut state, RUST_CORE_VOICE);
+            assert!(
+                state
+                    .playback_of(RUST_CORE_VOICE)
+                    .expect("manual replay")
+                    .playing
+            );
+        }
+    }
+
+    #[test]
+    fn a_known_blocked_source_does_not_request_automatic_voice_playback() {
+        let (mut state, _, commands) = pair_playing("chain-already-blocked");
+        state.active_details.as_mut().expect("details").is_blocked = true;
+        let session = state.playback_engine.session();
+        assert!(
+            state
+                .playback_of(RUST_CORE_VOICE)
+                .expect("manual playback")
+                .playing
+        );
+        let _ = state.update(Message::PlaybackFinished { session });
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

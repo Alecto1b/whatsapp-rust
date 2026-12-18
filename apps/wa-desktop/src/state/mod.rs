@@ -2189,6 +2189,9 @@ impl AppState {
     }
 
     fn set_blocked(&mut self, chat_id: ChatId, next_blocked: bool) {
+        if next_blocked {
+            self.disarm_blocked_voice_sequence(&chat_id);
+        }
         if let Some(details) = &mut self.active_details
             && details.chat_id == chat_id
         {
@@ -2807,6 +2810,9 @@ impl AppState {
             }
             BackendEvent::ChatDetailsLoaded(details) => {
                 let details = *details;
+                if details.is_blocked {
+                    self.disarm_blocked_voice_sequence(&details.chat_id);
+                }
                 if self.active_chat_id.as_ref() == Some(&details.chat_id) {
                     self.ask_photos(
                         details
