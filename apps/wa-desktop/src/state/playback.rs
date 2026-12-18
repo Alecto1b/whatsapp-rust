@@ -82,13 +82,25 @@ impl AppState {
     fn voice_pair(&self, session: u64) -> Option<VoicePair> {
         let p = self.playback.as_ref()?;
         let chat = self.active_chat()?;
+        let account = if self.is_demo_mode() {
+            None
+        } else {
+            let scope = self.connected_block_scope()?;
+            if chat.id.is_newsletter()
+                || (!chat.id.is_group() && self.observed_current_block(&chat.id) != Some(false))
+            {
+                return None;
+            }
+            Some(scope)
+        };
         if p.from_me
             || p.chat_id != chat.id
             || chat.is_locked
-            || self
-                .active_details
-                .as_ref()
-                .is_some_and(|details| details.chat_id == chat.id && details.is_blocked)
+            || ((account.is_none() || chat.id.is_group())
+                && self
+                    .active_details
+                    .as_ref()
+                    .is_some_and(|details| details.chat_id == chat.id && details.is_blocked))
             || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
             || self.playback_engine.session() != session
         {
@@ -101,6 +113,9 @@ impl AppState {
             return None;
         }
         Some(VoicePair {
+            senders: [pair[0].sender_jid.clone(), pair[1].sender_jid.clone()],
+            account,
+            block_epoch: self.block_epoch()?,
             session,
             owner: Arc::from(self.self_identity()?.0),
             chat: chat.id.clone(),
@@ -709,6 +724,49 @@ mod tests {
                     .playing
             );
         }
+    }
+
+    #[test]
+    fn live_direct_approval_ignores_legacy_positive_but_not_an_expired_receipt() {
+        use crate::backend::api::BlockObservation;
+        use crate::model::DemoMode;
+        let (mut state, _, commands) = pair_playing("voice-scope-reconnect");
+        state.config.demo_mode = DemoMode::Live;
+        state.demo_store = None;
+        let owner: Arc<str> = Arc::from(state.self_identity().unwrap().0);
+        let b = state.backend.clone().unwrap();
+        b.account_session.fixture(owner.clone(), 1);
+        let direct = ChatId::from(CHAT_MAYA);
+        state.active_chat_id = Some(direct.clone());
+        state.playback.as_mut().unwrap().chat_id = direct.clone();
+        state.active_details.as_mut().unwrap().chat_id = direct.clone();
+        for m in &mut state.messages {
+            m.chat_id = direct.clone();
+        }
+        let playback = state.playback_engine.session();
+        assert!(state.voice_pair(playback).is_none());
+        state.request_current_block(direct.clone());
+        let BackendCommand::Feature(c) = commands.try_recv().unwrap() else {
+            panic!("read")
+        };
+        let FeatureCommand::CheckBlockState { session, epoch, .. } = *c else {
+            panic!("scoped read")
+        };
+        assert!(state.voice_pair(playback).is_none());
+        state.accept_block_check(
+            session.clone(),
+            direct.clone(),
+            Some(false),
+            BlockObservation::Read(epoch),
+        );
+        state.active_details.as_mut().unwrap().is_blocked = true; // stale SQLite value
+        let pair = request_pair(&mut state, &commands);
+        assert_eq!(pair.account.as_ref(), Some(&session));
+        b.account_session.fixture(owner, 2);
+        approve_pair(&mut state, pair);
+        assert!(state.playback_of("second-voice").is_none());
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(state.playback_of(RUST_CORE_VOICE).unwrap().playing);
     }
 
     #[test]

@@ -411,68 +411,98 @@ fn search_matches_names_or_text_and_respects_who_sent_it() {
 fn voice_sequence_requires_adjacent_retained_ordinary_payloads_and_unlocked_chat() {
     use crate::backend::api::VoicePair;
     let dir = crate::backend::test_support::temp_dir("voice-sequence");
-    let chat = ChatId::from(MAYA);
-    let hash = vec![1; 32];
-    let ids = [Arc::<str>::from("a"), Arc::from("b")];
-    let paths = ids.clone().map(|id| {
-        dir.join(format!(
-            "{}.ogg",
-            crate::backend::media_cache::attachment_stem(&chat, &id, MediaKind::VoiceNote, &hash)
-        ))
-    });
-    let pair = VoicePair {
-        session: 1,
-        owner: Arc::from("me-test"),
-        chat: chat.clone(),
-        ids,
-        paths,
-    };
-    let store = store_with(&[(MAYA, "Test")], &[]);
-    let mut proto = wa::Message::default();
-    let mut audio = wa::message::AudioMessage::default();
-    audio.ptt = Some(true);
-    audio.file_sha256 = Some(hash.clone());
-    proto.audio_message = MessageField::some(audio);
-    for (idx, id) in pair.ids.iter().enumerate() {
-        let mut msg = media(MAYA, id, MediaKind::VoiceNote, 1 + idx as i64 * 2);
-        let MessageContent::Media { attachment, .. } = &mut msg.content else {
-            unreachable!()
+    for raw in [MAYA, CREW] {
+        let chat = ChatId::from(raw);
+        let hash = vec![1; 32];
+        let ids = [Arc::<str>::from("a"), Arc::from("b")];
+        let paths = ids.clone().map(|id| {
+            dir.join(format!(
+                "{}.ogg",
+                crate::backend::media_cache::attachment_stem(
+                    &chat,
+                    &id,
+                    MediaKind::VoiceNote,
+                    &hash
+                )
+            ))
+        });
+        let pair = VoicePair {
+            account: Some(crate::backend::account_session::AccountSession::Fixture {
+                owner: "me-test".into(),
+                generation: 1,
+            }),
+            block_epoch: 0,
+            senders: [MAYA.into(), CLARA.into()],
+            session: 1,
+            owner: Arc::from("me-test"),
+            chat: chat.clone(),
+            ids,
+            paths,
         };
-        attachment.file_sha256 = Some(hash.clone());
-        attachment.local_path = Some(pair.paths[idx].clone());
-        attachment.download_state = MediaDownloadState::Ready;
-        store.upsert_message(&msg, false).unwrap();
-        store.save_payload(&chat, id, &proto).unwrap();
-        std::fs::write(&pair.paths[idx], b"test").unwrap();
+        let store = store_with(&[(raw, "Test")], &[]);
+        let mut proto = wa::Message::default();
+        let mut audio = wa::message::AudioMessage::default();
+        audio.ptt = Some(true);
+        audio.file_sha256 = Some(hash.clone());
+        proto.audio_message = MessageField::some(audio);
+        for (idx, id) in pair.ids.iter().enumerate() {
+            let mut msg = media(raw, id, MediaKind::VoiceNote, 1 + idx as i64 * 2);
+            msg.sender_jid = pair.senders[idx].clone();
+            let MessageContent::Media { attachment, .. } = &mut msg.content else {
+                unreachable!()
+            };
+            attachment.file_sha256 = Some(hash.clone());
+            attachment.local_path = Some(pair.paths[idx].clone());
+            attachment.download_state = MediaDownloadState::Ready;
+            store.upsert_message(&msg, false).unwrap();
+            store.save_payload(&chat, id, &proto).unwrap();
+            std::fs::write(&pair.paths[idx], b"test").unwrap();
+        }
+        let allowed = || store.retained_voice_pair_matches(&pair, &dir).unwrap();
+        assert!(allowed());
+        sql_query("UPDATE chats SET is_blocked=1")
+            .execute(&mut store.conn().unwrap())
+            .unwrap();
+        // A legacy flag cannot override a direct live authority; this function only
+        // verifies the physical rows. A reply still needs the separate network check.
+        assert_eq!(allowed(), !chat.is_group());
+        let mut wrong_sender = pair.clone();
+        wrong_sender.senders[1] = MAYA.into();
+        sql_query("UPDATE chats SET is_blocked=0")
+            .execute(&mut store.conn().unwrap())
+            .unwrap();
+        assert!(
+            !store
+                .retained_voice_pair_matches(&wrong_sender, &dir)
+                .unwrap()
+        );
+        let gap = text(raw, "gap", "hello", 2);
+        store.upsert_message(&gap, false).unwrap();
+        assert!(!allowed());
+        store.delete_message(&chat, "gap").unwrap();
+        assert!(allowed());
+        sql_query("UPDATE chats SET is_locked=1")
+            .execute(&mut store.conn().unwrap())
+            .unwrap();
+        assert!(!allowed());
+        sql_query("UPDATE chats SET is_locked=0")
+            .execute(&mut store.conn().unwrap())
+            .unwrap();
+        std::fs::remove_file(&pair.paths[1]).unwrap();
+        assert!(!allowed());
+        std::fs::write(&pair.paths[1], b"test").unwrap();
+        proto.audio_message.as_option_mut().unwrap().view_once = Some(true);
+        store.save_payload(&chat, "b", &proto).unwrap();
+        assert!(!allowed());
+        // Even a legacy cache whose restriction index is stale cannot authorize
+        // flag-only View Once audio by accident.
+        sql_query("DELETE FROM message_limits")
+            .execute(&mut store.conn().unwrap())
+            .unwrap();
+        assert!(!allowed());
+        sql_query("DELETE FROM message_payloads WHERE id = 'b'")
+            .execute(&mut store.conn().unwrap())
+            .unwrap();
+        assert!(!allowed());
     }
-    let allowed = || store.can_chain_voice_pair(&pair, &dir).unwrap();
-    assert!(allowed());
-    let gap = text(MAYA, "gap", "hello", 2);
-    store.upsert_message(&gap, false).unwrap();
-    assert!(!allowed());
-    store.delete_message(&chat, "gap").unwrap();
-    assert!(allowed());
-    sql_query("UPDATE chats SET is_locked=1")
-        .execute(&mut store.conn().unwrap())
-        .unwrap();
-    assert!(!allowed());
-    sql_query("UPDATE chats SET is_locked=0")
-        .execute(&mut store.conn().unwrap())
-        .unwrap();
-    std::fs::remove_file(&pair.paths[1]).unwrap();
-    assert!(!allowed());
-    std::fs::write(&pair.paths[1], b"test").unwrap();
-    proto.audio_message.as_option_mut().unwrap().view_once = Some(true);
-    store.save_payload(&chat, "b", &proto).unwrap();
-    assert!(!allowed());
-    // Even a legacy cache whose restriction index is stale cannot authorize
-    // flag-only View Once audio by accident.
-    sql_query("DELETE FROM message_limits")
-        .execute(&mut store.conn().unwrap())
-        .unwrap();
-    assert!(!allowed());
-    sql_query("DELETE FROM message_payloads WHERE id = 'b'")
-        .execute(&mut store.conn().unwrap())
-        .unwrap();
-    assert!(!allowed());
 }
