@@ -97,6 +97,7 @@ pub enum Popup {
     CallAudio,
     MediaHubSort,
     MediaHubItem(ChatId, Arc<str>),
+    PinnedBannerMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

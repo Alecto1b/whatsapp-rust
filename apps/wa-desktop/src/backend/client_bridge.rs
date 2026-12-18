@@ -45,6 +45,7 @@ mod mute;
 mod names;
 mod older_history;
 mod own_photo;
+mod pins;
 mod reaction_alert;
 mod read_receipts;
 mod send;
@@ -116,14 +117,17 @@ pub fn bridge_event_interest() -> EventInterest {
     EventInterest::of(BRIDGE_INTEREST_KINDS)
 }
 
+type BotEvent = (u64, Arc<Event>);
+
 struct BridgeEventHandler {
-    tx: async_channel::Sender<Arc<Event>>,
+    tx: async_channel::Sender<BotEvent>,
+    generation: u64,
     archive: archive_setting::ArchiveProducer,
 }
 
 fn sdk_event_queue() -> (
-    async_channel::Sender<Arc<Event>>,
-    async_channel::Receiver<Arc<Event>>,
+    async_channel::Sender<BotEvent>,
+    async_channel::Receiver<BotEvent>,
 ) {
     async_channel::bounded(256)
 }
@@ -133,7 +137,7 @@ impl EventHandler for BridgeEventHandler {
         if self.archive.offer(event.as_ref()) {
             return;
         }
-        if let Err(err) = self.tx.try_send(event) {
+        if let Err(err) = self.tx.try_send((self.generation, event)) {
             self.archive.note_regular_drop();
             log::warn!("bridge sdk event queue full/closed: {err}");
         }
@@ -188,7 +192,8 @@ struct BridgeContext {
     media_cache: MediaCache,
     http_client: Arc<UreqHttpClient>,
     evt_tx: async_channel::Sender<BackendEvent>,
-    sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+    sdk_evt_tx: async_channel::Sender<BotEvent>,
+    bot_generation: u64,
     bot_handle: Option<BotHandle>,
     client: Option<Arc<Client>>,
     pairing: PairingUiState,
@@ -200,6 +205,7 @@ struct BridgeContext {
     audio: AudioRouter,
     requested_avatars: avatars::RequestedAvatars,
     pending_older_history: PendingOlderHistories,
+    pin_commands: pins::PendingPinCommands,
     media_sends: tokio::task::JoinSet<()>,
     media_downloads: media_download::Downloads,
     archive_lane: archive_setting::ArchiveLane,
@@ -214,7 +220,7 @@ impl BridgeContext {
         store: UiCacheStore,
         media_cache: MediaCache,
         evt_tx: async_channel::Sender<BackendEvent>,
-        sdk_evt_tx: async_channel::Sender<Arc<Event>>,
+        sdk_evt_tx: async_channel::Sender<BotEvent>,
     ) -> Self {
         Self {
             config,
@@ -224,6 +230,7 @@ impl BridgeContext {
             http_client: Arc::new(UreqHttpClient::new()),
             evt_tx,
             sdk_evt_tx,
+            bot_generation: 0,
             bot_handle: None,
             client: None,
             pairing: PairingUiState::default(),
@@ -234,6 +241,7 @@ impl BridgeContext {
             calls: None,
             requested_avatars: Default::default(),
             pending_older_history: Default::default(),
+            pin_commands: Default::default(),
             media_sends: tokio::task::JoinSet::new(),
             media_downloads: Default::default(),
             archive_lane: Default::default(),
@@ -362,6 +370,7 @@ impl BridgeContext {
             .with_event_handler(BridgeEventHandler {
                 tx: self.sdk_evt_tx.clone(),
                 archive: self.archive_lane.producer(),
+                generation: self.bot_generation,
             });
 
         if let Some(ref phone) = self.config.phone_pair {
@@ -400,6 +409,8 @@ impl BridgeContext {
 
     async fn shutdown_bot(&mut self) {
         self.stop_archive_lane().await;
+        self.bot_generation = self.bot_generation.wrapping_add(1);
+        self.pin_commands.clear();
         for key in self.media_downloads.drain_for_disconnect().await {
             self.emit(key.failed("Disconnected"));
         }
@@ -411,6 +422,12 @@ impl BridgeContext {
         if let Some(handle) = self.bot_handle.take() {
             let report = handle.shutdown().await;
             log::info!("whatsapp-rust backend shutdown outcome: {report:?}");
+        }
+    }
+
+    async fn handle_bot_event(&mut self, (generation, event): BotEvent) {
+        if generation == self.bot_generation {
+            self.handle_sdk_event(event).await;
         }
     }
 
@@ -472,6 +489,7 @@ impl BridgeContext {
                 self.refresh_account_kind();
             }
             Event::Disconnected(disc) => {
+                self.pin_commands.clear();
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
                     reason: format!("{:?}", disc.reason),
                 }));
@@ -480,11 +498,13 @@ impl BridgeContext {
                 self.end_session(format!("{:?}", info.reason)).await;
             }
             Event::StreamReplaced(_) => {
+                self.pin_commands.clear();
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
                     reason: "Session replaced by another connection".to_string(),
                 }));
             }
             Event::ConnectFailure(fail) => {
+                self.pin_commands.clear();
                 self.emit(BackendEvent::AuthChanged(AuthState::Disconnected {
                     reason: fail
                         .message
@@ -781,6 +801,20 @@ impl BridgeContext {
                                 }
                             }
                         }
+                        ExtractedProtoAction::Pin(update) => {
+                            if self.own_jid_string().is_some()
+                                && let Err(err) = self.apply_inbound_pin(update).await
+                            {
+                                self.emit_error(err);
+                            }
+                        }
+                        ExtractedProtoAction::Keep(update) => {
+                            if self.own_jid_string().is_some()
+                                && let Err(err) = self.apply_inbound_keep(update).await
+                            {
+                                self.emit_error(err);
+                            }
+                        }
                         ExtractedProtoAction::Ignore => {}
                     }
                 }
@@ -816,6 +850,9 @@ impl BridgeContext {
                 }
             }
             Event::ServerAck(ack) => {
+                if let Err(err) = self.finish_pin_command(ack).await {
+                    self.emit_error(err);
+                }
                 if ack.class.as_deref() == Some("message")
                     && let Some(ref from) = ack.from
                 {
@@ -2062,7 +2099,19 @@ pub async fn run_bridge(
 
     loop {
         let archive_rx = ctx.archive_lane.rx.clone();
+        let pin_deadline = ctx.pin_commands.deadline();
         tokio::select! {
+            () = async {
+                if let Some(deadline) = pin_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if pin_deadline.is_some() => {
+                if ctx.pin_commands.expire() {
+                    ctx.emit_error(AppError::Protocol(
+                        "WhatsApp did not confirm the pin or Keep change.".into(),
+                    ));
+                }
+            }
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Ok(command) => {
@@ -2089,7 +2138,7 @@ pub async fn run_bridge(
             }
             sdk_evt = sdk_evt_rx.recv() => {
                 if let Ok(event) = sdk_evt {
-                    ctx.handle_sdk_event(event).await;
+                    ctx.handle_bot_event(event).await;
                 }
             }
             archive_message = archive_rx.recv() => {

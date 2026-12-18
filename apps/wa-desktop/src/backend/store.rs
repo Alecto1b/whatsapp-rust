@@ -27,6 +27,7 @@ mod identity;
 mod link_preview;
 mod media_hub;
 mod message_limits;
+mod pins;
 mod reactions;
 
 pub use archive_setting::ArchiveRevision;
@@ -208,6 +209,8 @@ pub enum ExtractedProtoAction {
         from_me: bool,
         timestamp: i64,
     },
+    Pin(crate::backend::pins::PinUpdate),
+    Keep(crate::backend::pins::KeepUpdate),
     Ignore,
 }
 
@@ -563,12 +566,14 @@ impl UiCacheStore {
             .and_then(|()| conn.batch_execute(identity::IDENTITY_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(chat_settings::CHAT_SETTINGS_SCHEMA_SQL))
             .and_then(|()| conn.batch_execute(archive_setting::ARCHIVE_SETTING_SCHEMA_SQL))
+            .and_then(|()| conn.batch_execute(pins::PINS_SCHEMA_SQL))
             .and_then(|()| match conn.batch_execute(ADD_STATUS_MEDIA_COLUMN_SQL) {
                 Err(err) if err.to_string().contains("duplicate column") => Ok(()),
                 other => other,
             })
             .and_then(|()| message_limits::init(&mut conn))
             .and_then(|()| archive_setting::add_archive_range_column(&mut conn))
+            .and_then(|()| message_limits::recover_legacy_keeps(&mut conn))
             .map_err(|e| crate::model::AppError::Database(format!("init schema: {e}")))
     }
 
@@ -799,13 +804,13 @@ impl UiCacheStore {
                         if let Some(payload) = web_msg.message.as_option() {
                             extras::save_payload_tx(conn, chat_jid, &ui_msg.id, payload)?;
                         }
-                        let kept = web_msg
-                            .keep_in_chat
-                            .as_option()
-                            .and_then(|keep| keep.keep_type)
-                            == Some(wa::KeepType::KEEP_FOR_ALL);
-                        if kept {
-                            message_limits::keep_tx(conn, chat_jid, &ui_msg.id)?;
+                        let (pin_updates, keep) =
+                            crate::backend::pins::history_updates(&ui_msg, web_msg);
+                        for update in &pin_updates {
+                            pins::apply_pin_tx(conn, update)?;
+                        }
+                        if let Some(keep) = &keep {
+                            pins::apply_keep_tx(conn, keep)?;
                         }
                         for reaction in &web_msg.reactions {
                             if let Some(emoji) = reaction.text.as_deref() {
@@ -878,6 +883,12 @@ impl UiCacheStore {
                             timestamp,
                         )?;
                     }
+                    ExtractedProtoAction::Pin(update) => {
+                        let own: Vec<wacore_binary::Jid> =
+                            own_jid.and_then(|jid| jid.parse().ok()).into_iter().collect();
+                        pins::apply_pin_tx(conn, &update.claimed_by(&own))?
+                    }
+                    ExtractedProtoAction::Keep(update) => pins::apply_keep_tx(conn, &update)?,
                     ExtractedProtoAction::Ignore => {}
                 }
             }
@@ -1340,6 +1351,7 @@ impl UiCacheStore {
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Text, _>(message_id)
                 .execute(conn)?;
+            pins::forget_message_tx(conn, chat_id.as_str(), message_id)?;
             let affected = sql_query("DELETE FROM messages WHERE chat_jid = ?1 AND id = ?2")
                 .bind::<Text, _>(chat_id.as_str())
                 .bind::<Text, _>(message_id)
@@ -1610,6 +1622,7 @@ impl UiCacheStore {
                     .bind::<Text, _>(chat_id.as_str())
                     .execute(conn)?;
             }
+            pins::forget_removed_tx(conn, chat_id.as_str())?;
             refresh_chat_last_message_tx(conn, chat_id.as_str())?;
             sql_query("UPDATE chats SET unread_count = 0 WHERE jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
@@ -1628,6 +1641,7 @@ impl UiCacheStore {
             sql_query("DELETE FROM messages WHERE chat_jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .execute(conn)?;
+            pins::forget_removed_tx(conn, chat_id.as_str())?;
             sql_query("DELETE FROM group_participants WHERE group_jid = ?1")
                 .bind::<Text, _>(chat_id.as_str())
                 .execute(conn)?;
@@ -2858,6 +2872,10 @@ pub fn extract_proto_message(
     meta: ProtoMessageMeta,
     message: &wa::Message,
 ) -> ExtractedProtoAction {
+    let base = message.get_base_message();
+    if let Some(action) = crate::backend::pins::inbound_action(&meta, base) {
+        return action;
+    }
     let ProtoMessageMeta {
         chat_id,
         message_id,
@@ -2868,7 +2886,6 @@ pub fn extract_proto_message(
         receipt,
         is_starred,
     } = meta;
-    let base = message.get_base_message();
 
     if let Some(proto_msg) = base.protocol_message.as_option() {
         let proto_type = proto_msg.r#type;

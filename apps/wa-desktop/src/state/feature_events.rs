@@ -11,6 +11,13 @@ impl AppState {
                 content,
             } => self.patch_content(&chat_id, &message_id, &content),
             FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
+            FeatureEvent::PinsChanged { owner, pins } => {
+                if matches!(&self.auth, crate::model::AuthState::Connected { self_jid, .. }
+                    if owner.as_ref() == Some(self_jid))
+                {
+                    self.pins_changed(pins);
+                }
+            }
             FeatureEvent::ReactorsLoaded {
                 chat_id,
                 message_id,

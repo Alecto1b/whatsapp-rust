@@ -119,16 +119,28 @@ pub(super) fn note_sent_tx(
     .execute(conn)
 }
 
-/// A message everybody keeps no longer disappears.
-pub(super) fn keep_tx(
-    conn: &mut SqliteConnection,
-    chat_jid: &str,
-    message_id: &str,
-) -> QueryResult<usize> {
-    sql_query("UPDATE message_limits SET expires_at = NULL WHERE chat_jid = ?1 AND id = ?2")
-        .bind::<Text, _>(chat_jid)
-        .bind::<Text, _>(message_id)
-        .execute(conn)
+/// Earlier builds represented kept disappearing media by clearing its expiry.
+pub(super) fn recover_legacy_keeps(conn: &mut SqliteConnection) -> QueryResult<()> {
+    conn.immediate_transaction(|conn| {
+        let candidates = sql_query(
+            "SELECT l.chat_jid, l.id FROM message_limits l
+             JOIN message_payloads p ON p.chat_jid = l.chat_jid AND p.id = l.id
+             WHERE l.expires_at IS NULL AND l.view_once = 0",
+        )
+        .load::<KeyRow>(conn)?;
+        for key in candidates {
+            backfill_tx(conn, &key)?;
+            sql_query(
+                "INSERT OR IGNORE INTO kept_messages(chat_jid,message_id,kept,at_ms)
+                 SELECT chat_jid,id,1,0 FROM message_limits
+                 WHERE chat_jid=?1 AND id=?2 AND expires_at IS NOT NULL AND view_once=0",
+            )
+            .bind::<Text, _>(&key.chat_jid)
+            .bind::<Text, _>(&key.id)
+            .execute(conn)?;
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn rename_tx(

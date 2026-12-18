@@ -31,6 +31,7 @@ pub(crate) mod open_chat;
 mod paste;
 mod people_photos;
 mod person_chats;
+pub mod pins;
 pub mod playback;
 pub mod preferences;
 mod preload;
@@ -252,6 +253,7 @@ pub enum Message {
     Groups(groups::GroupAction),
     ChatSettings(chat_settings::ChatSettingsAction),
     Reactions(reactions::ReactionsAction),
+    Pins(pins::PinAction),
     ToggleArchiveChat(ChatId),
     ToggleBlockChat(ChatId),
     ToggleMarkUnread(ChatId),
@@ -371,6 +373,7 @@ pub struct AppState {
     pub camera: CameraState,
     pub library: Library,
     pub reaction_details: Option<reactions::ReactionDetails>,
+    pub pins: pins::Pins,
     pub account: AccountState,
     pub calls: CallsModel,
     pub audio: audio_devices::AudioDevices,
@@ -527,6 +530,7 @@ impl AppState {
             camera: CameraState::default(),
             library: Library::default(),
             reaction_details: None,
+            pins: pins::Pins::default(),
             calls: CallsModel::new(match config.demo_mode {
                 DemoMode::Live => CallsMode::Live,
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
@@ -662,6 +666,7 @@ impl AppState {
         self.communities = dataset.communities;
         self.starred_messages = dataset.starred_messages;
         self.active_details = dataset.initial_details;
+        self.pins = pins::Pins::seeded(pins::demo_pins(&dataset.store));
         self.demo_store = Some(dataset.store);
 
         let initial_chat = dataset.initial_active_chat;
@@ -1065,6 +1070,7 @@ impl AppState {
             Message::Groups(action) => return self.handle_group(action),
             Message::ChatSettings(action) => return self.handle_chat_settings(action),
             Message::Reactions(action) => self.handle_reactions(action),
+            Message::Pins(action) => self.handle_pins(action),
             Message::ToggleArchiveChat(chat_id) => self.handle_toggle_archive_chat(chat_id),
             Message::ToggleBlockChat(chat_id) => self.handle_toggle_block_chat(chat_id),
             Message::ToggleMarkUnread(chat_id) => self.handle_toggle_mark_unread(chat_id),
@@ -1402,6 +1408,7 @@ impl AppState {
             || self.drafts.contact_form.is_some()
             || self.status_compose.is_some()
             || self.library.dialog.is_some()
+            || self.pins.dialog.is_some()
             || self.camera != CameraState::Idle
             || self.media_viewer.is_some()
             || self.video.is_some()
@@ -1428,6 +1435,8 @@ impl AppState {
             selection.confirm_delete = false;
         } else if self.library.dialog.is_some() {
             self.library.dialog = None;
+        } else if self.pins.dialog.is_some() {
+            self.pins.dialog = None;
         } else if self.forward.is_some() {
             self.forward = None;
         } else if self.edit_draft.is_some() {
@@ -1475,6 +1484,7 @@ impl AppState {
     fn reset_chat_scoped_features(&mut self) {
         self.selection = None;
         self.forward = None;
+        self.pins.dialog = None;
         self.edit_draft = None;
         self.drafts = Drafts::default();
         self.library.media_index = None;
@@ -1589,6 +1599,7 @@ impl AppState {
             self.search_in_chat_results.clear();
             self.active_details = None;
             self.media_viewer = None;
+            self.load_chat_pins(&chat_id);
         }
 
         let unread = self

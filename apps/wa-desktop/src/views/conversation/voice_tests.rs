@@ -5,6 +5,7 @@ use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine};
 use crate::model::{ChatId, MessageContent, Popup, ThemeMode, UiMessage};
 use crate::state::demo_seed::CHAT_RUST_CORE;
+use crate::state::pins::Pins;
 use crate::state::playback::{NotePlayback, PlaybackState, played_bars};
 use crate::state::selection::SelectionAction;
 use crate::state::{AppState, Message};
@@ -37,6 +38,7 @@ fn with_voice_note_on_screen(label: &str) -> AppState {
         timestamp: latest,
         ..note
     });
+    state.pins = Pins::default();
     state
 }
 

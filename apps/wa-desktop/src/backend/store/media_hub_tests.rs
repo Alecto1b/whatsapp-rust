@@ -406,3 +406,43 @@ fn search_matches_names_or_text_and_respects_who_sent_it() {
     assert_eq!(find(HubFilter::Everything, SentBy::You), ["mine"]);
     assert_eq!(find(HubFilter::Everything, SentBy::Others), ["theirs"]);
 }
+
+#[test]
+fn confirmed_keep_does_not_reexpose_expired_media_and_pin_does_not_preview_it() {
+    use crate::backend::pins::{KeepUpdate, PinState, PinTarget, PinUpdate};
+    let store = store_with(
+        &[(MAYA, "Maya")],
+        &[media(MAYA, "timed", MediaKind::Image, 4)],
+    );
+    let chat = ChatId::from(MAYA);
+    store
+        .save_payload(&chat, "timed", &disappearing(DAY))
+        .expect("payload");
+    let expiry = 4 + i64::from(DAY);
+    store
+        .apply_keep(&KeepUpdate {
+            chat_id: chat.clone(),
+            message_id: Arc::from("timed"),
+            kept: true,
+            at_ms: 5_000,
+        })
+        .expect("keep marker");
+    store
+        .apply_pin(&PinUpdate {
+            chat_id: chat.clone(),
+            target: PinTarget {
+                message_id: Arc::from("timed"),
+                sender_jid: Arc::from(MAYA),
+                from_me: false,
+            },
+            state: PinState::Pinned { expires_at: None },
+            at_ms: 5_000,
+        })
+        .expect("pin marker");
+    let query = all(HubTab::Media);
+    assert_eq!(ids_at(&store, &query, expiry - 1), ["timed"]);
+    assert!(ids_at(&store, &query, expiry).is_empty());
+    let pins = store.chat_pins(&chat, expiry).expect("pins");
+    assert!(pins.is_kept("timed"));
+    assert!(pins.pins[0].message.is_none());
+}

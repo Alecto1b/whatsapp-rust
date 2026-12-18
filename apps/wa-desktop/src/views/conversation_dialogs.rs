@@ -5,6 +5,7 @@ mod edit;
 mod edit_keys;
 mod event;
 mod picker;
+mod pin;
 mod poll;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,9 @@ pub fn view(state: &AppState) -> Option<Element<'_, Message>> {
     }
     if let Some(draft) = &state.forward {
         return Some(picker::forward(state, draft));
+    }
+    if let Some(dialog) = &state.pins.dialog {
+        return Some(pin::view(mode, dialog));
     }
     if let Some(draft) = &state.edit_draft {
         return Some(edit::view(state, draft));

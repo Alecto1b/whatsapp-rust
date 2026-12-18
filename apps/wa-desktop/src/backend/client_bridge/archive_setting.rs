@@ -627,6 +627,7 @@ mod tests {
         let listener = BridgeEventHandler {
             tx,
             archive: account.ctx.archive_lane.producer(),
+            generation: account.ctx.bot_generation,
         };
         for _ in 0..300 {
             listener.handle_event(Arc::new(archive(START, Some(START))));
@@ -634,11 +635,11 @@ mod tests {
         listener.handle_event(Arc::new(setting(true)));
         listener.handle_event(Arc::new(message("new", START + 10)));
         let live = rx.try_recv().unwrap();
-        assert!(matches!(live.as_ref(), Event::Messages(_)));
+        assert!(matches!(live.1.as_ref(), Event::Messages(_)));
         assert!(rx.is_empty());
         assert_eq!(account.ctx.archive_lane.dropped(), 0);
         run(async {
-            account.ctx.handle_sdk_event(live).await;
+            account.ctx.handle_bot_event(live).await;
             while let Ok(envelope) = account.ctx.archive_lane.rx.try_recv() {
                 account.ctx.handle_archive_envelope(envelope).await;
             }
@@ -646,6 +647,31 @@ mod tests {
         assert_eq!(account.ctx.store.unarchive_chats().unwrap(), Some(true));
         assert!(!summary(&account).is_archived);
         assert_eq!(summary(&account).unread_count, 2);
+    }
+
+    #[test]
+    fn retiring_a_bot_rejects_already_queued_message_and_archive_updates() {
+        let mut account = linked_account("archive_and_pins_retired_generation");
+        let old_generation = account.ctx.bot_generation;
+        let producer = account.ctx.archive_lane.producer();
+        assert!(producer.offer(&archive(START, Some(START))));
+        let old_archive = account.ctx.archive_lane.rx.try_recv().unwrap();
+        let old_message = Arc::new(message("old-bot-message", START + 10));
+        let before = summary(&account);
+
+        run(async {
+            account.ctx.shutdown_bot().await;
+            account.ctx.handle_archive_envelope(old_archive).await;
+            account
+                .ctx
+                .handle_bot_event((old_generation, old_message))
+                .await;
+        });
+
+        let after = summary(&account);
+        assert_eq!(after.is_archived, before.is_archived);
+        assert_eq!(after.unread_count, before.unread_count);
+        assert_ne!(account.ctx.bot_generation, old_generation);
     }
 
     #[test]

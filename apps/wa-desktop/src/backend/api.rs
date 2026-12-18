@@ -1,3 +1,4 @@
+use crate::backend::pins::{ChatPins, PinChange, PinTarget};
 use crate::model::{
     ChannelSummary, ChatId, HubPage, HubQuery, HubTicket, MediaAttachment, MessageContent,
     StatusItem, UiMessage,
@@ -291,6 +292,20 @@ pub enum FeatureCommand {
     SetProfilePhoto {
         path: PathBuf,
     },
+    LoadPins {
+        chat_id: ChatId,
+    },
+    SetPin {
+        owner: Arc<str>,
+        chat_id: ChatId,
+        change: PinChange,
+    },
+    SetKeep {
+        owner: Arc<str>,
+        chat_id: ChatId,
+        target: PinTarget,
+        keep: bool,
+    },
     Group(GroupCommand),
 }
 
@@ -479,4 +494,8 @@ pub enum FeatureEvent {
     },
     ProfilePhotoChanged(Option<PathBuf>),
     Group(GroupEvent),
+    PinsChanged {
+        owner: Option<Arc<str>>,
+        pins: ChatPins,
+    },
 }
