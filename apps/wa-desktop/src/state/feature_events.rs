@@ -58,7 +58,23 @@ impl AppState {
                 self.voice_pair_checked(*pair, allowed)
             }
             FeatureEvent::PrivacyLoaded(privacy) => self.account.privacy = privacy,
-            FeatureEvent::BlockedLoaded(blocked) => self.account.blocked = blocked,
+            FeatureEvent::BlockStateChecked {
+                source,
+                session,
+                chat_id,
+                blocked,
+            } => self.accept_block_check(session, chat_id, blocked, source),
+            FeatureEvent::BlockedLoaded { ticket, contacts } => {
+                let same_session = self.demo_store.is_some()
+                    || self
+                        .account
+                        .block_scope
+                        .as_ref()
+                        .is_some_and(|s| self.connected_block_scope().as_ref() == Some(s));
+                self.account
+                    .blocked
+                    .finish(ticket, if same_session { contacts } else { None });
+            }
             FeatureEvent::SecurityCodeLoaded { chat_id, codes } => {
                 self.security_code_loaded(chat_id, codes);
             }

@@ -500,6 +500,33 @@ impl Client {
         .await
     }
 
+    // Blocklist's two legacy typed specs have no extra attributes or contextual
+    // response parser. Use the regular response validation/waiter, but do not
+    // look up a replacement socket after the caller bound the action.
+    pub(crate) async fn send_blocklist_iq_in_scope(
+        &self,
+        query: InfoQuery<'_>,
+        generation: u64,
+        socket: Arc<wacore::socket::noise_socket::NoiseSocket>,
+    ) -> Result<Arc<wacore_binary::OwnedNodeRef>, IqError> {
+        let timeout = query.timeout.unwrap_or(DEFAULT_IQ_TIMEOUT);
+        let id = query
+            .id
+            .clone()
+            .unwrap_or_else(|| self.generate_request_id());
+        let node = self
+            .get_request_utils()
+            .build_iq_node(query, Some(id.clone()));
+        self.send_and_wait_iq(
+            id,
+            timeout,
+            Box::pin(self.send_node_observed_in_scope(node, None, generation, socket)),
+            None,
+            IqResponsePolicy::LegacySpec,
+        )
+        .await
+    }
+
     /// Sends a fully constructed IQ stanza and waits for its matching response.
     ///
     /// The stanza ID is preserved when supplied and generated otherwise. The

@@ -428,7 +428,18 @@ fn chat_info_view(state: &AppState) -> Element<'_, Message> {
     }
 
     sections = sections.push(section_gap(mode));
-    sections = sections.push(danger_actions_section(mode, chat, details, is_group));
+    let confirmed_block = if state.is_demo_mode() {
+        details.map(|d| d.is_blocked)
+    } else {
+        state.observed_current_block(&chat.id)
+    };
+    sections = sections.push(danger_actions_section(
+        mode,
+        chat,
+        details,
+        is_group,
+        confirmed_block,
+    ));
 
     let scroll = scrollable(sections)
         .width(Length::Fill)
@@ -989,14 +1000,23 @@ fn danger_actions_section<'a>(
     chat: &'a ChatSummary,
     details: Option<&'a ChatDetails>,
     is_group: bool,
+    confirmed_block: Option<bool>,
 ) -> Element<'a, Message> {
     let chat_id: ChatId = chat.id.clone();
     let title = details.map_or(chat.title.as_ref(), |d| d.title.as_ref());
-    let is_blocked = details.is_some_and(|d| d.is_blocked);
 
     let mut actions = column![].spacing(spacing::XXS).width(Length::Fill);
 
-    if !is_group {
+    if !is_group && confirmed_block.is_none() {
+        actions = actions.push(
+            button(text("Check block status").size(typography::MENU_ITEM))
+                .style(styles::text_link_button(mode))
+                .on_press(Message::Account(
+                    crate::state::account::AccountAction::CheckBlockStatus(chat_id.clone()),
+                )),
+        );
+    }
+    if let Some(is_blocked) = confirmed_block.filter(|_| !is_group) {
         let block_label = if is_blocked {
             format!("Unblock {title}")
         } else {

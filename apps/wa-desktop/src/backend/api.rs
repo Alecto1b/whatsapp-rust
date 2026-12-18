@@ -44,6 +44,10 @@ pub struct EventRequest {
 /// Identifies exactly which timeline transition was checked. Never a download request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoicePair {
+    /// None is only for the offline demo. A live bridge always requires a current receipt.
+    pub account: Option<crate::backend::account_session::AccountSession>,
+    pub block_epoch: u64,
+    pub senders: [Arc<str>; 2],
     pub session: u64,
     pub owner: Arc<str>,
     pub chat: ChatId,
@@ -180,6 +184,12 @@ pub const fn privacy_options(category: &PrivacyCategory) -> &'static [PrivacyVal
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockObservation {
+    Read(u64),
+    Mutation(u64),
+}
+
 #[derive(Debug, Clone)]
 pub enum FeatureCommand {
     CheckVoicePair(Box<VoicePair>),
@@ -290,7 +300,15 @@ pub enum FeatureCommand {
         category: PrivacyCategory,
         value: PrivacyValue,
     },
-    LoadBlocked,
+    CheckBlockState {
+        epoch: u64,
+        session: crate::backend::account_session::AccountSession,
+        chat_id: ChatId,
+    },
+    LoadBlocked {
+        session: crate::backend::account_session::AccountSession,
+        ticket: u64,
+    },
     SetDefaultTimer(DisappearingTimer),
     SetChatTimer {
         chat_id: ChatId,
@@ -478,7 +496,17 @@ pub enum FeatureEvent {
         reactors: Vec<Reactor>,
     },
     PrivacyLoaded(Vec<(PrivacyCategory, PrivacyValue)>),
-    BlockedLoaded(Vec<BlockedContact>),
+    BlockStateChecked {
+        source: BlockObservation,
+        session: crate::backend::account_session::AccountSession,
+        chat_id: ChatId,
+        blocked: Option<bool>,
+    },
+    BlockedLoaded {
+        ticket: u64,
+        /// None means the load failed; the generic error is emitted separately.
+        contacts: Option<Vec<BlockedContact>>,
+    },
     DefaultTimerChanged(DisappearingTimer),
     ChatTimerChanged {
         chat_id: ChatId,
