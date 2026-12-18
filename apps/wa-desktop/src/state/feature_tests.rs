@@ -209,6 +209,8 @@ fn a_poll_can_be_created_and_the_vote_moved() {
         let _ = state.update(Message::Compose(action));
     };
     compose(&mut state, ComposeAction::OpenPoll);
+    // Vote replacement is specific to a single-answer poll.
+    compose(&mut state, ComposeAction::TogglePollMultiple);
     compose(
         &mut state,
         ComposeAction::PollQuestionChanged("Lunch?".into()),
@@ -243,6 +245,82 @@ fn a_poll_can_be_created_and_the_vote_moved() {
     };
     assert_eq!(*total_votes, 1);
     assert!(!options[0].selected_by_me && options[1].selected_by_me);
+}
+
+#[test]
+fn fresh_poll_defaults_to_multiple_and_explicit_off_survives_reorder_and_send() {
+    use super::compose::PollMove;
+    use crate::backend::api::FeatureCommand;
+
+    let mut state = demo_state("default-multiple-poll");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("default-multiple-poll")).unwrap();
+    let chat = state
+        .active_chat_id
+        .clone()
+        .expect("selected fictional chat");
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+
+    for explicit_off in [false, true] {
+        compose(&mut state, ComposeAction::OpenPoll);
+        assert!(state.drafts.poll.as_ref().unwrap().allow_multiple);
+        compose(&mut state, ComposeAction::SubmitPoll);
+        assert!(state.drafts.poll.is_some(), "invalid draft remains open");
+        assert!(commands.try_recv().is_err(), "invalid draft must not send");
+
+        compose(
+            &mut state,
+            ComposeAction::PollQuestionChanged("Lunch?".into()),
+        );
+        for (index, text) in ["Soup", "Salad"].into_iter().enumerate() {
+            compose(
+                &mut state,
+                ComposeAction::PollOptionChanged(index, text.into()),
+            );
+        }
+        let options = if explicit_off {
+            compose(&mut state, ComposeAction::TogglePollMultiple);
+            compose(&mut state, ComposeAction::MovePollOption(1, PollMove::Up));
+            ["Salad", "Soup"]
+        } else {
+            ["Soup", "Salad"]
+        };
+        assert_eq!(
+            state.drafts.poll.as_ref().unwrap().allow_multiple,
+            !explicit_off
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "editing and reordering must not send"
+        );
+
+        compose(&mut state, ComposeAction::SubmitPoll);
+        let BackendCommand::Feature(command) = commands.try_recv().expect("explicit Send") else {
+            panic!("expected a poll feature command");
+        };
+        let FeatureCommand::SendPoll { chat_id, poll } = *command else {
+            panic!("expected intercepted poll request");
+        };
+        assert_eq!(chat_id, chat);
+        assert_eq!(poll.question, "Lunch?");
+        assert_eq!(poll.options, options);
+        assert_eq!(poll.allow_multiple, !explicit_off);
+        assert!(state.drafts.poll.is_none());
+        assert!(
+            commands.try_recv().is_err(),
+            "only one request per explicit Send"
+        );
+    }
+
+    compose(&mut state, ComposeAction::OpenPoll);
+    assert!(state.drafts.poll.as_ref().unwrap().allow_multiple);
+    compose(&mut state, ComposeAction::Cancel);
+    assert!(state.drafts.poll.is_none());
+    assert!(commands.try_recv().is_err(), "cancel must not send");
 }
 
 #[test]
