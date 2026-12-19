@@ -4,6 +4,7 @@ use crate::backend::audio_devices::fake::FakeCatalog;
 use crate::backend::audio_devices::{AudioRouter, DeviceId, DeviceKind};
 use crate::backend::inline_thumbnail::{InlineThumbnail, LinkThumbnail};
 use crate::backend::playback::PlaybackSpeed;
+use crate::backend::playback::fake::{FakeDecoder, engine};
 use crate::backend::test_support::temp_dir;
 use crate::backend::video::VideoFrame;
 use crate::model::{
@@ -18,7 +19,6 @@ use crate::state::demo_seed::{CHAT_CLARA, CHAT_MAYA, CHAT_RUST_CORE};
 use crate::state::media_hub::HubAction;
 use crate::state::media_viewer::{ViewerAction, ViewerSource};
 use crate::state::motion::MotionAction;
-use crate::state::playback::PlaybackState;
 use crate::state::video::{VideoPicture, VideoViewer};
 use crate::state::{AppState, Message};
 use crate::theme::{UI_FONT, UI_FONT_FILES};
@@ -230,24 +230,31 @@ fn render_parity_snapshots() {
 
     let mut voice_state = sized_demo_state("parity_voice", ThemeMode::Dark, false, size);
     let _ = voice_state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
-    if let Some(note) = voice_state
+    voice_state.set_playback_engine(engine(&FakeDecoder::default()));
+    let note = voice_state
         .messages
         .iter_mut()
         .find(|m| m.id.as_ref() == "rc-t-04")
-    {
-        note.from_me = true;
-    }
-    voice_state.playback = Some(PlaybackState {
-        message_id: Arc::from("rc-t-04"),
-        chat_id: ChatId::from(CHAT_RUST_CORE),
-        from_me: true,
-        path: PathBuf::from("/tmp/wa-parity-voice.ogg"),
-        position_ms: 16_000,
-        duration_ms: 42_000,
-        speed: PlaybackSpeed::X1_5,
-        playing: true,
-        ordinary_voice: true,
-    });
+        .expect("parity voice note");
+    note.from_me = true;
+    let MessageContent::Media { attachment, .. } = &mut note.content else {
+        panic!("expected parity voice media");
+    };
+    attachment.local_path = Some(PathBuf::from("synthetic-parity-voice.ogg"));
+    attachment.download_state = MediaDownloadState::Ready;
+    attachment.duration_secs = Some(42);
+    let _ = voice_state.update(Message::TogglePlayback(Arc::from("rc-t-04")));
+    voice_state.playback.as_mut().expect("fake playback").position_ms = 16_000;
+    let speed = voice_state
+        .note_playback("rc-t-04")
+        .rate_claim
+        .cloned()
+        .expect("parity playback-rate claim");
+    let _ = voice_state.update(Message::CyclePlaybackSpeed(speed));
+    assert_eq!(
+        voice_state.playback.as_ref().expect("fake playback").speed,
+        PlaybackSpeed::X1_5
+    );
     let path = dir.join(format!("voice_playing_{}x{}_dark.png", size.0, size.1));
     render_png(&voice_state, size, &path).expect("render");
 
