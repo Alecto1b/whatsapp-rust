@@ -76,6 +76,10 @@ fn key_button<'a>(
     })
 }
 
+// The trailing slot changes from Save to Copy on expiry. Give Copy a fresh
+// subtree so neither keyboard focus nor an in-progress Save click carries over.
+struct CopyKeyTag;
+
 #[derive(Default)]
 struct KeyFocus(bool);
 
@@ -141,7 +145,11 @@ fn step(
 
 impl Widget<Message, Theme, Renderer> for EditKeys<'_> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<KeyFocus>()
+        if matches!(&self.role, Role::Button { id, .. } if id == &Id::new(COPY_ID)) {
+            tree::Tag::of::<CopyKeyTag>()
+        } else {
+            tree::Tag::of::<KeyFocus>()
+        }
     }
 
     fn state(&self) -> tree::State {
