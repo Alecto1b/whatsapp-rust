@@ -36,12 +36,14 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 32] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 34] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
     (CTRL_ALT_SHIFT, Press::Letter('n'), Shortcut::NewGroup),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
     (CTRL_ALT_SHIFT, Press::Letter('f'), Shortcut::SearchInChat),
+    (Modifiers::CTRL, Press::Letter(']'), Shortcut::NextChat),
     (CTRL_ALT, Press::Named(Named::Tab), Shortcut::NextChat),
+    (Modifiers::CTRL, Press::Letter('['), Shortcut::PreviousChat),
     (
         CTRL_ALT_SHIFT,
         Press::Named(Named::Tab),

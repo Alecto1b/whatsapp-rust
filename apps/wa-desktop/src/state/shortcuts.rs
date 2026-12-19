@@ -83,7 +83,12 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
         return Some(Shortcut::Window(window));
     }
     match (control, alt, shift) {
-        (true, false, false) if letter == 'v' => Some(Shortcut::Paste),
+        (true, false, false) => match letter {
+            'v' => Some(Shortcut::Paste),
+            ']' => Some(Shortcut::NextChat),
+            '[' => Some(Shortcut::PreviousChat),
+            _ => None,
+        },
         (true, true, false) => match letter {
             'n' => Some(Shortcut::NewChat),
             '/' => Some(Shortcut::SearchChats),
@@ -380,6 +385,26 @@ mod tests {
         assert_eq!(character("i", Modifiers::ALT), Some(Shortcut::ChatInfo));
         assert_eq!(character("p", Modifiers::empty()), None);
         assert_eq!(character("p", ctrl_alt | Modifiers::LOGO), None);
+    }
+
+    #[test]
+    fn ctrl_brackets_are_adjacent_chat_aliases_only_with_the_right_modifiers() {
+        let ctrl = Modifiers::CTRL;
+        for (key, shortcut) in [("]", Shortcut::NextChat), ("[", Shortcut::PreviousChat)] {
+            assert_eq!(character(key, ctrl), Some(shortcut));
+            assert_eq!(
+                character(key, ctrl | Modifiers::ALT | Modifiers::SHIFT),
+                Some(shortcut)
+            );
+            for modifiers in [
+                Modifiers::empty(),
+                ctrl | Modifiers::ALT,
+                ctrl | Modifiers::SHIFT,
+                ctrl | Modifiers::LOGO,
+            ] {
+                assert_eq!(character(key, modifiers), None);
+            }
+        }
     }
 
     #[test]
