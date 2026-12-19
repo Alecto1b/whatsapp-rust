@@ -285,3 +285,142 @@ fn tab_to_the_last_poll_option_reveals_it_without_scrolling_the_timeline() {
         );
     });
 }
+
+#[derive(Clone, Copy)]
+enum PollFocusTreeAfterMove {
+    Closed,
+    Reopened,
+    TargetRemoved,
+}
+
+#[test]
+fn a_queued_poll_move_focus_cannot_blur_the_composer_after_escape() {
+    assert_orphaned_poll_focus(PollFocusTreeAfterMove::Closed);
+}
+
+#[test]
+fn a_poll_move_cannot_focus_or_reorder_a_reopened_draft() {
+    assert_orphaned_poll_focus(PollFocusTreeAfterMove::Reopened);
+}
+
+#[test]
+fn a_queued_poll_move_without_its_target_keeps_the_question_focused() {
+    assert_orphaned_poll_focus(PollFocusTreeAfterMove::TargetRemoved);
+}
+
+fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
+    use crate::state::COMPOSER_ID;
+    use crate::state::compose::{POLL_QUESTION_ID, PollMove};
+    use crate::theme::UI_FONT;
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::renderer::Headless;
+    use iced::widget::Id;
+    use iced::{Pixels, Renderer, Size, Theme};
+    use iced_test::core::widget::operation::{self, Operation, Outcome, focusable};
+    use iced_test::runtime::{Action, UserInterface, task, user_interface};
+
+    let mut state = demo_state("poll-queued-focus-owner");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let chat = state.active_chat_id.clone();
+    let initial = state.messages.len();
+    state.type_draft("Unsent composer fixture");
+    let seed_poll = |state: &mut AppState, question: &str, options: [&str; 3]| {
+        let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+        let _ = state.update(Message::Compose(ComposeAction::AddPollOption));
+        let _ = state.update(Message::Compose(ComposeAction::PollQuestionChanged(
+            question.into(),
+        )));
+        for (index, option) in options.into_iter().enumerate() {
+            let _ = state.update(Message::Compose(ComposeAction::PollOptionChanged(
+                index,
+                option.into(),
+            )));
+        }
+        state.drafts.poll.as_ref().unwrap().focus_viewport.clone()
+    };
+    let owner = seed_poll(&mut state, "Original?", ["A", "B", "C"]);
+    let movement = Message::Compose(ComposeAction::MovePollOption {
+        viewport: owner.clone(),
+        index: 1,
+        direction: PollMove::Down,
+    });
+
+    // Model a batch whose state updates finish before their deferred widget effects.
+    let move_focus = state.update(movement.clone());
+    assert_eq!(state.drafts.poll.as_ref().unwrap().options, ["A", "C", "B"]);
+    let (focused_id, question, options): (&str, &str, &[&str]) = match tree {
+        PollFocusTreeAfterMove::Closed => {
+            let _ = state.update(Message::EscapePressed);
+            (COMPOSER_ID, "", &[])
+        }
+        PollFocusTreeAfterMove::Reopened => {
+            let _ = state.update(Message::EscapePressed);
+            let replacement = seed_poll(&mut state, "Fresh?", ["New A", "New B", "New C"]);
+            assert_ne!(replacement, owner, "a new poll must have a new identity");
+            let stale = state.update(movement);
+            assert_eq!(
+                stale.units(),
+                0,
+                "an old unreduced move must queue no effect"
+            );
+            (POLL_QUESTION_ID, "Fresh?", &["New A", "New B", "New C"])
+        }
+        PollFocusTreeAfterMove::TargetRemoved => {
+            let _ = state.update(Message::Compose(ComposeAction::RemovePollOption(2)));
+            assert_eq!(state.drafts.poll.as_ref().unwrap().focus_viewport, owner);
+            (POLL_QUESTION_ID, "Original?", &["A", "C"])
+        }
+    };
+
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = UserInterface::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    // Establish unrelated current focus; this isn't a test of initial focus.
+    ui.operate(&renderer, &mut focusable::focus(Id::new(focused_id)));
+    let focused = |ui: &mut UserInterface<'_, Message, Theme, Renderer>| {
+        let mut query = focusable::find_focused();
+        ui.operate(&renderer, &mut operation::black_box(&mut query));
+        matches!(query.finish(), Outcome::Some(id) if id == Id::new(focused_id))
+    };
+    assert!(focused(&mut ui), "current focus precondition");
+    let mut actions = task::into_stream(move_focus).expect("queued poll focus");
+    let mut applied = 0;
+    block_on(async {
+        while let Some(action) = actions.next().await {
+            let Action::Widget(mut op) = action else {
+                panic!("poll move must not dispatch a message or a submit");
+            };
+            loop {
+                ui.operate(&renderer, op.as_mut());
+                applied += 1;
+                let Outcome::Chain(next) = op.finish() else {
+                    break;
+                };
+                op = next;
+            }
+        }
+    });
+    assert_eq!(applied, 1, "only the non-mutating focus probe may run");
+    assert!(
+        focused(&mut ui),
+        "an orphaned poll move altered current focus"
+    );
+    drop(ui);
+
+    if options.is_empty() {
+        assert!(state.drafts.poll.is_none());
+    } else {
+        let current = state.drafts.poll.as_ref().unwrap();
+        assert_eq!(current.question, question);
+        assert_eq!(current.options, options);
+    }
+    assert_eq!(state.active_chat_id, chat);
+    assert_eq!(state.messages.len(), initial, "no demo poll submitted");
+    assert_eq!(state.composer.text(), "Unsent composer fixture");
+}

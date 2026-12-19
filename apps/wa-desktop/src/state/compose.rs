@@ -14,12 +14,13 @@ use crate::model::{
 };
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use iced::Task;
+use iced::widget::Id;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod poll_focus;
 mod poll_order;
-pub(crate) use poll_focus::{POLL_SCROLL_ID, PollFieldFocus};
+pub(crate) use poll_focus::PollFieldFocus;
 pub use poll_order::PollMove;
 pub(crate) use poll_order::poll_option_id;
 
@@ -36,6 +37,7 @@ pub enum ExpressionTab {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollDraft {
+    pub(crate) focus_viewport: Id,
     pub chat_id: ChatId,
     pub question: String,
     pub options: Vec<String>,
@@ -122,7 +124,11 @@ pub enum ComposeAction {
     PollOptionChanged(usize, String),
     AddPollOption,
     RemovePollOption(usize),
-    MovePollOption(usize, PollMove),
+    MovePollOption {
+        viewport: Id,
+        index: usize,
+        direction: PollMove,
+    },
     TogglePollMultiple,
     SubmitPoll,
     VotePoll {
@@ -222,6 +228,7 @@ impl AppState {
             ComposeAction::OpenPoll => {
                 self.popup = Popup::None;
                 self.drafts.poll = self.active_chat_id.clone().map(|chat_id| PollDraft {
+                    focus_viewport: Id::unique(),
                     chat_id,
                     question: String::new(),
                     options: vec![String::new(), String::new()],
@@ -259,16 +266,22 @@ impl AppState {
                     poll.options.remove(index);
                 }
             }
-            ComposeAction::MovePollOption(index, direction) => {
+            ComposeAction::MovePollOption {
+                viewport,
+                index,
+                direction,
+            } => {
                 if let Some(dest) = self
                     .drafts
                     .poll
                     .as_mut()
-                    .and_then(|p| p.move_option(index, direction))
+                    .filter(|poll| poll.focus_viewport == viewport)
+                    .and_then(|poll| poll.move_option(index, direction))
                 {
-                    return iced::advanced::widget::operate(PollFieldFocus::new(poll_option_id(
-                        dest,
-                    )));
+                    return iced::advanced::widget::operate(PollFieldFocus::new(
+                        viewport,
+                        poll_option_id(dest),
+                    ));
                 }
             }
             ComposeAction::TogglePollMultiple => {
