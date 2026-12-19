@@ -1070,6 +1070,7 @@ fn formatted_text<'a>(mode: ThemeMode, body: &'a str) -> Element<'a, Message> {
         .map(|segment| match segment {
             Segment::Text(content, style) => span(content)
                 .font(segment_font(style))
+                .color_maybe(style.quoted.then_some(p.text_secondary))
                 .strikethrough(style.strike),
             Segment::Link(url, style) => span(url)
                 .font(segment_font(style))
@@ -1100,7 +1101,7 @@ fn segment_font(style: TextStyle) -> Font {
         } else {
             base.weight
         },
-        style: if style.italic {
+        style: if style.italic || style.quoted {
             font::Style::Italic
         } else {
             base.style
