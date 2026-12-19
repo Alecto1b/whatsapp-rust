@@ -33,6 +33,7 @@ dependency file, ELF dependencies, and content checksums. On this public
 repository, treat the artifact as public. It is an unsigned CI preview, not a
 release or updater. Only run an artifact from a workflow and source you trust.
 
+Unzip the downloaded GitHub Actions artifact, then run the commands below from the directory containing `wa-desktop-linux-x86_64.tar.gz`.
 Extract the inner tarball into a new directory, verify the binary and locked
 dependency file, and then launch without a linked account:
 
