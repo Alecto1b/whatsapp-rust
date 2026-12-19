@@ -11,13 +11,22 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::Id;
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
-pub(super) fn scope(content: Element<'_, Message>, len: usize) -> Element<'_, Message> {
-    Element::new(PollKeys { content, len })
+pub(super) fn scope(
+    content: Element<'_, Message>,
+    len: usize,
+    viewport: Id,
+) -> Element<'_, Message> {
+    Element::new(PollKeys {
+        content,
+        len,
+        viewport,
+    })
 }
 
 struct PollKeys<'a> {
     content: Element<'a, Message>,
     len: usize,
+    viewport: Id,
 }
 
 impl Widget<Message, Theme, Renderer> for PollKeys<'_> {
@@ -98,17 +107,19 @@ impl Widget<Message, Theme, Renderer> for PollKeys<'_> {
                             let id = next
                                 .checked_sub(1)
                                 .map_or_else(|| Id::new(POLL_QUESTION_ID), poll_option_id);
-                            let mut focus = PollFieldFocus::new(id);
+                            let mut focus = PollFieldFocus::new(self.viewport.clone(), id);
                             self.content
                                 .as_widget_mut()
                                 .operate(tree, layout, renderer, &mut focus);
-                            if let Outcome::Chain(mut scroll) = Operation::<()>::finish(&focus) {
+                            let mut result = Operation::<()>::finish(&focus);
+                            while let Outcome::Chain(mut next) = result {
                                 self.content.as_widget_mut().operate(
                                     tree,
                                     layout,
                                     renderer,
-                                    scroll.as_mut(),
+                                    next.as_mut(),
                                 );
+                                result = next.finish();
                             }
                             shell.request_redraw();
                         }
@@ -120,9 +131,11 @@ impl Widget<Message, Theme, Renderer> for PollKeys<'_> {
                                 );
                             };
                             if !repeat && direction.destination(index, self.len).is_some() {
-                                shell.publish(Message::Compose(ComposeAction::MovePollOption(
-                                    index, direction,
-                                )));
+                                shell.publish(Message::Compose(ComposeAction::MovePollOption {
+                                    viewport: self.viewport.clone(),
+                                    index,
+                                    direction,
+                                }));
                             }
                         }
                     }

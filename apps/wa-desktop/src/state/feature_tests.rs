@@ -289,7 +289,15 @@ fn fresh_poll_defaults_to_multiple_and_explicit_off_survives_reorder_and_send() 
         }
         let options = if explicit_off {
             compose(&mut state, ComposeAction::TogglePollMultiple);
-            compose(&mut state, ComposeAction::MovePollOption(1, PollMove::Up));
+            let viewport = state.drafts.poll.as_ref().unwrap().focus_viewport.clone();
+            compose(
+                &mut state,
+                ComposeAction::MovePollOption {
+                    viewport,
+                    index: 1,
+                    direction: PollMove::Up,
+                },
+            );
             ["Salad", "Soup"]
         } else {
             ["Soup", "Salad"]
