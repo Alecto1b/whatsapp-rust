@@ -69,7 +69,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 32] = [
     (
         Modifiers::CTRL,
         Press::Named(Named::Enter),
-        Shortcut::SendVoice,
+        Shortcut::PauseVoice,
     ),
     (CTRL_ALT, Press::Letter('d'), Shortcut::ForwardSelection),
     (Modifiers::ALT, Press::Letter('8'), Shortcut::StarSelection),
@@ -141,7 +141,7 @@ fn describe(shortcut: Shortcut) -> &'static str {
         Shortcut::EditLastMessage => "Edit last message",
         Shortcut::EditLastIfComposerEmpty => "Edit last message when nothing is typed",
         Shortcut::StartVoice => "Record voice message",
-        Shortcut::SendVoice => "Send voice message",
+        Shortcut::PauseVoice => "Pause voice recording",
         Shortcut::ForwardSelection => "Forward selected messages",
         Shortcut::StarSelection => "Star selected messages",
         Shortcut::Escape => "Close or go back",
