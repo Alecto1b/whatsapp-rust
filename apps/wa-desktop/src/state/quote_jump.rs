@@ -151,6 +151,7 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuoteJump {
     target: Arc<str>,
+    starred_chat: Option<ChatId>,
     measure_ticket: Option<QuoteMeasureTicket>,
     phase: Phase,
     now: Option<Instant>,
@@ -211,6 +212,7 @@ impl AppState {
             QuoteJumpAction::Start(target) => {
                 self.quote_jump = Some(QuoteJump {
                     target,
+                    starred_chat: None,
                     measure_ticket: None,
                     phase: Phase::Loading { pages: 0 },
                     now: None,
@@ -229,10 +231,24 @@ impl AppState {
 
     /// Opens the chat of a message found outside it, then goes to that message.
     pub(super) fn open_at_message(&mut self, chat_id: ChatId, message_id: Arc<str>) {
+        self.open_at_message_with_starred_chat(chat_id, message_id, None);
+    }
+
+    pub(super) fn open_at_starred_message(&mut self, chat_id: ChatId, message_id: Arc<str>) {
+        self.open_at_message_with_starred_chat(chat_id.clone(), message_id, Some(chat_id));
+    }
+
+    fn open_at_message_with_starred_chat(
+        &mut self,
+        chat_id: ChatId,
+        message_id: Arc<str>,
+        starred_chat: Option<ChatId>,
+    ) {
         self.handle_select_chat(chat_id);
         let loaded = self.messages.iter().any(|msg| msg.id == message_id);
         self.quote_jump = Some(QuoteJump {
             target: message_id,
+            starred_chat,
             measure_ticket: None,
             phase: if loaded || self.demo_store.is_some() {
                 Phase::Loading { pages: 0 }
@@ -242,6 +258,18 @@ impl AppState {
             now: None,
         });
         self.continue_quote_jump();
+    }
+
+    /// Retire only Starred navigation when newer chat metadata locks its destination.
+    pub(super) fn cancel_locked_starred_jump(&mut self) {
+        if self
+            .quote_jump
+            .as_ref()
+            .and_then(|jump| jump.starred_chat.as_ref())
+            .is_some_and(|chat_id| self.known_locked(chat_id))
+        {
+            self.quote_jump = None;
+        }
     }
 
     /// The first page of a chat that a jump is waiting for has arrived.

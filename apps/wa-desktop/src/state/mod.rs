@@ -44,6 +44,7 @@ pub mod security_code;
 pub mod selection;
 mod session_end;
 pub mod shortcuts;
+mod starred;
 mod status_expiry;
 mod status_reply;
 pub mod text_buffer;
@@ -198,6 +199,7 @@ pub enum Message {
     SelectChatFilter(ChatFilter),
     SearchChatsChanged(String),
     SelectChat(ChatId),
+    OpenStarred(starred::StarredTarget),
     CloseActiveChat,
     LoadOlderMessages,
     ComposerAction(text_editor::Action),
@@ -360,6 +362,7 @@ pub struct AppState {
     pub channels: Vec<ChannelSummary>,
     pub communities: Vec<CommunitySummary>,
     pub starred_messages: Vec<StarredMessageItem>,
+    starred_navigation: starred::StarredNavigation,
     pub profile_name_draft: String,
     pub profile_about_draft: String,
     pub media_viewer: Option<media_viewer::MediaViewer>,
@@ -614,6 +617,7 @@ impl AppState {
             channels: Vec::new(),
             communities: Vec::new(),
             starred_messages: Vec::new(),
+            starred_navigation: Default::default(),
             profile_name_draft: String::new(),
             profile_about_draft: String::new(),
             media_viewer: None,
@@ -657,6 +661,7 @@ impl AppState {
             self.profile_name_draft = self_name.clone();
             self.profile_about_draft = self_about.clone();
         }
+        self.update_starred_account(&dataset.auth);
         self.auth = dataset.auth;
         self.chats = dataset.chats;
         sort_chats(&mut self.chats);
@@ -946,6 +951,7 @@ impl AppState {
                 self.handle_select_chat(chat_id);
                 return iced::widget::operation::focus(COMPOSER_ID);
             }
+            Message::OpenStarred(target) => return self.open_starred(target),
             Message::CloseActiveChat => self.handle_close_active_chat(),
             Message::LoadOlderMessages => self.handle_load_older_messages(),
             Message::ComposerAction(action) => {
@@ -1586,13 +1592,7 @@ impl AppState {
         self.reconcile_search_drawer_visibility();
         match tab {
             NavTab::Chats | NavTab::Archived => self.request_live_chats(),
-            NavTab::Starred => {
-                if let Some(store) = &self.demo_store {
-                    self.starred_messages = store.collect_starred(&self.chats);
-                } else {
-                    self.send_backend(BackendCommand::LoadStarredMessages);
-                }
-            }
+            NavTab::Starred => self.refresh_starred(),
             NavTab::Channels => {
                 self.send_backend(BackendCommand::LoadChannels);
             }
@@ -2557,6 +2557,7 @@ impl AppState {
     }
 
     fn handle_logout(&mut self) {
+        self.invalidate_starred();
         self.notifier.invalidate_send_tones();
         self.handle_close_active_chat();
         self.stop_playback();
@@ -2625,6 +2626,7 @@ impl AppState {
         match event {
             BackendEvent::AuthChanged(auth) => {
                 self.mini_voice_auth_changed(&auth);
+                let new_starred_owner = self.update_starred_account(&auth);
                 if let AuthState::Connected {
                     self_jid: current, ..
                 } = &self.auth
@@ -2676,9 +2678,11 @@ impl AppState {
                         self.request_current_block(chat);
                     }
                 }
+                if became_connected || (new_starred_owner && self.nav_tab == NavTab::Starred) {
+                    self.refresh_starred();
+                }
                 if became_connected {
                     self.request_live_chats();
-                    self.send_backend(BackendCommand::LoadStarredMessages);
                     self.send_backend(BackendCommand::LoadChannels);
                     self.send_backend(BackendCommand::LoadCommunities);
                     self.send_backend(BackendCommand::RequestMemoryStats);
@@ -2699,6 +2703,7 @@ impl AppState {
                 chats.extend(open_chat);
                 sort_chats(&mut chats);
                 self.chats = chats;
+                self.cancel_locked_starred_jump();
                 self.stop_locked_mini_voice();
                 self.archived_count = archived_count;
                 self.total_unread = total_unread;
@@ -2713,6 +2718,7 @@ impl AppState {
                 } else {
                     self.chats.push(incoming);
                 }
+                self.cancel_locked_starred_jump();
                 self.stop_locked_mini_voice();
                 sort_chats(&mut self.chats);
                 self.recompute_chat_counters();
@@ -2720,6 +2726,7 @@ impl AppState {
                 self.media_hub_outdated();
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                self.starred_messages.retain(|row| row.chat_id != chat_id);
                 self.stop_mini_voice_in(&chat_id, None);
                 self.media_hub_outdated();
                 if self.active_chat_id.as_ref() == Some(&chat_id) {
@@ -2929,7 +2936,7 @@ impl AppState {
                     win.patch_star(&chat_id, message_id.as_ref(), starred);
                 });
                 if matches!(self.nav_tab, NavTab::Starred) {
-                    self.send_backend(BackendCommand::LoadStarredMessages);
+                    self.refresh_starred();
                 }
             }
             BackendEvent::SearchResults { key, outcome } => {
@@ -2962,8 +2969,11 @@ impl AppState {
                     self.active_details = Some(details);
                 }
             }
-            BackendEvent::StarredMessagesLoaded(items) => {
-                self.starred_messages = items;
+            BackendEvent::StarredMessagesLoaded { ticket, items } => {
+                self.accept_starred(ticket, items);
+            }
+            BackendEvent::StarredChatResolved { ticket, chat } => {
+                return self.resolved_starred(ticket, chat.map(|chat| *chat));
             }
             BackendEvent::StatusesLoaded(items) => {
                 self.ask_photos(items.iter().map(|status| status.author_jid.as_ref()));

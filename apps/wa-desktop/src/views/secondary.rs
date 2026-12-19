@@ -406,7 +406,15 @@ fn starred_view(state: &AppState) -> Element<'_, Message> {
         let rows: Vec<Element<'_, Message>> = state
             .starred_messages
             .iter()
-            .map(|item| starred_message_row(mode, item, sender_photo(state, &item.message), now_ts))
+            .map(|item| {
+                starred_message_row(
+                    mode,
+                    item,
+                    sender_photo(state, &item.message),
+                    now_ts,
+                    state.starred_action(item),
+                )
+            })
             .collect();
         scrollable(
             column(rows)
@@ -444,6 +452,7 @@ fn starred_message_row<'a>(
     item: &'a StarredMessageItem,
     photo: Option<&'a Path>,
     now_ts: i64,
+    action: Option<Message>,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let sender = if item.message.from_me {
@@ -489,7 +498,7 @@ fn starred_message_row<'a>(
     .width(Length::Fill)
     .padding(spacing::MD)
     .style(styles::chat_row(mode, false))
-    .on_press(Message::SelectChat(item.chat_id.clone()))
+    .on_press_maybe(action)
     .into()
 }
 
