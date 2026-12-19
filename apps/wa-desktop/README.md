@@ -33,16 +33,21 @@ dependency file, ELF dependencies, and content checksums. On this public
 repository, treat the artifact as public. It is an unsigned CI preview, not a
 release or updater. Only run an artifact from a workflow and source you trust.
 
-Extract the inner tarball (it preserves the executable bit) and verify it
-before launching without a linked account:
+Extract the inner tarball into a new directory, verify the binary and locked
+dependency file, and then launch without a linked account:
 
 ```bash
-tar -xzf wa-desktop-linux-x86_64.tar.gz
-sha256sum -c SHA256SUMS
-demo_dir=$(mktemp -d)
-XDG_CACHE_HOME="$demo_dir/cache" ICED_BACKEND=tiny-skia \
-  ./wa-desktop --demo --data-dir "$demo_dir/data"
+preview_dir=$(mktemp -d)
+tar -xzf wa-desktop-linux-x86_64.tar.gz -C "$preview_dir" &&
+  (cd "$preview_dir" && sha256sum -c SHA256SUMS) &&
+  XDG_CACHE_HOME="$preview_dir/demo-cache" ICED_BACKEND=tiny-skia \
+    "$preview_dir/wa-desktop" --demo --data-dir "$preview_dir/demo-data"
 ```
+
+Check `source_sha` in `BUILD-INFO.txt` against the workflow checkout. To try a
+newer preview or go back to an earlier one, repeat the same steps with that
+artifact. Keep each preview and its demo data in a separate directory; do not
+overwrite another preview or use these commands on a linked-account profile.
 
 The binary is built on Ubuntu 24.04; it needs a compatible glibc, the native
 libraries listed in `NATIVE-LIBRARIES.txt` (including ALSA), and an X11 or
