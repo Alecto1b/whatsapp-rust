@@ -111,8 +111,11 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
             multiple,
         ]
         .push(
-            poll_length_error(&draft.question, &draft.options)
-                .map(|message| text(message).size(typography::CHAT_PREVIEW).color(p.danger)),
+            poll_length_error(&draft.question, &draft.options).map(|message| {
+                text(message)
+                    .size(typography::CHAT_PREVIEW)
+                    .color(p.text_primary)
+            }),
         )
         .push(footer(
             mode,
