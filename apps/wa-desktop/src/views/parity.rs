@@ -246,6 +246,7 @@ fn render_parity_snapshots() {
         duration_ms: 42_000,
         speed: PlaybackSpeed::X1_5,
         playing: true,
+        ordinary_voice: true,
     });
     let path = dir.join(format!("voice_playing_{}x{}_dark.png", size.0, size.1));
     render_png(&voice_state, size, &path).expect("render");

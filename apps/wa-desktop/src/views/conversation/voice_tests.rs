@@ -51,6 +51,7 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
         duration_ms: 42_000,
         speed: PlaybackSpeed::X1,
         playing,
+        ordinary_voice: true,
     });
     state
 }

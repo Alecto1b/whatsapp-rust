@@ -16,6 +16,8 @@ pub struct PlaybackState {
     pub duration_ms: u64,
     pub speed: PlaybackSpeed,
     pub playing: bool,
+    /// Keep speed inheritance scoped to the same playback class.
+    pub(crate) ordinary_voice: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,7 @@ impl AppState {
             duration_ms,
             speed,
             playing: false,
+            ordinary_voice: true,
         });
         self.track_mini_voice();
         self.voice_sequence.automatic = true;
@@ -209,6 +212,23 @@ impl AppState {
         }
     }
 
+    fn ordinary_voice_row(&self, row: &UiMessage, path: &std::path::Path) -> bool {
+        self.active_chat()
+            .is_some_and(|chat| !chat.is_locked && chat.id == row.chat_id)
+            && matches!(&row.content, MessageContent::Media { attachment, .. }
+                if attachment.kind == MediaKind::VoiceNote
+                    && attachment.download_state == MediaDownloadState::Ready
+                    && attachment.local_path.as_deref() == Some(path))
+    }
+
+    pub(super) fn speed_for_new_playback(&self, ordinary_voice: bool) -> PlaybackSpeed {
+        match &self.playback {
+            Some(playback) if playback.ordinary_voice == ordinary_voice => playback.speed,
+            _ if ordinary_voice => self.account.voice_speed,
+            _ => PlaybackSpeed::X1,
+        }
+    }
+
     pub(super) fn handle_toggle_playback(&mut self, message_id: Arc<str>) {
         self.voice_sequence.disarm();
         if let Some(playback) = self.playback.as_mut()
@@ -238,20 +258,19 @@ impl AppState {
             .iter()
             .find(|m| m.id == message_id)
             .and_then(|m| match &m.content {
-                MessageContent::Media { attachment, .. } => attachment
-                    .local_path
-                    .clone()
-                    .map(|path| (path, attachment.duration_secs, m.from_me)),
+                MessageContent::Media { attachment, .. } => {
+                    attachment.local_path.clone().map(|path| {
+                        let ordinary_voice = self.ordinary_voice_row(m, &path);
+                        (path, attachment.duration_secs, m.from_me, ordinary_voice)
+                    })
+                }
                 _ => None,
             });
-        let Some((path, duration_secs, from_me)) = file else {
+        let Some((path, duration_secs, from_me, ordinary_voice)) = file else {
             self.handle_download_media(chat_id, message_id);
             return;
         };
-        let speed = self
-            .playback
-            .as_ref()
-            .map_or(PlaybackSpeed::X1, |playback| playback.speed);
+        let speed = self.speed_for_new_playback(ordinary_voice);
         self.release_playback();
         self.voice_sequence.armed = true;
         let position_ms = self.resume_positions.remove(&message_id).unwrap_or(0);
@@ -264,6 +283,7 @@ impl AppState {
             duration_ms: u64::from(duration_secs.unwrap_or(0)) * 1_000,
             speed,
             playing: false,
+            ordinary_voice,
         });
         self.track_mini_voice();
         self.start_playback(&path, position_ms, speed);
@@ -329,16 +349,27 @@ impl AppState {
     }
 
     pub(super) fn handle_cycle_playback_speed(&mut self) {
+        let ordinary = self.playback.as_ref().is_some_and(|p| {
+            p.ordinary_voice
+                && self.messages.iter().any(|row| {
+                    row.id == p.message_id
+                        && row.chat_id == p.chat_id
+                        && self.ordinary_voice_row(row, &p.path)
+                })
+        });
         let Some(playback) = self.playback.as_mut() else {
             return;
         };
-        playback.speed = playback.speed.next();
-        if !playback.playing {
-            return;
+        let speed = playback.speed.next();
+        playback.speed = speed;
+        if playback.playing {
+            let (path, position_ms) = (playback.path.clone(), playback.position_ms);
+            self.start_playback(&path, position_ms, speed);
         }
-        let (path, position_ms, speed) =
-            (playback.path.clone(), playback.position_ms, playback.speed);
-        self.start_playback(&path, position_ms, speed);
+        if ordinary && self.account.voice_speed != speed {
+            self.account.voice_speed = speed;
+            self.save_preferences();
+        }
     }
 
     pub(super) fn seek_playback(&mut self, message_id: &str, fraction: f32) {
@@ -833,6 +864,112 @@ mod tests {
         );
         assert!(wait_until(|| decoder.opened().len() == 2));
         assert_eq!(decoder.opened()[1], (path, 3_000, PlaybackSpeed::X1_5));
+    }
+
+    #[test]
+    fn explicit_speed_survives_close_and_reopening_local_profile_without_autoplay() {
+        use crate::model::DemoMode;
+        use crate::state::account::AccountState;
+        use crate::state::mini_voice::MiniVoiceAction;
+        use crate::state::preferences::Preferences;
+
+        let (mut state, decoder) = with_fake_engine("voice_speed_persist");
+        let first = playing_note(&mut state, &decoder);
+
+        // Use the normal preference writer inside an already-seeded state.
+        // Neither initializing a live backend nor using audio hardware is needed.
+        state.config.demo_mode = DemoMode::Live;
+        let _ = state.update(Message::CyclePlaybackSpeed);
+        state.config.demo_mode = DemoMode::DemoChats;
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        assert_eq!(decoder.opened()[1], (first, 0, PlaybackSpeed::X1_5));
+        let dir = state.config.data_dir.clone();
+        assert_eq!(Preferences::load(&dir).voice_speed, PlaybackSpeed::X1_5);
+
+        open(&mut state, CHAT_OWEN);
+        let session = state.mini_voice_player().expect("mini player").session;
+        let _ = state.update(Message::MiniVoice(MiniVoiceAction::Close(session)));
+        assert!(state.playback.is_none());
+        assert!(wait_until(|| decoder.live_paths().is_empty()));
+        assert_eq!(decoder.opened().len(), 2);
+        let second = give_file(&mut state, OWEN_VOICE);
+        toggle(&mut state, OWEN_VOICE);
+        assert!(wait_until(|| decoder.opened().len() == 3));
+        assert_eq!(decoder.opened()[2], (second, 0, PlaybackSpeed::X1_5));
+        assert_eq!(
+            state.playback_of(OWEN_VOICE).expect("active").speed.label(),
+            "1.5×"
+        );
+
+        let (mut reopened, fresh_decoder) = with_fake_engine("voice_speed_reopen");
+        reopened.account = AccountState::from_preferences(Preferences::load(&dir));
+        assert!(reopened.playback.is_none());
+        assert!(fresh_decoder.opened().is_empty());
+        open(&mut reopened, CHAT_RUST_CORE);
+        let path = give_file(&mut reopened, RUST_CORE_VOICE);
+        toggle(&mut reopened, RUST_CORE_VOICE);
+        assert!(wait_until(|| fresh_decoder.opened().len() == 1));
+        assert_eq!(fresh_decoder.opened(), [(path, 0, PlaybackSpeed::X1_5)]);
+    }
+
+    #[test]
+    fn switching_between_audio_and_voice_keeps_their_rates_separate() {
+        let (mut state, decoder) = with_fake_engine("voice_speed_class_transition");
+        state.account.voice_speed = PlaybackSpeed::X2;
+
+        open(&mut state, CHAT_RUST_CORE);
+        let audio = give_file(&mut state, RUST_CORE_VOICE);
+        attachment_of(&mut state, RUST_CORE_VOICE).kind = MediaKind::Audio;
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(wait_until(|| decoder.opened().len() == 1));
+        assert_eq!(decoder.opened()[0], (audio.clone(), 0, PlaybackSpeed::X1));
+        let _ = state.update(Message::CyclePlaybackSpeed);
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        assert_eq!(decoder.opened()[1], (audio.clone(), 0, PlaybackSpeed::X1_5));
+
+        open(&mut state, CHAT_OWEN);
+        let voice = give_file(&mut state, OWEN_VOICE);
+        toggle(&mut state, OWEN_VOICE);
+        assert!(wait_until(|| decoder.opened().len() == 3));
+        assert_eq!(decoder.opened()[2], (voice, 0, PlaybackSpeed::X2));
+
+        open(&mut state, CHAT_RUST_CORE);
+        give_file(&mut state, RUST_CORE_VOICE);
+        attachment_of(&mut state, RUST_CORE_VOICE).kind = MediaKind::Audio;
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(wait_until(|| decoder.opened().len() == 4));
+        assert_eq!(decoder.opened()[3], (audio, 0, PlaybackSpeed::X1));
+    }
+
+    #[test]
+    fn approved_consecutive_voice_keeps_the_active_rate() {
+        let (mut state, decoder, commands) = pair_playing("chain-rate");
+        let _ = state.update(Message::CyclePlaybackSpeed);
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        state.account.voice_speed = PlaybackSpeed::X2;
+
+        let pair = request_pair(&mut state, &commands);
+        approve_pair(&mut state, pair);
+        assert!(wait_until(|| decoder.opened().len() == 3));
+        assert_eq!(
+            decoder.opened()[2],
+            (PathBuf::from("second.ogg"), 0, PlaybackSpeed::X1_5)
+        );
+        assert_eq!(state.account.voice_speed, PlaybackSpeed::X2);
+    }
+
+    #[test]
+    fn unrelated_media_neither_uses_nor_overwrites_the_voice_rate() {
+        let (mut state, decoder) = with_fake_engine("voice_speed_other_media");
+        open(&mut state, CHAT_RUST_CORE);
+        let path = give_file(&mut state, RUST_CORE_VOICE);
+        attachment_of(&mut state, RUST_CORE_VOICE).kind = MediaKind::Audio;
+        state.account.voice_speed = PlaybackSpeed::X2;
+        toggle(&mut state, RUST_CORE_VOICE);
+        assert!(wait_until(|| decoder.opened().len() == 1));
+        assert_eq!(decoder.opened(), [(path, 0, PlaybackSpeed::X1)]);
+        let _ = state.update(Message::CyclePlaybackSpeed);
+        assert_eq!(state.account.voice_speed, PlaybackSpeed::X2);
     }
 
     fn attachment_of<'a>(state: &'a mut AppState, message_id: &str) -> &'a mut MediaAttachment {

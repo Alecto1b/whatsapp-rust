@@ -5,7 +5,6 @@ use crate::backend::capture::{
     CaptureError, ProcessLauncher, RawVoice, VoiceRecording, capture_photo, encode_draft,
     encode_voice,
 };
-use crate::backend::playback::PlaybackSpeed;
 use crate::model::{
     ChatId, MediaAttachment, MediaDownloadState, MediaKind, MediaQuality, MessageContent, Popup,
     SendAs,
@@ -403,10 +402,7 @@ impl AppState {
         let VoiceState::Paused { chat_id, draft, .. } = &self.voice else {
             return false;
         };
-        let speed = self
-            .playback
-            .as_ref()
-            .map_or(PlaybackSpeed::X1, |playback| playback.speed);
+        let speed = self.speed_for_new_playback(false);
         let held = PlaybackState {
             message_id: Arc::from(VOICE_DRAFT_ID),
             chat_id: chat_id.clone(),
@@ -416,6 +412,7 @@ impl AppState {
             duration_ms: u64::from(draft.duration_secs) * 1_000,
             speed,
             playing: false,
+            ordinary_voice: false,
         };
         self.stop_playback();
         self.playback = Some(held);
