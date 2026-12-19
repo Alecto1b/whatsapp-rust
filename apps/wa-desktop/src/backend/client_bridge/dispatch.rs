@@ -109,8 +109,45 @@ impl BridgeContext {
                 chat_id,
                 message_id,
             } => self.emit_reactors(chat_id, message_id).await,
-            FeatureCommand::SetFavorite { chat_id, favorite } => {
-                self.set_favorite(chat_id, favorite).await
+            FeatureCommand::LoadFavoriteCandidates { ticket, scope } => {
+                let current =
+                    || self.account_session.snapshot(&scope.owner).as_ref() == Some(&scope.session);
+                let rows = if current() {
+                    self.with_store(|store| store.favorite_candidates(None))
+                        .await
+                        .ok()
+                        .filter(|_| current())
+                } else {
+                    None
+                };
+                self.emit_feature(FeatureEvent::FavoriteCandidates {
+                    ticket,
+                    scope,
+                    rows,
+                });
+                Ok(())
+            }
+            FeatureCommand::SetFavorite {
+                chat_id,
+                favorite,
+                picker_scope,
+            } => {
+                if let Some((ticket, scope)) = picker_scope {
+                    let applied = favorite
+                        && self
+                            .set_favorite(chat_id, true, Some(scope.clone()))
+                            .await
+                            .unwrap_or(false);
+                    // A scoped failure, including an eligibility race, is not a global error for a different account.
+                    self.emit_feature(FeatureEvent::FavoriteSelectionFinished {
+                        ticket,
+                        scope,
+                        applied,
+                    });
+                    Ok(())
+                } else {
+                    self.set_favorite(chat_id, favorite, None).await.map(|_| ())
+                }
             }
             FeatureCommand::PostStatus(draft) => self.post_status(draft).await,
             FeatureCommand::PreviewChannel { invite_code } => {

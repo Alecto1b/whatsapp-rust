@@ -36,7 +36,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         state.popup == Popup::ListMenu,
         state.motion.menu(),
     );
-    let search_bar = search_pill(mode, &state.search_query, !is_archived_view);
+    let search_bar = search_pill(
+        mode,
+        &state.search_query,
+        !is_archived_view,
+        state.can_open_favorite_picker(),
+    );
 
     let mut top_items: Vec<Element<'_, Message>> = vec![header, search_bar];
     top_items.extend(connection_banner(state));
@@ -76,6 +81,18 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .size(typography::CHAT_PREVIEW)
                     .color(p.text_secondary),
             ]
+            .extend(state.can_open_favorite_picker().then(|| {
+                column![
+                    button(text("Add to Favorites"))
+                        .style(styles::primary_pill_button(mode))
+                        .on_press(Message::Chats(ChatsAction::OpenFavoritePicker)),
+                    text("Or press Enter in the chat search field")
+                        .size(typography::CHAT_PREVIEW)
+                        .color(p.text_secondary)
+                ]
+                .align_x(Alignment::Center)
+                .into()
+            }))
             .spacing(spacing::SM)
             .align_x(Alignment::Center),
         )
@@ -201,13 +218,21 @@ fn header_bar<'a>(
     .into()
 }
 
-fn search_pill<'a>(mode: ThemeMode, query: &'a str, show_filters: bool) -> Element<'a, Message> {
+fn search_pill<'a>(
+    mode: ThemeMode,
+    query: &'a str,
+    show_filters: bool,
+    add_favorite: bool,
+) -> Element<'a, Message> {
     let p = palette(mode);
 
     let mut items: Vec<Element<'a, Message>> = vec![
         icon(Icon::Search, 20.0, p.text_secondary).into(),
         text_input("Search or start a new chat", query)
             .id(CHAT_SEARCH_ID)
+            .on_submit_maybe(
+                add_favorite.then_some(Message::Chats(ChatsAction::OpenFavoritePicker)),
+            )
             .on_input(Message::SearchChatsChanged)
             .size(typography::CHAT_PREVIEW)
             .padding(Padding::from([6.0, 4.0]))

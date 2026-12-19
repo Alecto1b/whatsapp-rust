@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A person's other address, phone number or hidden id, mapped to the chat they already have.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PersonChats(HashMap<Arc<str>, ChatId>);
 
 impl PersonChats {

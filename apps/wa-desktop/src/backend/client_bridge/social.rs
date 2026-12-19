@@ -36,6 +36,23 @@ fn channel_summary(metadata: NewsletterMetadata) -> ChannelSummary {
     }
 }
 
+/// Recheck after preparing the full Favorites list, before sending it, and
+/// again after the await before updating the cache. A sent request cannot be retracted.
+async fn commit_favorite_if_current(
+    current: impl Fn() -> bool,
+    send: impl Future<Output = Result<(), AppError>>,
+    persist: impl Future<Output = Result<bool, AppError>>,
+) -> Result<bool, AppError> {
+    if !current() {
+        return Ok(false);
+    }
+    send.await?;
+    if !current() {
+        return Ok(false);
+    }
+    persist.await
+}
+
 impl BridgeContext {
     pub(super) async fn mark_unread(&self, chat_id: ChatId) -> Result<(), AppError> {
         let client = self.connected()?;
@@ -191,9 +208,41 @@ impl BridgeContext {
         &self,
         chat_id: ChatId,
         favorite: bool,
-    ) -> Result<(), AppError> {
+        scope: Option<crate::backend::api::FavoriteScope>,
+    ) -> Result<bool, AppError> {
         let client = self.connected()?;
-        let current = self.with_store(|store| store.favorite_jids()).await?;
+        let scoped = scope.is_some();
+        let same_session = {
+            let live = self.account_session.clone();
+            let client = client.clone();
+            move || {
+                scope.as_ref().is_none_or(|s| {
+                    live.snapshot(&s.owner).as_ref() == Some(&s.session)
+                        && s.session.live().is_some_and(|expected| {
+                            client.blocking().session().as_ref() == Some(expected)
+                        })
+                })
+            }
+        };
+        if !same_session() {
+            return Ok(false);
+        }
+        let target_id = chat_id.clone();
+        let current = self
+            .with_store(move |store| {
+                if scoped
+                    && store
+                        .favorite_candidates(Some(target_id.as_str()))?
+                        .is_empty()
+                {
+                    return Ok(None);
+                }
+                store.favorite_jids().map(Some)
+            })
+            .await?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
         let target = chat_id.as_str().to_string();
         let next: Vec<String> = if current.contains(&target) == favorite {
             current
@@ -216,14 +265,31 @@ impl BridgeContext {
         let mut value = wa::SyncActionValue::default();
         value.favorites_action = MessageField::some(action);
         value.timestamp = Some(wacore::time::now_millis());
-        client
-            .send_app_state_action(&schemas::FAVORITES, &[], &value)
-            .await
-            .map_err(protocol_failed)?;
-        self.with_store(move |store| store.replace_favorites(&next))
-            .await?;
-        self.emit_chat_upserted(&chat_id).await;
-        Ok(())
+        let store_session = same_session.clone();
+        let applied = commit_favorite_if_current(
+            same_session,
+            async {
+                client
+                    .send_app_state_action(&schemas::FAVORITES, &[], &value)
+                    .await
+                    .map_err(protocol_failed)?;
+                Ok(())
+            },
+            self.with_store(move |store| {
+                // Recheck on the store worker, not only before awaiting its scheduling.
+                if !store_session() {
+                    return Ok(false);
+                }
+                store.replace_favorites(&next)?;
+                Ok(true)
+            }),
+        )
+        .await?;
+        // A picker completion refreshes its own scoped page; don't emit unscoped peer data.
+        if applied && !scoped {
+            self.emit_chat_upserted(&chat_id).await;
+        }
+        Ok(applied)
     }
 
     pub(super) async fn post_status(&self, draft: StatusDraft) -> Result<(), AppError> {
@@ -449,5 +515,70 @@ impl BridgeContext {
             reactors,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod favorite_tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn favorite_mutation_requires_current_account_at_send_and_cache_commit() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let current = Cell::new(false);
+        let sent = Cell::new(0);
+        let stored = Cell::new(0);
+        let send = || async {
+            sent.set(sent.get() + 1);
+            Ok(())
+        };
+        let persist = || async {
+            stored.set(stored.get() + 1);
+            Ok(true)
+        };
+        assert!(
+            !rt.block_on(commit_favorite_if_current(
+                || current.get(),
+                send(),
+                persist()
+            ))
+            .unwrap()
+        );
+        assert_eq!((sent.get(), stored.get()), (0, 0));
+        current.set(true);
+        assert!(
+            !rt.block_on(commit_favorite_if_current(
+                || current.get(),
+                async {
+                    send().await?;
+                    current.set(false);
+                    Ok(())
+                },
+                persist()
+            ))
+            .unwrap()
+        );
+        assert_eq!((sent.get(), stored.get()), (1, 0));
+        current.set(true);
+        assert!(
+            rt.block_on(commit_favorite_if_current(
+                || current.get(),
+                async { Err(AppError::Backend("fixture failure".into())) },
+                persist()
+            ))
+            .is_err()
+        );
+        assert_eq!(stored.get(), 0);
+        assert!(
+            rt.block_on(commit_favorite_if_current(
+                || current.get(),
+                send(),
+                persist()
+            ))
+            .unwrap()
+        );
+        assert_eq!((sent.get(), stored.get()), (2, 1));
     }
 }

@@ -939,6 +939,7 @@ mod tests {
         receive(
             state,
             BackendEvent::ChatsLoaded {
+                favorites_ticket: None,
                 chats,
                 archived_count: 0,
                 total_unread: 0,
