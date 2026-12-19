@@ -190,3 +190,49 @@ fn failed_create_lets_the_user_try_again() {
     let _ = state.update(Message::Groups(super::GroupAction::Create));
     assert_eq!(group_commands(&commands).len(), 2);
 }
+
+#[test]
+fn overlong_new_group_subject_stays_editable_until_corrected() {
+    use super::GroupAction;
+
+    let mut state = demo_state_with("new-group-subject-limit", ThemeMode::Dark, false);
+    let commands = live(&mut state, "new-group-subject-limit-backend");
+    let member = ChatId::from(CHAT_MAYA);
+    let corrected = "x".repeat(100);
+    let overlong = format!("{corrected}y");
+    for action in [
+        GroupAction::StartNewGroup,
+        GroupAction::TogglePick(member.clone(), Arc::from("Maya Lin")),
+        GroupAction::Next,
+        GroupAction::SubjectChanged(overlong.clone()),
+        GroupAction::Create,
+    ] {
+        let _ = state.update(Message::Groups(action));
+    }
+
+    assert!(group_commands(&commands).is_empty());
+    let draft = state
+        .groups
+        .new_group
+        .as_ref()
+        .expect("the draft should remain");
+    assert_eq!(draft.step, super::NewGroupStep::Subject);
+    assert_eq!(draft.subject, overlong);
+    assert!(!draft.creating);
+
+    for action in [
+        GroupAction::SubjectChanged(corrected.clone()),
+        GroupAction::Create,
+        GroupAction::Create,
+    ] {
+        let _ = state.update(Message::Groups(action));
+    }
+
+    assert_eq!(
+        group_commands(&commands),
+        [GroupCommand::Create {
+            subject: corrected,
+            members: vec![member],
+        }]
+    );
+}
