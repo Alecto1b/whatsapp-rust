@@ -1,0 +1,283 @@
+name: WA Desktop V3 synthetic visuals (draft branch)
+
+'on':
+  push:
+    branches: [atlas-wa-media-window-qa-v3]
+
+permissions: {}
+
+concurrency:
+  group: wa-desktop-v3-draft-visual
+  cancel-in-progress: false
+
+env:
+  QA_REPO: Alecto1b/whatsapp-rust
+  QA_BRANCH: atlas-wa-media-window-qa-v3
+  QA_BASE_REF: feat-wa-desktop
+  QA_BASE_SHA: 12e383ea747f22ca9aed510be532c62d547a1d99
+  QA_SOURCE_ONLY_TREE: 1f5e62520f8e38fc64b49fa632b965563ff5778b
+  QA_SHA: ${{ github.sha }}
+
+  QA_DRAFT_CHECK: |
+    import json
+    import os
+    import re
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    e = os.environ
+    repo, branch, base, base_sha, sha = (e[k] for k in (
+        "QA_REPO", "QA_BRANCH", "QA_BASE_REF", "QA_BASE_SHA", "QA_SHA"))
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise SystemExit("Invalid event commit")
+    query = urllib.parse.urlencode({
+        "state": "open", "head": f"Alecto1b:{branch}", "base": base, "per_page": 10})
+    # Only the repository-scoped GitHub job token is accepted, in these gate
+    # steps only. Never forward it on redirects or through environment proxies.
+    token = e.pop("QA_DRAFT_TOKEN", "")
+    if repo != "Alecto1b/whatsapp-rust" or not re.fullmatch(r"[!-~]+", token):
+        raise SystemExit("Draft gate requires its GitHub job token")
+    url = f"https://api.github.com/repos/Alecto1b/whatsapp-rust/pulls?{query}"
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/vnd.github+json", "User-Agent": "wa-v3-draft-gate"})
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+
+    def allowed(rows):
+        if not isinstance(rows, list):
+            raise SystemExit("Unexpected GitHub response")
+        return sum(
+            p.get("state") == "open" and p.get("draft") is True
+            and (p["head"].get("repo") or {}).get("full_name") == repo
+            and p["head"].get("ref") == branch and p["head"].get("sha") == sha
+            and (p["base"].get("repo") or {}).get("full_name") == repo
+            and p["base"].get("ref") == base and p["base"].get("sha") == base_sha
+            for p in rows
+        ) == 1
+
+    for attempt in range(4):
+        try:
+            with opener.open(request, timeout=15) as response:
+                if response.status != 200 or response.geturl() != url:
+                    raise SystemExit("Unexpected GitHub draft API response")
+                rows = json.load(response)
+            admitted = allowed(rows)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                raise SystemExit(f"GitHub draft API permission or rate limit: HTTP {exc.code}") from None
+            raise SystemExit(f"GitHub draft API denied the request: HTTP {exc.code}") from None
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise SystemExit("Unable to verify the draft against GitHub") from None
+        if admitted:
+            raise SystemExit(0)
+        if attempt < 3:
+            time.sleep(3)
+    raise SystemExit(3)
+
+jobs:
+  draft-gate:
+    if: github.repository == 'Alecto1b/whatsapp-rust' && github.event_name == 'push' && github.ref == 'refs/heads/atlas-wa-media-window-qa-v3' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    timeout-minutes: 4
+    outputs:
+      allowed: ${{ steps.draft.outputs.allowed }}
+    steps:
+      - name: Check same-repository draft for the exact head
+        id: draft
+        shell: bash
+        env:
+          QA_DRAFT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if python3 -c "$QA_DRAFT_CHECK"; then
+            echo 'allowed=true' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$status" != 3 ]]; then exit "$status"; fi
+            echo 'allowed=false' >> "$GITHUB_OUTPUT"
+            echo 'No matching open draft at this exact source and base; no build or artifact.'
+          fi
+
+  visual:
+    name: Prove private Xvfb viewport
+    needs: draft-gate
+    if: needs.draft-gate.outputs.allowed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    timeout-minutes: 34
+    steps:
+      - name: Fetch the exact approved public fixture source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$QA_SHA" =~ ^[0-9a-f]{40}$ ]]
+          export GIT_TERMINAL_PROMPT=0
+          cd "$RUNNER_TEMP"
+          mkdir wa-v3-source
+          cd wa-v3-source
+          git init -q
+          git -c credential.helper= fetch -q --no-tags --depth=8 \
+            https://github.com/Alecto1b/whatsapp-rust.git "$QA_SHA"
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$QA_SHA"
+          git merge-base --is-ancestor "$QA_BASE_SHA" HEAD
+          # The sole extra file beyond audited V3 is this staging workflow.
+          GIT_INDEX_FILE="$RUNNER_TEMP/wa-v3-proof-index" git read-tree HEAD
+          GIT_INDEX_FILE="$RUNNER_TEMP/wa-v3-proof-index" git update-index --force-remove -- \
+            .github/workflows/wa-desktop-visual-qa-v3.yml
+          test "$(GIT_INDEX_FILE="$RUNNER_TEMP/wa-v3-proof-index" git write-tree)" = "$QA_SOURCE_ONLY_TREE"
+
+      - name: Install Ubuntu build and private display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config libasound2-dev libudev-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev mesa-vulkan-drivers \
+            xvfb xauth xdotool x11-utils xfonts-base ffmpeg imagemagick python3
+
+      - name: Recheck the draft before the isolated build
+        shell: bash
+        env:
+          QA_DRAFT_TOKEN: ${{ github.token }}
+        run: python3 -c "$QA_DRAFT_CHECK"
+
+      - name: Build the opt-in debug tool and capture two synthetic viewer runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wa-v3-source"
+          script=scripts/ci/wa-desktop-media-window-qa.py
+          python3 -O "$script" --self-test
+          rustup show
+          cargo fmt --all -- --check
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/wa-v3-target"
+          export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+          cargo build --locked -p wa-desktop --bin wa-desktop --features qa-media-window
+          for channels in 1 2; do
+            timeout --signal=TERM --kill-after=12s 75s python3 -O "$script" \
+              --binary "$CARGO_TARGET_DIR/debug/wa-desktop" --channels "$channels" \
+              --output "$RUNNER_TEMP/wa-v3-evidence/channels-$channels"
+          done
+
+      - name: Validate the public artifact allowlist and manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import struct
+          import zlib
+
+          runner = pathlib.Path(os.environ["RUNNER_TEMP"])
+          root = runner / "wa-v3-evidence"
+          frames = {"viewer-red.png", "viewer-cyan.png", "chat-restored.png"}
+          keys = {
+              "scope", "audio_fixture_channels", "fixture_sha256", "binary_sha256",
+              "client_xid", "app_pid", "window_and_png_size",
+              "red_observed_ms", "cyan_observed_ms", "chat_restored_observed_ms",
+          }
+
+          def need(condition, detail):
+              if not condition:
+                  raise SystemExit(detail)
+
+          def sanitize_png(p, size):
+              # Keep exact compressed pixels and known color/rendering chunks;
+              # never upload arbitrary text, profile names or ancillary data.
+              raw = p.read_bytes()
+              sig = b"\x89PNG\r\n\x1a\n"
+              need(raw[:8] == sig, "Expected a PNG")
+              keep = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"sRGB", b"cHRM"}
+              fixed = {b"IHDR": 13, b"IEND": 0, b"gAMA": 4, b"sRGB": 1, b"cHRM": 32}
+              pieces, kinds, at = [sig], [], 8
+              while at < len(raw):
+                  need(at + 12 <= len(raw), "Short PNG chunk")
+                  n = int.from_bytes(raw[at:at+4], "big")
+                  kind = raw[at+4:at+8]
+                  end = at + 12 + n
+                  need(end <= len(raw), "Short PNG payload")
+                  need(zlib.crc32(raw[at+4:end-4]) == int.from_bytes(raw[end-4:end], "big"),
+                       "Corrupt PNG payload")
+                  if kind in keep:
+                      if kind in fixed:
+                          need(n == fixed[kind], "Unexpected PNG chunk length")
+                      if kind == b"IHDR":
+                          need(struct.unpack("!II", raw[at+8:at+16]) == size, "Wrong PNG viewport")
+                      kinds.append(kind)
+                      pieces.append(raw[at:end])
+                  else:
+                      need(kind[0] & 32, "Unknown critical PNG chunk")
+                  at = end
+                  if kind == b"IEND":
+                      break
+              need(at == len(raw) and kinds[0] == b"IHDR" and kinds[-1] == b"IEND"
+                   and kinds.count(b"IHDR") == 1 and b"IDAT" in kinds, "Invalid PNG chunk order")
+              p.write_bytes(b"".join(pieces))
+
+          with (runner / "wa-v3-target/debug/wa-desktop").open("rb") as binary:
+              digest = hashlib.file_digest(binary, "sha256").hexdigest()
+          need(root.is_dir() and not root.is_symlink(), "Evidence directory is not isolated")
+          need({p.name for p in root.iterdir()} == {"channels-1", "channels-2"}, "Unexpected evidence path")
+          for channels in (1, 2):
+              out = root / f"channels-{channels}"
+              need(out.is_dir() and not out.is_symlink(), "Invalid channel directory")
+              need({p.name for p in out.iterdir()} == frames | {"evidence.json"},
+                   "Unexpected evidence files")
+              for p in out.iterdir():
+                  need(p.is_file() and not p.is_symlink() and 0 < p.stat().st_size <= 3_000_000,
+                       "Unexpected evidence member")
+              manifest = out / "evidence.json"
+              need(manifest.stat().st_size < 2048, "Unexpected manifest size")
+              meta = json.loads(manifest.read_text(encoding="utf-8"))
+              need(set(meta) == keys and meta["scope"] ==
+                   "isolated Xvfb client pixels; AAC flow and physical audio not tested", "Unexpected manifest fields")
+              need(meta["audio_fixture_channels"] == channels and meta["binary_sha256"] == digest
+                   and re.fullmatch(r"[0-9a-f]{64}", meta["fixture_sha256"]), "Wrong fixture or binary")
+              need(type(meta["app_pid"]) is int and meta["app_pid"] > 0
+                   and re.fullmatch(r"[0-9]+", meta["client_xid"]), "Invalid client identity")
+              w, h = meta["window_and_png_size"]
+              need(type(w) is int and type(h) is int and 256 <= w <= 1280 and 256 <= h <= 900,
+                   "Invalid client dimensions")
+              observed = [meta[k] for k in ("red_observed_ms", "cyan_observed_ms", "chat_restored_observed_ms")]
+              need(all(type(t) is int for t in observed) and 0 <= observed[0] < observed[1] < observed[2] < 75000,
+                   "Evidence is not ordered")
+              for name in frames:
+                  sanitize_png(out / name, (w, h))
+          PY
+
+      - name: Recheck the draft before uploading synthetic evidence
+        shell: bash
+        env:
+          QA_DRAFT_TOKEN: ${{ github.token }}
+        run: python3 -c "$QA_DRAFT_CHECK"
+
+      - name: Store only synthetic viewport evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wa-desktop-v3-synthetic-visual-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            ${{ runner.temp }}/wa-v3-evidence/channels-1/viewer-red.png
+            ${{ runner.temp }}/wa-v3-evidence/channels-1/viewer-cyan.png
+            ${{ runner.temp }}/wa-v3-evidence/channels-1/chat-restored.png
+            ${{ runner.temp }}/wa-v3-evidence/channels-1/evidence.json
+            ${{ runner.temp }}/wa-v3-evidence/channels-2/viewer-red.png
+            ${{ runner.temp }}/wa-v3-evidence/channels-2/viewer-cyan.png
+            ${{ runner.temp }}/wa-v3-evidence/channels-2/chat-restored.png
+            ${{ runner.temp }}/wa-v3-evidence/channels-2/evidence.json
