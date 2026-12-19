@@ -1,6 +1,7 @@
 use super::super::overlays::{dialog_header, modal};
 use super::{DIALOG_WIDTH, field, footer, list_height};
 use crate::backend::api::MAX_POLL_OPTIONS;
+use crate::backend::outbound::poll_length_error;
 use crate::state::compose::{ComposeAction, POLL_QUESTION_ID, PollDraft, PollMove, poll_option_id};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, spacing, styles, typography};
@@ -108,12 +109,16 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
             .max_height(list_height(state))
             .width(Length::Fill),
             multiple,
-            footer(
-                mode,
-                Message::Compose(ComposeAction::Cancel),
-                ("Send", draft.can_submit().then_some(submit)),
-            ),
         ]
+        .push(
+            poll_length_error(&draft.question, &draft.options)
+                .map(|message| text(message).size(typography::CHAT_PREVIEW).color(p.danger)),
+        )
+        .push(footer(
+            mode,
+            Message::Compose(ComposeAction::Cancel),
+            ("Send", draft.can_submit().then_some(submit)),
+        ))
         .spacing(spacing::MD),
     )
 }

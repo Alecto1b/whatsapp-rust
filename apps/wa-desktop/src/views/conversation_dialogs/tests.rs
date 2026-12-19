@@ -72,6 +72,81 @@ fn deleting_a_selection_asks_first() {
 }
 
 #[test]
+fn poll_character_limits_preserve_overlong_fields_until_corrected_and_explicitly_sent() {
+    use crate::state::compose::{POLL_QUESTION_ID, poll_option_id};
+    let mut state = demo_state("poll-character-limits");
+    let initial = state.messages.len();
+    let edit = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    edit(&mut state, ComposeAction::OpenPoll);
+    // A complete new field value is delivered on edit (including paste); never truncate it.
+    edit(
+        &mut state,
+        ComposeAction::PollQuestionChanged("q".repeat(256)),
+    );
+    edit(&mut state, ComposeAction::PollOptionChanged(0, "a".into()));
+    edit(
+        &mut state,
+        ComposeAction::PollOptionChanged(1, "b".repeat(101)),
+    );
+    interact(&mut state, dialog, |ui| {
+        ui.find("Shorten the question to 255 characters or fewer.")
+            .expect("question hint");
+        ui.click("Send").expect("send button");
+        ui.click(iced::widget::Id::new(POLL_QUESTION_ID))
+            .expect("question");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+    let draft = state
+        .drafts
+        .poll
+        .as_ref()
+        .expect("invalid draft remains open");
+    assert!(!draft.can_submit());
+    assert_eq!(draft.question, "q".repeat(256));
+    assert_eq!(draft.options, ["a".to_owned(), "b".repeat(101)]);
+    assert_eq!(state.messages.len(), initial);
+
+    edit(
+        &mut state,
+        ComposeAction::PollQuestionChanged("q".repeat(255)),
+    );
+    interact(&mut state, dialog, |ui| {
+        ui.find("Shorten option 2 to 100 characters or fewer.")
+            .expect("option hint");
+        ui.click(poll_option_id(1)).expect("option field");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+    assert_eq!(state.messages.len(), initial);
+    assert!(state.drafts.poll.is_some());
+    edit(
+        &mut state,
+        ComposeAction::PollOptionChanged(1, "b".repeat(100)),
+    );
+    assert!(state.drafts.poll.as_ref().unwrap().can_submit());
+    assert_eq!(state.messages.len(), initial, "correction must not send");
+    interact(&mut state, dialog, |ui| {
+        assert!(
+            ui.find("Shorten option 2 to 100 characters or fewer.")
+                .is_err()
+        );
+        ui.click("Send").expect("explicit submit");
+    });
+    assert!(state.drafts.poll.is_none());
+    assert_eq!(state.messages.len(), initial + 1);
+    let MessageContent::Poll {
+        question, options, ..
+    } = &state.messages.last().unwrap().content
+    else {
+        panic!("expected demo poll")
+    };
+    assert_eq!(question, &"q".repeat(255));
+    assert_eq!(options[0].name, "a");
+    assert_eq!(options[1].name, "b".repeat(100));
+}
+
+#[test]
 fn the_poll_dialog_adds_options_and_closes_on_cancel() {
     let mut state = demo_state("dialog_poll");
     let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
