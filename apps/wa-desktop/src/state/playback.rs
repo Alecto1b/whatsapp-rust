@@ -423,9 +423,9 @@ impl AppState {
                 .is_some_and(|playback| self.playback_rate_row_matches(claim, playback)),
             row_visible: self
                 .floating_date
-                .shows(&super::floating_date::TimelineRow::Message(
-                    Arc::clone(&claim.message_id),
-                )),
+                .shows(&super::floating_date::TimelineRow::Message(Arc::clone(
+                    &claim.message_id,
+                ))),
         })
     }
 
@@ -1137,9 +1137,9 @@ mod tests {
             };
             attachment.kind = next_kind;
             attachment.download_state = next_state;
-            let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::MessageUpserted(
-                Box::new(replacement),
-            ))));
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::MessageUpserted(Box::new(replacement)),
+            )));
             let playback = state.playback.as_ref().expect("same playing file");
             assert!(playback.playing);
             assert_eq!(playback.path, path);
@@ -1148,9 +1148,9 @@ mod tests {
             assert_eq!(state.playback_engine.session(), session);
             assert_eq!(state.playback.as_ref().unwrap().speed, PlaybackSpeed::X1);
 
-            let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::MessageUpserted(
-                Box::new(original),
-            ))));
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::MessageUpserted(Box::new(original)),
+            )));
             assert!(state.note_playback(RUST_CORE_VOICE).rate_claim.is_some());
             let _ = state.update(action);
             assert_eq!(state.playback_engine.session(), session);

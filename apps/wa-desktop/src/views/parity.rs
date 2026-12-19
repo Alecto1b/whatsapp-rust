@@ -244,7 +244,11 @@ fn render_parity_snapshots() {
     attachment.download_state = MediaDownloadState::Ready;
     attachment.duration_secs = Some(42);
     let _ = voice_state.update(Message::TogglePlayback(Arc::from("rc-t-04")));
-    voice_state.playback.as_mut().expect("fake playback").position_ms = 16_000;
+    voice_state
+        .playback
+        .as_mut()
+        .expect("fake playback")
+        .position_ms = 16_000;
     let speed = voice_state
         .note_playback("rc-t-04")
         .rate_claim
