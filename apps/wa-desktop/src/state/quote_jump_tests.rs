@@ -249,3 +249,43 @@ fn clicking_a_quoted_reply_jumps_to_the_message_it_quotes() {
     });
     assert!(state.quote_jump_row(&quoted.message_id).is_some());
 }
+
+/// Activate the real Starred card on a controlled cache with exactly two stars.
+#[test]
+fn each_starred_card_targets_its_own_message_including_older_pages() {
+    use crate::model::{MessageContent, NavTab};
+    let mut state = demo_state("starred_card_exact");
+    let chat = ChatId::from(CHAT_RUST_CORE);
+    let store = state.demo_store.as_mut().unwrap();
+    for messages in store.messages_by_chat.values_mut() {
+        for message in messages {
+            message.is_starred = false;
+        }
+    }
+    let history = store.messages_by_chat.get_mut(&chat).unwrap();
+    assert!(history.len() > 18);
+    let last = history.len() - 1;
+    let targets = [
+        (last, "Recent starred fixture"),
+        (0, "Older starred fixture"),
+    ]
+    .map(|(index, label)| {
+        let message = &mut history[index];
+        message.content = MessageContent::Text(label.into());
+        message.is_starred = true;
+        (message.id.clone(), label)
+    });
+    for (id, label) in targets {
+        let _ = state.update(Message::SelectNavTab(NavTab::Starred));
+        interact(&mut state, crate::views::secondary::view, |ui| {
+            ui.click(label).expect("click rendered Starred card");
+        });
+        assert_eq!(state.active_chat_id.as_ref(), Some(&chat));
+        assert!(
+            state.quote_jump_row(&id).is_some(),
+            "missing target for {label}"
+        );
+        assert!(state.messages.iter().any(|m| m.id == id && m.is_starred));
+        assert_eq!(state.nav_tab, NavTab::Chats);
+    }
+}

@@ -767,7 +767,13 @@ pub enum BackendCommand {
     LoadChatDetails {
         chat_id: ChatId,
     },
-    LoadStarredMessages,
+    LoadStarredMessages {
+        ticket: u64,
+    },
+    ResolveStarredChat {
+        ticket: u64,
+        chat_id: ChatId,
+    },
     LoadChannels,
     LoadCommunities,
     SendText {
@@ -951,7 +957,14 @@ pub enum BackendEvent {
         outcome: Result<Vec<UiMessage>, AppError>,
     },
     ChatDetailsLoaded(Box<ChatDetails>),
-    StarredMessagesLoaded(Vec<StarredMessageItem>),
+    StarredMessagesLoaded {
+        ticket: u64,
+        items: Vec<StarredMessageItem>,
+    },
+    StarredChatResolved {
+        ticket: u64,
+        chat: Option<Box<ChatSummary>>,
+    },
     StatusesLoaded(Vec<StatusItem>),
     StatusUpserted(Box<StatusItem>),
     ChannelsLoaded(Vec<ChannelSummary>),
