@@ -1020,11 +1020,17 @@ At least one output file must be specified
             let frame = in_flight_frame.expect("the in-flight frame was lost");
             assert_eq!(frame.position_ms, 0);
             assert_eq!(frame.rgba.as_ref(), [0xca; 16]);
-            assert!(event_before_release.is_none(), "terminal event before release");
+            assert!(
+                event_before_release.is_none(),
+                "terminal event before release"
+            );
             if resume {
                 assert_eq!(calls, 2);
                 assert!(!stopped);
-                assert!(matches!(events.try_recv(), Some(VideoEvent::Ended { session: 7 })));
+                assert!(matches!(
+                    events.try_recv(),
+                    Some(VideoEvent::Ended { session: 7 })
+                ));
             } else {
                 assert_eq!(calls, 1);
                 assert!(stopped);
