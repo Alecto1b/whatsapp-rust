@@ -37,7 +37,7 @@ pub enum Shortcut {
     EditLastMessage,
     EditLastIfComposerEmpty,
     StartVoice,
-    SendVoice,
+    PauseVoice,
     ForwardSelection,
     StarSelection,
     Escape,
@@ -71,7 +71,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             (Named::Tab, true, true, true) => Some(Shortcut::PreviousChat),
             (Named::ArrowUp, false, false, false) => Some(Shortcut::EditLastIfComposerEmpty),
             (Named::ArrowUp, true, false, false) => Some(Shortcut::EditLastMessage),
-            (Named::Enter, true, false, false) => Some(Shortcut::SendVoice),
+            (Named::Enter, true, false, false) => Some(Shortcut::PauseVoice),
             _ => None,
         };
     }
@@ -218,7 +218,7 @@ impl AppState {
                 }
                 self.handle_edit(EditAction::OpenLast)
             }
-            Shortcut::SendVoice => self.update(Message::Capture(CaptureAction::SendVoice)),
+            Shortcut::PauseVoice => self.update(Message::Capture(CaptureAction::PauseVoice)),
             Shortcut::ForwardSelection => {
                 let Some(ids) = self.selection.as_ref().map(|s| s.ids.clone()) else {
                     return Task::none();
@@ -319,7 +319,7 @@ impl AppState {
             | Shortcut::ToggleTheme
             | Shortcut::EditLastMessage
             | Shortcut::EditLastIfComposerEmpty
-            | Shortcut::SendVoice
+            | Shortcut::PauseVoice
             | Shortcut::ForwardSelection
             | Shortcut::StarSelection
             | Shortcut::Window(_) => Task::none(),
