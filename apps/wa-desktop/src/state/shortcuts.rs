@@ -37,7 +37,7 @@ pub enum Shortcut {
     EditLastMessage,
     EditLastIfComposerEmpty,
     StartVoice,
-    SendVoice,
+    PauseVoice,
     ForwardSelection,
     StarSelection,
     Escape,
@@ -71,7 +71,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             (Named::Tab, true, true, true) => Some(Shortcut::PreviousChat),
             (Named::ArrowUp, false, false, false) => Some(Shortcut::EditLastIfComposerEmpty),
             (Named::ArrowUp, true, false, false) => Some(Shortcut::EditLastMessage),
-            (Named::Enter, true, false, false) => Some(Shortcut::SendVoice),
+            (Named::Enter, true, false, false) => Some(Shortcut::PauseVoice),
             _ => None,
         };
     }
@@ -83,7 +83,12 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
         return Some(Shortcut::Window(window));
     }
     match (control, alt, shift) {
-        (true, false, false) if letter == 'v' => Some(Shortcut::Paste),
+        (true, false, false) => match letter {
+            'v' => Some(Shortcut::Paste),
+            ']' => Some(Shortcut::NextChat),
+            '[' => Some(Shortcut::PreviousChat),
+            _ => None,
+        },
         (true, true, false) => match letter {
             'n' => Some(Shortcut::NewChat),
             '/' => Some(Shortcut::SearchChats),
@@ -213,7 +218,7 @@ impl AppState {
                 }
                 self.handle_edit(EditAction::OpenLast)
             }
-            Shortcut::SendVoice => self.update(Message::Capture(CaptureAction::SendVoice)),
+            Shortcut::PauseVoice => self.update(Message::Capture(CaptureAction::PauseVoice)),
             Shortcut::ForwardSelection => {
                 let Some(ids) = self.selection.as_ref().map(|s| s.ids.clone()) else {
                     return Task::none();
@@ -314,7 +319,7 @@ impl AppState {
             | Shortcut::ToggleTheme
             | Shortcut::EditLastMessage
             | Shortcut::EditLastIfComposerEmpty
-            | Shortcut::SendVoice
+            | Shortcut::PauseVoice
             | Shortcut::ForwardSelection
             | Shortcut::StarSelection
             | Shortcut::Window(_) => Task::none(),
@@ -342,6 +347,12 @@ impl AppState {
         let Some(chat_id) = next.and_then(|index| ids.into_iter().nth(index)) else {
             return Task::none();
         };
+        // Keep a pre-Send voice draft in its chat when navigation is accidental.
+        if self.active_chat_id.as_ref() != Some(&chat_id) && self.has_voice_draft() {
+            self.toast_error
+                .get_or_insert_with(|| "Shortcut ignored to keep your voice draft.".into());
+            return Task::none();
+        }
         self.focus_composer_on(chat_id)
     }
 
@@ -380,6 +391,26 @@ mod tests {
         assert_eq!(character("i", Modifiers::ALT), Some(Shortcut::ChatInfo));
         assert_eq!(character("p", Modifiers::empty()), None);
         assert_eq!(character("p", ctrl_alt | Modifiers::LOGO), None);
+    }
+
+    #[test]
+    fn ctrl_brackets_are_adjacent_chat_aliases_only_with_the_right_modifiers() {
+        let ctrl = Modifiers::CTRL;
+        for (key, shortcut) in [("]", Shortcut::NextChat), ("[", Shortcut::PreviousChat)] {
+            assert_eq!(character(key, ctrl), Some(shortcut));
+            assert_eq!(
+                character(key, ctrl | Modifiers::ALT | Modifiers::SHIFT),
+                Some(shortcut)
+            );
+            for modifiers in [
+                Modifiers::empty(),
+                ctrl | Modifiers::ALT,
+                ctrl | Modifiers::SHIFT,
+                ctrl | Modifiers::LOGO,
+            ] {
+                assert_eq!(character(key, modifiers), None);
+            }
+        }
     }
 
     #[test]
