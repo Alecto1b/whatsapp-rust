@@ -347,6 +347,12 @@ impl AppState {
         let Some(chat_id) = next.and_then(|index| ids.into_iter().nth(index)) else {
             return Task::none();
         };
+        // Keep a pre-Send voice draft in its chat when navigation is accidental.
+        if self.active_chat_id.as_ref() != Some(&chat_id) && self.has_voice_draft() {
+            self.toast_error
+                .get_or_insert_with(|| "Shortcut ignored to keep your voice draft.".into());
+            return Task::none();
+        }
         self.focus_composer_on(chat_id)
     }
 
