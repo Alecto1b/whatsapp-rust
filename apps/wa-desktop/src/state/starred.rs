@@ -365,7 +365,10 @@ mod tests {
         let mut state = demo_state(label);
         let (_, mut chat) = listed(&mut state);
         // Geometry marker only. This fixture never carries or renders chat text.
-        let row = state.starred_messages.first_mut().expect("demo starred row");
+        let row = state
+            .starred_messages
+            .first_mut()
+            .expect("demo starred row");
         row.message.id = Arc::from("fixture-starred-page-marker");
         row.message.content = crate::model::MessageContent::Text(String::new());
         row.message.quoted = None;
