@@ -34,6 +34,46 @@ pub(super) fn view(state: &AppState) -> Option<Element<'_, Message>> {
         LibraryDialog::EditList(list_id) => edit_list(mode, list_id, &state.library.new_list_name),
         LibraryDialog::PickChat { purpose, query } => chat_picker(state, *purpose, query),
         LibraryDialog::Mute(dialog) => mute_dialog(mode, dialog),
+        LibraryDialog::FavoritePicker {
+            ticket,
+            rows,
+            failed,
+        } => {
+            let mut choices = column![].spacing(spacing::XS);
+            if !state.favorite_picker_current(*ticket) {
+                choices = choices.push(text("Favorites unavailable"));
+            } else if let Some(rows) = rows {
+                if rows.is_empty() {
+                    choices = choices.push(text("No eligible chats"));
+                }
+                for (id, title) in rows {
+                    choices = choices.push(
+                        button(text(title.as_str()))
+                            .width(Length::Fill)
+                            .style(styles::chat_row(mode, false))
+                            .on_press(Message::Chats(ChatsAction::AddPickedFavorite(
+                                *ticket,
+                                id.clone(),
+                            ))),
+                    );
+                }
+            } else {
+                choices = choices.push(text(if *failed {
+                    "Favorites unavailable"
+                } else {
+                    "Loading chats…"
+                }));
+            }
+            modal(
+                mode,
+                "Choose a favorite",
+                column![
+                    scrollable(choices).height(Length::Fixed(LIST_HEIGHT)),
+                    close_row(mode, "Cancel")
+                ]
+                .spacing(spacing::MD),
+            )
+        }
         LibraryDialog::MessageAdmin => admin_picker(state),
         LibraryDialog::Theme(choice) => theme_dialog(mode, *choice),
     })
@@ -514,6 +554,62 @@ mod tests {
         let _ = state.update(Message::Chats(ChatsAction::ContactFirstNameChanged(
             name.into(),
         )));
+    }
+
+    #[test]
+    fn favorites_empty_search_enter_can_open_the_add_picker() {
+        let (mut state, _) = test_state("favorite_first_key");
+        for chat in &mut state.chats {
+            chat.is_favorite = false;
+        }
+        let _ = state.update(Message::SelectChatFilter(
+            crate::model::ChatFilter::Favorites,
+        ));
+        let msgs: Vec<_> = {
+            let mut ui = iced_test::simulator(root(&state));
+            ui.click(iced::widget::Id::new(crate::state::CHAT_SEARCH_ID))
+                .unwrap();
+            let _ = ui.tap_key(iced::keyboard::key::Named::Enter);
+            ui.into_messages().collect()
+        };
+        for msg in msgs {
+            let _ = state.update(msg);
+        }
+        assert!(
+            iced_test::simulator(root(&state))
+                .find("Choose a favorite")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn empty_favorites_add_opens_and_cancel_does_not_change_the_active_chat() {
+        use crate::model::ChatFilter;
+        let (mut state, _) = test_state("favorite_empty_add");
+        state.chats = vec![
+            crate::views::test_chat("15550100081@s.whatsapp.net", "Cedar fixture"),
+            crate::views::test_chat("15550100082@s.whatsapp.net", "Hazel fixture"),
+        ];
+        let _ = state.update(Message::SelectChat(ChatId::from(
+            "15550100081@s.whatsapp.net",
+        )));
+        let active = state.active_chat_id.clone();
+        let _ = state.update(Message::SelectChatFilter(ChatFilter::Favorites));
+        press(&mut state, "Add to Favorites");
+        press(&mut state, "Cancel");
+        assert!(state.visible_chats().is_empty());
+        assert_eq!(state.active_chat_id, active);
+        press(&mut state, "Add to Favorites");
+        press(&mut state, "Hazel fixture");
+        assert_eq!(state.visible_chats().len(), 1);
+        assert_eq!(state.visible_chats()[0].title.as_ref(), "Hazel fixture");
+        assert_eq!(state.active_chat_id, active);
+        let _ = state.update(Message::SearchChatsChanged("missing-fictional".to_owned()));
+        assert!(
+            iced_test::simulator(root(&state))
+                .find("Add to Favorites")
+                .is_err()
+        );
     }
 
     #[test]

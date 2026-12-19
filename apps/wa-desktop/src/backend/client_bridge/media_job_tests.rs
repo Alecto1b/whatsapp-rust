@@ -326,6 +326,7 @@ fn an_upload_in_flight_does_not_hold_up_other_commands() {
         let handled = tokio::time::timeout(
             Duration::from_secs(10),
             account.ctx.handle_command(BackendCommand::LoadChats {
+                favorites_ticket: None,
                 filter: ChatFilter::All,
                 search: String::new(),
                 include_archived: false,

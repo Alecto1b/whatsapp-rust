@@ -551,6 +551,44 @@ impl UiCacheStore {
         Ok(())
     }
 
+    /// Return only labels and IDs for ordinary cached direct chats, never content/previews.
+    pub fn favorite_candidates(
+        &self,
+        only: Option<&str>,
+    ) -> Result<Vec<(ChatId, String)>, AppError> {
+        #[derive(QueryableByName)]
+        struct Candidate {
+            #[diesel(sql_type = Text)]
+            jid: String,
+            #[diesel(sql_type = Text)]
+            title: String,
+        }
+        let rows = sql_query(
+            "WITH peers AS (
+                SELECT c.jid, COALESCE(l.pn_jid,c.jid) AS person,
+                       (c.is_group OR c.is_locked OR c.is_archived OR c.is_blocked OR c.is_favorite) AS excluded
+                FROM chats c LEFT JOIN lid_numbers l ON c.jid=l.lid_jid
+                WHERE c.jid GLOB '*@s.whatsapp.net' OR c.jid GLOB '*@lid'
+             ), favorites_people AS (
+                SELECT COALESCE(l.pn_jid,f.jid) AS person
+                FROM favorites f LEFT JOIN lid_numbers l ON l.lid_jid=f.jid
+             ), allowed AS (
+                SELECT COALESCE(MAX(CASE WHEN jid=person THEN jid END),MIN(jid)) AS jid
+                FROM peers GROUP BY person
+                HAVING MAX(excluded)=0 AND person NOT IN (SELECT person FROM favorites_people)
+             )
+             SELECT c.jid,c.title FROM allowed a JOIN chats c ON c.jid=a.jid
+             WHERE (?1 IS NULL OR c.jid=?1) ORDER BY c.title COLLATE NOCASE,c.jid",
+        )
+        .bind::<Nullable<Text>, _>(only)
+        .load::<Candidate>(&mut *self.conn()?)
+        .map_err(database("favorite_candidates"))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (ChatId::new(r.jid), r.title))
+            .collect())
+    }
+
     pub fn favorite_jids(&self) -> Result<Vec<String>, AppError> {
         let mut conn = self.conn()?;
         let rows: Vec<TextRow> =
@@ -689,6 +727,63 @@ mod tests {
                     sender: Arc::from(CHAT),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn favorite_candidates_exclude_locked_archived_blocked_and_nonordinary_rows() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        sql_query("INSERT INTO chats(jid,title,is_group,is_locked,is_archived,is_blocked,is_favorite) VALUES
+          ('101@lid','Eligible',0,0,0,0,0), ('102@s.whatsapp.net','Archived',0,0,1,0,0),
+          ('103@s.whatsapp.net','Locked',0,1,0,0,0), ('104@lid','Blocked',0,0,0,1,0),
+          ('105@lid','Already favorite',0,0,0,0,1), ('106@g.us','Group',1,0,0,0,0),
+          ('107@newsletter','Other',0,0,0,0,0)").execute(&mut *store.conn().unwrap()).unwrap();
+        assert_eq!(
+            store.favorite_candidates(None).unwrap(),
+            vec![(ChatId::from("101@lid"), "Eligible".into())]
+        );
+        assert!(
+            store
+                .favorite_candidates(Some("103@s.whatsapp.net"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn favorite_candidates_apply_eligibility_to_all_known_addresses_of_one_person() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let mut c = store.conn().unwrap();
+        sql_query(
+            "INSERT INTO chats(jid,title,is_locked) VALUES
+          ('11@lid','Alias',0),('111@s.whatsapp.net','Locked primary',1),
+          ('22@lid','Locked alias',1),('222@s.whatsapp.net','Other title',0),
+          ('33@lid','Safe alias',0),('333@s.whatsapp.net','Safe primary',0),
+          ('44@lid','Already chosen on primary',0)",
+        )
+        .execute(&mut *c)
+        .unwrap();
+        sql_query("INSERT INTO lid_numbers(lid_jid,pn_jid) VALUES
+           ('11@lid','111@s.whatsapp.net'),('22@lid','222@s.whatsapp.net'),('33@lid','333@s.whatsapp.net'),('44@lid','444@s.whatsapp.net')").execute(&mut *c).unwrap();
+        sql_query("INSERT INTO favorites(jid,position) VALUES('444@s.whatsapp.net',0)")
+            .execute(&mut *c)
+            .unwrap();
+        drop(c);
+        assert_eq!(
+            store.favorite_candidates(None).unwrap(),
+            [(ChatId::from("333@s.whatsapp.net"), "Safe primary".into())]
+        );
+        assert!(
+            store
+                .favorite_candidates(Some("11@lid"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .favorite_candidates(Some("222@s.whatsapp.net"))
+                .unwrap()
+                .is_empty()
         );
     }
 

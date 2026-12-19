@@ -11,6 +11,13 @@ pub const EDIT_WINDOW_SECS: i64 = 15 * 60;
 pub const MAX_POLL_OPTIONS: usize = 12;
 pub const CHANNEL_PAGE_SIZE: u32 = 30;
 
+/// Bind picker reads and selections to the account that opened it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FavoriteScope {
+    pub owner: Arc<str>,
+    pub session: crate::backend::account_session::AccountSession,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactEntry {
     pub jid: ChatId,
@@ -263,6 +270,10 @@ pub enum FeatureCommand {
         chat_id: ChatId,
         member: bool,
     },
+    LoadFavoriteCandidates {
+        ticket: u64,
+        scope: FavoriteScope,
+    },
     LoadChatsById {
         chat_ids: Vec<ChatId>,
     },
@@ -271,6 +282,7 @@ pub enum FeatureCommand {
         message_id: Arc<str>,
     },
     SetFavorite {
+        picker_scope: Option<(u64, FavoriteScope)>,
         chat_id: ChatId,
         favorite: bool,
     },
@@ -478,6 +490,16 @@ pub enum FeatureEvent {
         chat_id: Result<Option<ChatId>, String>,
     },
     ListsLoaded(Vec<ChatList>),
+    FavoriteSelectionFinished {
+        ticket: u64,
+        scope: FavoriteScope,
+        applied: bool,
+    },
+    FavoriteCandidates {
+        ticket: u64,
+        scope: FavoriteScope,
+        rows: Option<Vec<(ChatId, String)>>,
+    },
     StatusPosted(StatusItem),
     ChannelPreviewed(ChannelPreview),
     ChannelFollowChanged {
