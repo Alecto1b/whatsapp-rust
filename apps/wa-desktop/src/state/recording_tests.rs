@@ -1,14 +1,18 @@
 use super::{CaptureAction, PauseTicket, VOICE_DRAFT_ID, VoiceState};
-use crate::backend::api::VoiceClip;
+use crate::backend::BackendHandle;
+use crate::backend::api::{FeatureCommand, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::capture::{ProcessLauncher, RawVoice, VoiceRecording, encode_draft};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine, wait_until};
 use crate::backend::test_support::temp_dir;
-use crate::model::{ChatId, MediaKind, MessageContent};
+use crate::model::{BackendCommand, ChatId, DemoMode, MediaKind, MessageContent};
 use crate::state::demo_seed::CHAT_RUST_CORE;
+use crate::state::shortcuts::from_event;
 use crate::state::{AppState, Message};
-use crate::views::test_support::demo_state;
+use crate::views::test_support::{demo_state, press};
+use iced::keyboard::Modifiers;
+use iced::keyboard::key::Named;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -80,6 +84,74 @@ impl Recorder {
             .filter(|entry| *entry == "pw-record")
             .count()
     }
+}
+
+#[test]
+fn ctrl_enter_only_pauses_voice_and_explicit_send_dispatches_the_same_draft() {
+    let dir = temp_dir("voice_pause_shortcut");
+    let mut live = recorder("voice_pause_shortcut");
+    let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("fake backend");
+    live.state.config.demo_mode = DemoMode::Live;
+    live.state.backend = Some(backend);
+    let chat = live.state.active_chat_id.clone().expect("fictional chat");
+    let initial_messages = live.state.messages.len();
+    let voice_sends = || {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                BackendCommand::Feature(command) => match *command {
+                    FeatureCommand::SendVoiceNote { chat_id, clip } => Some((chat_id, clip)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let shortcut = |live: &mut Recorder| {
+        let [key] = press(Named::Enter, Modifiers::CTRL);
+        let message = from_event(
+            key,
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("voice pause binding");
+        let _ = live.state.update(message);
+    };
+
+    shortcut(&mut live);
+    assert!(matches!(live.state.voice, VoiceState::Idle));
+    assert!(voice_sends().is_empty());
+
+    live.capture(CaptureAction::StartVoice);
+    assert!(live.state.is_recording_voice());
+    shortcut(&mut live);
+    let ticket = live.pausing();
+    shortcut(&mut live);
+    assert_eq!(live.pausing(), ticket);
+    assert!(voice_sends().is_empty());
+
+    let (raw, draft) = live.stopped(&dir, "shortcut-draft");
+    live.capture(CaptureAction::VoicePaused(ticket, Ok((raw, draft.clone()))));
+    for _ in 0..2 {
+        shortcut(&mut live);
+        assert!(
+            matches!(&live.state.voice, VoiceState::Paused { draft: held, .. } if held.path == draft.path)
+        );
+        assert!(draft.path.exists(), "the preview draft was not discarded");
+        assert!(voice_sends().is_empty());
+        assert_eq!(live.state.messages.len(), initial_messages);
+    }
+
+    // This is the action assigned to the recorder bar's explicit Send button.
+    live.capture(CaptureAction::SendVoice);
+    let sent = voice_sends();
+    let [(target, clip)] = sent.as_slice() else {
+        panic!("explicit Send should emit exactly one voice command");
+    };
+    assert_eq!(target, &chat);
+    assert_eq!(clip.path, draft.path);
+    assert!(matches!(live.state.voice, VoiceState::Idle));
+    shortcut(&mut live);
+    assert!(voice_sends().is_empty());
 }
 
 #[test]
