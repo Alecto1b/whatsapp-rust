@@ -67,9 +67,9 @@ use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AccountKind, AppConfig, AttachKind, AuthState, BackendCommand,
     BackendEvent, CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary,
     CommunitySummary, ComposerMode, Confirmation, DemoMode, MediaBadge, MediaDownloadState,
-    MemoryStats, MessageContent, NavTab, PairingTab, Popup, PresenceState, QuotedMessage,
-    ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem, StatusItem,
-    ThemeMode, UiMessage, avatar_color_index_for,
+    MemoryStats, MessageContent, MessagePageCursor, NavTab, PairingTab, Popup, PresenceState,
+    QuotedMessage, ReceiptStatus, RightDrawerMode, SendAs, SettingsPage, StarredMessageItem,
+    StatusItem, ThemeMode, UiMessage, avatar_color_index_for,
 };
 use crate::state::account::{AccountAction, AccountState};
 use crate::state::calls::{CallsMessage, CallsMode, CallsModel};
@@ -1670,7 +1670,7 @@ impl AppState {
 
         self.send_backend(BackendCommand::LoadMessages {
             chat_id: chat_id.clone(),
-            before_ts: None,
+            before: None,
             limit: ACTIVE_MESSAGE_WINDOW_LIMIT,
         });
         self.send_backend(BackendCommand::LoadChatDetails {
@@ -1714,16 +1714,13 @@ impl AppState {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
-        let oldest = self
-            .messages
-            .first()
-            .map(|msg| (Arc::clone(&msg.id), msg.timestamp));
+        let oldest = self.messages.first().map(MessagePageCursor::from);
 
         if let Some(store) = &self.demo_store {
-            let Some((_, oldest_ts)) = oldest else {
+            let Some(oldest) = oldest else {
                 return;
             };
-            let (older, has_more) = store.older_page(&chat_id, oldest_ts, OLDER_HISTORY_PAGE_SIZE);
+            let (older, has_more) = store.older_page(&chat_id, &oldest, OLDER_HISTORY_PAGE_SIZE);
             self.with_chat_window(|win| {
                 win.load_page(&chat_id, older, has_more, true);
             });
@@ -1736,15 +1733,15 @@ impl AppState {
         if self.has_more_local_messages {
             self.send_backend(BackendCommand::LoadMessages {
                 chat_id,
-                before_ts: oldest.map(|(_, ts)| ts),
+                before: oldest,
                 limit: OLDER_HISTORY_PAGE_SIZE,
             });
-        } else if let Some((oldest_msg_id, oldest_ts)) = oldest {
+        } else if let Some(oldest) = oldest {
             self.older_history_deadline = Some(Instant::now() + OLDER_HISTORY_TIMEOUT);
             self.send_backend(BackendCommand::FetchOlderHistory {
                 chat_id,
-                oldest_msg_id,
-                oldest_ts,
+                oldest_msg_id: oldest.message_id,
+                oldest_ts: oldest.timestamp,
                 count: OLDER_HISTORY_PAGE_SIZE as u32,
             });
         } else {

@@ -8,14 +8,14 @@ use super::recording::{CameraState, CaptureAction, VoiceState};
 use super::selection::{ForwardAction, SelectionAction};
 use super::shortcuts::Shortcut;
 use super::updates::UpdatesAction;
-use super::{AppState, Message, OLDER_HISTORY_TIMEOUT};
+use super::{AppState, Message, OLDER_HISTORY_PAGE_SIZE, OLDER_HISTORY_TIMEOUT};
 use crate::backend::BackendHandle;
 use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
-    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
-    ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
+    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent,
+    MessagePageCursor, PeerIdentity, ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::model::{AuthState, BackendCommand, BackendEvent, StatusItem};
 use std::path::PathBuf;
@@ -950,10 +950,12 @@ fn the_timeout_does_not_cut_short_a_page_loaded_from_local_storage() {
     let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
     state.backend = Some(backend);
 
+    let expected = MessagePageCursor::from(&state.messages[0]);
     let _ = state.update(Message::LoadOlderMessages);
     assert!(matches!(
         commands.try_recv(),
-        Ok(BackendCommand::LoadMessages { .. })
+        Ok(BackendCommand::LoadMessages { before: Some(cursor), limit, .. })
+            if cursor == expected && limit == OLDER_HISTORY_PAGE_SIZE
     ));
     state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT * 2);
 

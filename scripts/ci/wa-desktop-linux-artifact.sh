@@ -92,7 +92,7 @@ smoke() {
 }
 
 package() {
-    local sha target binary stage artifact_dir archive epoch script status
+    local sha target binary stage unpacked artifact_dir archive epoch script status
     sha=$(git rev-parse HEAD)
     [[ $sha == "${GITHUB_SHA:?}" ]] || {
         echo 'Checkout SHA differs from the workflow SHA.' >&2
@@ -117,17 +117,6 @@ package() {
     mkdir -m 700 "$stage" "$package_workspace/profile"
     install -m 0755 -- "$binary" "$stage/wa-desktop"
 
-    # Smoke the staged bytes, not a different binary. Bound startup and teardown.
-    if timeout --kill-after=5s 35s xvfb-run -a \
-        -s '-screen 0 1280x900x24 -nolisten tcp' \
-        bash "$script" smoke "$stage/wa-desktop" "$package_workspace/profile"; then
-        :
-    else
-        status=$?
-        printf 'Linux demo smoke failed (runner exit %s); no archive will be produced.\n' "$status" >&2
-        return "$status"
-    fi
-
     install -m 0644 -- Cargo.lock LICENSE "$stage/"
     {
         echo 'Direct ELF dependencies (graphics and desktop services may also load at runtime):'
@@ -148,12 +137,33 @@ package() {
             cargo --version
         } > BUILD-INFO.txt
     )
-    artifact_dir="$RUNNER_TEMP/wa-desktop-artifact"
-    mkdir -m 700 "$artifact_dir"
-    archive="$artifact_dir/wa-desktop-linux-x86_64.tar.gz"
+    archive="$package_workspace/wa-desktop-linux-x86_64.tar.gz"
     tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
         -czf "$archive" -C "$stage" \
         wa-desktop Cargo.lock LICENSE SHA256SUMS BUILD-INFO.txt NATIVE-LIBRARIES.txt
+
+    # Confirm the artifact's actual contents and executable mode before
+    # smoke-launching the extracted bytes with a fresh, isolated profile.
+    unpacked="$package_workspace/unpacked"
+    mkdir -m 700 "$unpacked"
+    tar -xzf "$archive" -C "$unpacked"
+    (cd "$unpacked" && sha256sum -c SHA256SUMS)
+    [[ -f $unpacked/wa-desktop && ! -L $unpacked/wa-desktop && -x $unpacked/wa-desktop ]]
+
+    # Bound startup and teardown.
+    if timeout --kill-after=5s 35s xvfb-run -a \
+        -s '-screen 0 1280x900x24 -nolisten tcp' \
+        bash "$script" smoke "$unpacked/wa-desktop" "$package_workspace/profile"; then
+        :
+    else
+        status=$?
+        printf 'Linux demo smoke failed (runner exit %s); no archive will be uploaded.\n' "$status" >&2
+        return "$status"
+    fi
+
+    artifact_dir="$RUNNER_TEMP/wa-desktop-artifact"
+    mkdir -m 700 "$artifact_dir"
+    mv -- "$archive" "$artifact_dir/"
 }
 
 case "${1:-}" in

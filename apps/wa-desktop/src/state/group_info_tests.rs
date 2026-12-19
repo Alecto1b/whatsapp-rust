@@ -183,3 +183,42 @@ fn live_invite_link_is_admin_only_and_fetched_from_the_server() {
         ]
     );
 }
+
+#[test]
+fn overlong_renamed_group_subject_stays_editable_until_corrected() {
+    for corrected_len in [99, 100] {
+        assert_renamed_group_subject_limit(corrected_len);
+    }
+}
+
+fn assert_renamed_group_subject_limit(corrected_len: usize) {
+    let label = format!("group-info-subject-limit-{corrected_len}");
+    let mut state = rust_core_info(&label);
+    let commands = live(&mut state, &format!("{label}-backend"));
+    controls(&mut state, true, false);
+    let corrected = "x".repeat(corrected_len);
+    let padded = format!("  {corrected}  ");
+    let overlong = format!("  {}  ", "x".repeat(101));
+    edit(&mut state, InfoField::Subject, &overlong);
+
+    assert!(group_commands(&commands).is_empty());
+    let draft = state
+        .groups
+        .editing
+        .as_ref()
+        .expect("the editor should remain");
+    assert_eq!(draft.field, InfoField::Subject);
+    assert_eq!(draft.draft, overlong);
+
+    group(&mut state, GroupAction::InfoDraft(padded));
+    group(&mut state, GroupAction::SaveInfo);
+    group(&mut state, GroupAction::SaveInfo);
+    assert_eq!(
+        group_commands(&commands),
+        [GroupCommand::SetSubject {
+            chat_id: ChatId::from(CHAT_RUST_CORE),
+            subject: corrected,
+        }]
+    );
+    assert!(state.groups.editing.is_none());
+}

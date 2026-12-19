@@ -1070,6 +1070,7 @@ fn formatted_text<'a>(mode: ThemeMode, body: &'a str) -> Element<'a, Message> {
         .map(|segment| match segment {
             Segment::Text(content, style) => span(content)
                 .font(segment_font(style))
+                .color_maybe(style.quoted.then_some(p.text_secondary))
                 .strikethrough(style.strike),
             Segment::Link(url, style) => span(url)
                 .font(segment_font(style))
@@ -1100,7 +1101,7 @@ fn segment_font(style: TextStyle) -> Font {
         } else {
             base.weight
         },
-        style: if style.italic {
+        style: if style.italic || style.quoted {
             font::Style::Italic
         } else {
             base.style
@@ -1942,5 +1943,230 @@ mod tests {
             }],
         });
         let _active = view(&state);
+    }
+
+    #[test]
+    fn equal_width_bullet_links_stay_clear_of_borderline_edited_timestamp() {
+        const RAW: &str = "- https://x.invalid";
+        const URL: &str = "https://x.invalid";
+        const CAP: f32 = 310.0;
+        const VIEWPORT: (f32, f32) = (360.0, 120.0);
+        const MODE: ThemeMode = ThemeMode::Light;
+
+        assert_eq!(
+            rich_text::parse(RAW),
+            vec![
+                Segment::Text("•\u{a0}", TextStyle::default()),
+                Segment::Link(URL, TextStyle::default()),
+            ]
+        );
+
+        let motion = Motion::new(Some(true));
+        let mut rendered_width: Option<f32> = None;
+        for from_me in [false, true] {
+            let quote = QuotedMessage {
+                message_id: Arc::from("fixture-original"),
+                sender_name: Arc::from("Fixture"),
+                sender_color_idx: 0,
+                // 43 characters give the edited fit rule only 2.2 px of leeway.
+                preview: "i".repeat(43),
+                media_badge: None,
+                sender_jid: None,
+                origin_chat: None,
+            };
+            let quote_room = quote_min_width(&quote, QuoteArt::None)
+                .min(CAP - DOCUMENT_BUBBLE_PADDING.left - DOCUMENT_BUBBLE_PADDING.right)
+                - 2.0 * DOCUMENT_TEXT_INSET;
+            let leeway = quote_room
+                - (RAW.chars().count() as f32 * MESSAGE_CHAR_WIDTH + INLINE_EDITED_META_WIDTH);
+            assert!(
+                (0.0..3.0).contains(&leeway),
+                "fixture no longer borderline: {leeway}"
+            );
+            assert!(fits_beside_time(RAW, true, quote_room));
+            assert!(
+                !fits_beside_time(RAW, true, quote_room - QUOTE_CHAR_WIDTH),
+                "one less quote character must cross the edited threshold"
+            );
+            let msg = UiMessage {
+                id: Arc::from("fixture-bullet"),
+                chat_id: ChatId::new("15550100106@s.whatsapp.net"),
+                sender_jid: Arc::from("15550100106@s.whatsapp.net"),
+                sender_name: Arc::from("Fixture"),
+                sender_color_idx: 0,
+                from_me,
+                timestamp: 1_770_000_000,
+                content: MessageContent::Text(RAW.into()),
+                receipt: ReceiptStatus::Delivered,
+                is_edited: true,
+                is_starred: false,
+                is_forwarded: false,
+                quoted: Some(quote),
+                reactions: Vec::new(),
+            };
+            let id = iced::widget::Id::new("bullet-link-fixture");
+            let widget = container(message_bubble(
+                MODE,
+                false,
+                &msg,
+                true,
+                CAP,
+                RowExtras {
+                    playback: NotePlayback {
+                        active: None,
+                        played: false,
+                        resume_ms: 0,
+                    },
+                    quote_art: QuoteArt::None,
+                    spinner_frame: 0,
+                    sender_photo: None,
+                    reactors: None,
+                    motion: &motion,
+                    quote_jumps: false,
+                },
+            ))
+            .id(id.clone());
+            let settings = iced::Settings {
+                default_font: theme::UI_FONT,
+                fonts: theme::UI_FONT_FILES.into_iter().map(Into::into).collect(),
+                ..iced::Settings::default()
+            };
+            let mut ui = iced_test::Simulator::with_size(settings, VIEWPORT, widget);
+            let bubble = ui.find(id).expect("bubble bounds").bounds();
+            if let Some(previous) = rendered_width {
+                assert!(
+                    (bubble.width - previous).abs() < 0.01,
+                    "direction changed bubble width"
+                );
+            } else {
+                rendered_width = Some(bubble.width);
+            }
+            let preview = ui
+                .find(msg.quoted.as_ref().unwrap().preview.as_str())
+                .expect("quoted preview")
+                .bounds();
+            let edited = ui.find("Edited").expect("edited status").bounds();
+            let clock = timefmt::hour_minute(timefmt::wall_clock(msg.timestamp));
+            let time = ui.find(clock.as_str()).expect("timestamp").bounds();
+            let scratch = crate::backend::test_support::temp_dir(if from_me {
+                "bullet-link-outgoing"
+            } else {
+                "bullet-link-incoming"
+            });
+            assert!(
+                ui.snapshot(&theme::iced_theme(MODE))
+                    .expect("render bubble")
+                    .matches_image(scratch.join("frame"))
+                    .expect("write temporary fixture")
+            );
+            let frame = std::fs::read_dir(&scratch)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().is_some_and(|ext| ext == "png"))
+                .expect("temporary fixture PNG");
+            let pixels = ::image::open(frame)
+                .expect("decode synthetic frame")
+                .to_rgba8();
+            std::fs::remove_dir_all(scratch).expect("remove temporary frame");
+            let scale = pixels.width() as f32 / VIEWPORT.0;
+            assert_eq!(scale, pixels.height() as f32 / VIEWPORT.1);
+
+            // Exclude the quote card above the text. Only this URL uses accent ink here.
+            let ink = |color: Color| {
+                let channels = [color.r, color.g, color.b];
+                pixels.enumerate_pixels().filter_map(move |(x, y, rgba)| {
+                    let (x, y) = ((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+                    (x >= bubble.x
+                        && x < bubble.x + bubble.width
+                        && y >= preview.y + preview.height + 6.0
+                        && y < bubble.y + bubble.height
+                        && channels
+                            .iter()
+                            .enumerate()
+                            .all(|(i, value)| (f32::from(rgba.0[i]) - *value * 255.0).abs() < 24.0))
+                    .then_some((x, y))
+                })
+            };
+            let extents = |points: Vec<(f32, f32)>| {
+                points.into_iter().fold(
+                    (
+                        f32::INFINITY,
+                        f32::INFINITY,
+                        f32::NEG_INFINITY,
+                        f32::NEG_INFINITY,
+                    ),
+                    |(left, top, right, bottom), (x, y)| {
+                        (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                    },
+                )
+            };
+            let link = extents(ink(palette(MODE).accent).collect());
+            assert!(
+                link.2 - link.0 > 30.0 && link.3 - link.1 > 3.0,
+                "URL text did not paint"
+            );
+            let marker = extents(
+                ink(palette(MODE).text_primary)
+                    .filter(|(x, y)| {
+                        *x < link.0 && *x < bubble.x + 22.0 && *y >= link.1 && *y <= link.3
+                    })
+                    .collect(),
+            );
+            assert!(marker.0.is_finite(), "no marker ink left of the URL");
+            let colors = palette(MODE);
+            let background = if from_me {
+                colors.bubble_outgoing
+            } else {
+                colors.bubble_incoming
+            };
+            // Both light-theme labels are translucent black on the solid bubble.
+            // Require near-neutral darkening, not a specific compositing formula.
+            let base_rgb = [background.r, background.g, background.b];
+            for bounds in [edited, time] {
+                assert!(
+                    bounds.x >= bubble.x
+                        && bounds.x + bounds.width <= bubble.x + bubble.width
+                        && bounds.y >= bubble.y
+                        && bounds.y + bounds.height <= bubble.y + bubble.height
+                        && bounds.x >= 0.0
+                        && bounds.x + bounds.width <= VIEWPORT.0
+                        && bounds.y >= 0.0
+                        && bounds.y + bounds.height <= VIEWPORT.1,
+                    "metadata must fit inside the visible bubble: {bounds:?}"
+                );
+                let dark_pixels = pixels
+                    .enumerate_pixels()
+                    .filter(|(x, y, rgba)| {
+                        let x = (*x as f32 + 0.5) / scale;
+                        let y = (*y as f32 + 0.5) / scale;
+                        let attenuation = std::array::from_fn::<_, 3, _>(|i| {
+                            f32::from(rgba.0[i]) / (base_rgb[i] * 255.0)
+                        });
+                        x >= bounds.x
+                            && x < bounds.x + bounds.width
+                            && y >= bounds.y
+                            && y < bounds.y + bounds.height
+                            && attenuation.iter().all(|ratio| {
+                                *ratio < 0.84 && (*ratio - attenuation[0]).abs() < 0.14
+                            })
+                    })
+                    .take(4)
+                    .count();
+                assert_eq!(
+                    dark_pixels, 4,
+                    "metadata has bounds but no label ink: {bounds:?}"
+                );
+            }
+            let meta_left = edited.x.min(time.x);
+            assert!(
+                marker.2.max(link.2) < meta_left,
+                "marker/link ink must clear the timestamp strip to its right (from_me={from_me})"
+            );
+            assert!(
+                link.1 < time.y + time.height && link.3 > time.y,
+                "this just-fitting edited timestamp must stay on the visible message line"
+            );
+        }
     }
 }

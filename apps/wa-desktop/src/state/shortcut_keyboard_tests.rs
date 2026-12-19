@@ -602,13 +602,15 @@ fn global_chat_search_respects_edit_focus_and_resumes_after_cancel() {
 fn assert_adjacent_chat_shortcut_respects_edit(
     key: &str,
     code: Code,
+    modifiers: Modifiers,
     shortcut: Shortcut,
     neighbor: usize,
 ) {
     use crate::backend::{BackendHandle, test_support::temp_dir};
     use crate::model::MessageContent;
 
-    let mut state = demo_state("keyboard-adjacent-chat-behind-edit");
+    let label = format!("keyboard-adjacent-chat-{code:?}-{:x}", modifiers.bits());
+    let mut state = demo_state(&label);
     let size = Size::new(1440.0, 900.0);
     let _ = state.update(Message::WindowResized(size.width, size.height));
     let chats: Vec<_> = state
@@ -634,7 +636,7 @@ fn assert_adjacent_chat_shortcut_respects_edit(
     let open = state.update(Message::Edit(EditAction::Open(target.clone())));
     state.type_edit(unsaved);
 
-    let dir = temp_dir("keyboard-adjacent-chat-commands");
+    let dir = temp_dir(&format!("{label}-commands"));
     let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("fake backend");
     state.backend = Some(backend);
 
@@ -647,14 +649,7 @@ fn assert_adjacent_chat_shortcut_respects_edit(
         &mut renderer,
     );
     apply_widget_tasks(&mut ui, &renderer, open);
-    let chord = || {
-        key_character(
-            key,
-            code,
-            Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
-            false,
-        )
-    };
+    let chord = || key_character(key, code, modifiers, false);
     let event = chord();
     let (statuses, messages) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
     assert!(
@@ -710,7 +705,8 @@ fn assert_adjacent_chat_shortcut_respects_edit(
     let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
     apply_widget_tasks(&mut ui, &renderer, cancel);
     let event = chord();
-    let (statuses, _) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+    let (statuses, messages) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+    assert!(messages.is_empty(), "the chord reached the composer");
     drop(ui);
     let mapped = from_event(event, statuses[0], iced::window::Id::unique());
     assert!(matches!(mapped, Some(Message::Shortcut(action)) if action == shortcut));
@@ -727,12 +723,205 @@ fn assert_adjacent_chat_shortcut_respects_edit(
 
 #[test]
 fn next_chat_shortcut_respects_edit() {
-    assert_adjacent_chat_shortcut_respects_edit("}", Code::BracketRight, Shortcut::NextChat, 2);
+    assert_adjacent_chat_shortcut_respects_edit(
+        "}",
+        Code::BracketRight,
+        Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+        Shortcut::NextChat,
+        2,
+    );
 }
 
 #[test]
 fn previous_chat_shortcut_respects_edit() {
-    assert_adjacent_chat_shortcut_respects_edit("{", Code::BracketLeft, Shortcut::PreviousChat, 0);
+    assert_adjacent_chat_shortcut_respects_edit(
+        "{",
+        Code::BracketLeft,
+        Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+        Shortcut::PreviousChat,
+        0,
+    );
+}
+
+#[test]
+fn ctrl_bracket_aliases_keep_unsaved_edit_and_navigate_from_the_composer() {
+    assert_adjacent_chat_shortcut_respects_edit(
+        "]",
+        Code::BracketRight,
+        Modifiers::CTRL,
+        Shortcut::NextChat,
+        2,
+    );
+    assert_adjacent_chat_shortcut_respects_edit(
+        "[",
+        Code::BracketLeft,
+        Modifiers::CTRL,
+        Shortcut::PreviousChat,
+        0,
+    );
+}
+
+#[test]
+fn plain_brackets_still_type_in_the_composer() {
+    let mut state = demo_state("keyboard-plain-brackets");
+    let active = state.active_chat_id.clone();
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut cache = user_interface::Cache::default();
+
+    for (key, code) in [("[", Code::BracketLeft), ("]", Code::BracketRight)] {
+        let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        ui.operate(&renderer, &mut focusable::focus(COMPOSER_ID.into()));
+        let event = key_character(key, code, Modifiers::empty(), true);
+        let (statuses, messages) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+        assert!(matches!(messages.as_slice(), [Message::ComposerAction(_)]));
+        assert!(from_event(event, statuses[0], iced::window::Id::unique()).is_none());
+        cache = ui.into_cache();
+        for message in messages {
+            let _ = state.update(message);
+        }
+    }
+
+    assert_eq!(state.composer.text(), "[]");
+    assert_eq!(state.active_chat_id, active);
+}
+
+fn voice_adjacent_fixture(label: &str) -> (crate::state::AppState, [crate::model::ChatId; 3]) {
+    let mut state = demo_state(label);
+    let ids: [_; 3] = state
+        .visible_chats()
+        .into_iter()
+        .filter(|chat| chat.unread_count == 0 && !chat.is_group)
+        .take(3)
+        .map(|chat| chat.id.clone())
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("the fixture needs two visible neighbors");
+    state.chats.retain(|chat| ids.contains(&chat.id));
+    state
+        .chats
+        .sort_by_key(|chat| ids.iter().position(|id| id == &chat.id));
+    let _ = state.update(Message::SelectChat(ids[1].clone()));
+    (state, ids)
+}
+
+#[test]
+fn adjacent_voice_draft_blocks_every_chat_navigation_binding_without_moving_focus() {
+    use crate::state::recording::VoiceState;
+
+    let (mut state, [_, active, _]) = voice_adjacent_fixture("adjacent-starting-voice");
+    state.type_draft("Ordinary unsent text");
+    state.voice = VoiceState::Starting {
+        chat_id: active.clone(),
+    };
+
+    let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+    let [next_tab] = press(Named::Tab, ctrl_alt);
+    let [previous_tab] = press(Named::Tab, ctrl_alt | Modifiers::SHIFT);
+    for (event, expected) in [
+        (
+            key_character("]", Code::BracketRight, Modifiers::CTRL, false),
+            Shortcut::NextChat,
+        ),
+        (
+            key_character("[", Code::BracketLeft, Modifiers::CTRL, false),
+            Shortcut::PreviousChat,
+        ),
+        (
+            key_character("}", Code::BracketRight, ctrl_alt | Modifiers::SHIFT, false),
+            Shortcut::NextChat,
+        ),
+        (
+            key_character("{", Code::BracketLeft, ctrl_alt | Modifiers::SHIFT, false),
+            Shortcut::PreviousChat,
+        ),
+        (next_tab, Shortcut::NextChat),
+        (previous_tab, Shortcut::PreviousChat),
+    ] {
+        let Some(Message::Shortcut(shortcut)) = from_event(
+            event,
+            iced::event::Status::Captured,
+            iced::window::Id::unique(),
+        ) else {
+            panic!("adjacent chat binding must still be mapped");
+        };
+        assert_eq!(shortcut, expected);
+        assert_eq!(state.handle_shortcut(shortcut).units(), 0);
+        assert_eq!(state.active_chat_id.as_ref(), Some(&active));
+        assert!(matches!(&state.voice, VoiceState::Starting { chat_id } if chat_id == &active));
+        assert_eq!(state.composer.text(), "Ordinary unsent text");
+        assert_eq!(
+            state.toast_error.as_deref(),
+            Some("Shortcut ignored to keep your voice draft.")
+        );
+    }
+}
+
+#[test]
+fn adjacent_voice_draft_only_hints_for_a_different_existing_neighbor() {
+    use crate::state::recording::VoiceState;
+
+    let (mut state, [_, _, last]) = voice_adjacent_fixture("adjacent-voice-at-boundary");
+    let _ = state.update(Message::SelectChat(last.clone()));
+    state.voice = VoiceState::Starting {
+        chat_id: last.clone(),
+    };
+
+    assert!(state.select_adjacent_chat(0).units() > 0);
+    assert!(state.toast_error.is_none());
+    assert_eq!(state.handle_shortcut(Shortcut::NextChat).units(), 0);
+    assert!(state.toast_error.is_none());
+    assert_eq!(state.active_chat_id.as_ref(), Some(&last));
+    assert!(matches!(&state.voice, VoiceState::Starting { chat_id } if chat_id == &last));
+}
+
+#[test]
+fn adjacent_voice_draft_does_not_replace_edit_behavior_or_an_existing_notice() {
+    use crate::state::edit_draft::EditDraft;
+    use crate::state::recording::VoiceState;
+
+    let (mut state, [_, active, _]) = voice_adjacent_fixture("adjacent-voice-and-edit");
+    state.voice = VoiceState::Starting {
+        chat_id: active.clone(),
+    };
+    state.edit_draft = Some(EditDraft::new(
+        active.clone(),
+        "synthetic-edit".into(),
+        "Synthetic text".into(),
+    ));
+
+    assert_eq!(state.handle_shortcut(Shortcut::NextChat).units(), 0);
+    assert!(state.toast_error.is_none());
+    assert!(state.edit_draft.is_some());
+    state.edit_draft = None;
+
+    state.toast_error = Some("Earlier notice".into());
+    assert_eq!(state.handle_shortcut(Shortcut::NextChat).units(), 0);
+    assert_eq!(state.toast_error.as_deref(), Some("Earlier notice"));
+    assert_eq!(state.active_chat_id.as_ref(), Some(&active));
+    assert!(matches!(&state.voice, VoiceState::Starting { chat_id } if chat_id == &active));
+}
+
+#[test]
+fn adjacent_voice_draft_guard_keeps_idle_and_post_send_encoding_navigation() {
+    use crate::state::recording::VoiceState;
+
+    for encoding in [false, true] {
+        let (mut state, [_, active, next]) = voice_adjacent_fixture("adjacent-voice-idle-encoding");
+        if encoding {
+            state.voice = VoiceState::Encoding { chat_id: active };
+        }
+
+        assert!(state.handle_shortcut(Shortcut::NextChat).units() > 0);
+        assert_eq!(state.active_chat_id.as_ref(), Some(&next));
+        assert_eq!(
+            matches!(&state.voice, VoiceState::Encoding { .. }),
+            encoding
+        );
+        assert!(state.toast_error.is_none());
+    }
 }
 
 #[test]

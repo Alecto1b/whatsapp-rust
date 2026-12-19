@@ -728,6 +728,22 @@ pub struct ChatSearchKey {
     pub generation: u64,
 }
 
+/// Exclusive page anchor in the same order as the local transcript index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePageCursor {
+    pub timestamp: i64,
+    pub message_id: Arc<str>,
+}
+
+impl From<&UiMessage> for MessagePageCursor {
+    fn from(message: &UiMessage) -> Self {
+        Self {
+            timestamp: message.timestamp,
+            message_id: Arc::clone(&message.id),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
@@ -748,7 +764,7 @@ pub enum BackendCommand {
     },
     LoadMessages {
         chat_id: ChatId,
-        before_ts: Option<i64>,
+        before: Option<MessagePageCursor>,
         limit: usize,
     },
     PreloadMessages {
