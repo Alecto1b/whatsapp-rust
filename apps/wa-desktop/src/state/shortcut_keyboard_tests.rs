@@ -886,12 +886,11 @@ fn adjacent_voice_draft_does_not_replace_edit_behavior_or_an_existing_notice() {
     state.voice = VoiceState::Starting {
         chat_id: active.clone(),
     };
-    state.edit_draft = Some(EditDraft {
-        chat_id: active.clone(),
-        message_id: "synthetic-edit".into(),
-        original: "Synthetic text".into(),
-        input: Default::default(),
-    });
+    state.edit_draft = Some(EditDraft::new(
+        active.clone(),
+        "synthetic-edit".into(),
+        "Synthetic text".into(),
+    ));
 
     assert_eq!(state.handle_shortcut(Shortcut::NextChat).units(), 0);
     assert!(state.toast_error.is_none());
