@@ -3,11 +3,12 @@ use super::seek_area::SeekArea;
 use super::{format_duration, medium_font};
 use crate::model::{MediaAttachment, MediaDownloadState, MediaKind, ThemeMode, UiMessage};
 use crate::state::Message;
-use crate::state::playback::{NotePlayback, PlaybackState, played_bars};
+use crate::state::playback::{NotePlayback, PlaybackRateClaim, PlaybackState, played_bars};
 use crate::state::recording::{CaptureAction, VOICE_DRAFT_ID};
 use crate::theme::{Icon, WaPalette, icon, layout, palette, styles, typography};
 use iced::widget::{button, column, container, row, space, stack, text};
 use iced::{Alignment, Color, Element, Length, Padding};
+use std::sync::Arc;
 
 pub(super) const BAR_STRIDE: f32 = layout::PTT_BAR_WIDTH + layout::PTT_BAR_GAP;
 pub(super) const BAR_COUNT: usize =
@@ -66,8 +67,8 @@ pub(super) fn voice_audio_card<'a>(
     .spacing(layout::PTT_PLAY_MARGIN)
     .align_y(Alignment::Center);
 
-    let slot = match playback {
-        Some(playback) if playback.playing => speed_pill(mode, playback),
+    let slot = match (playback, note.rate_claim) {
+        (Some(playback), Some(claim)) if playback.playing => speed_pill(mode, playback, claim),
         _ => avatar_with_badge(mode, msg.from_me, attachment.kind, accent),
     };
     let body = if msg.from_me {
@@ -212,7 +213,11 @@ fn dot<'a>(width: f32, height: f32, color: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn speed_pill<'a>(mode: ThemeMode, playback: &PlaybackState) -> Element<'a, Message> {
+fn speed_pill<'a>(
+    mode: ThemeMode,
+    playback: &PlaybackState,
+    claim: &Arc<PlaybackRateClaim>,
+) -> Element<'a, Message> {
     let pill = button(
         text(playback.speed.label())
             .size(layout::PTT_SPEED_PILL_TEXT)
@@ -222,7 +227,7 @@ fn speed_pill<'a>(mode: ThemeMode, playback: &PlaybackState) -> Element<'a, Mess
     .width(Length::Fixed(layout::PTT_SPEED_PILL_MIN_WIDTH))
     .padding(Padding::from([2.0, 5.0]))
     .style(styles::ptt_speed_pill(mode))
-    .on_press(Message::CyclePlaybackSpeed);
+    .on_press(Message::CyclePlaybackSpeed(Arc::clone(claim)));
     container(pill)
         .center_x(Length::Fixed(layout::PTT_AVATAR))
         .center_y(Length::Fixed(layout::PTT_AVATAR))

@@ -290,7 +290,12 @@ fn previewing_a_draft_keeps_the_position_of_the_paused_note() {
         panic!("expected a voice note");
     };
     attachment.local_path = Some(dir.join("note.ogg"));
+    live.state.account.voice_speed = PlaybackSpeed::X2;
     let _ = live.state.update(Message::TogglePlayback(Arc::from(NOTE)));
+    assert_eq!(
+        live.state.playback_of(NOTE).unwrap().speed,
+        PlaybackSpeed::X2
+    );
     let _ = live.state.update(Message::TogglePlayback(Arc::from(NOTE)));
     let _ = live
         .state
@@ -301,6 +306,15 @@ fn previewing_a_draft_keeps_the_position_of_the_paused_note() {
     live.capture(CaptureAction::ToggleDraftPlayback);
 
     assert_eq!(live.state.note_playback(NOTE).resume_ms, 21_000);
+    assert_eq!(
+        live.state.playback_of(VOICE_DRAFT_ID).unwrap().speed,
+        PlaybackSpeed::X1
+    );
+    let _ = live.state.update(Message::TogglePlayback(Arc::from(NOTE)));
+    assert_eq!(
+        live.state.playback_of(NOTE).unwrap().speed,
+        PlaybackSpeed::X2
+    );
 }
 
 #[test]

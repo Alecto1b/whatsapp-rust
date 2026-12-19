@@ -3,7 +3,9 @@ use super::view;
 use super::voice::{BAR_COUNT, BAR_STRIDE, FIRST_BAR_CENTER, note_accent, seek_fraction};
 use crate::backend::playback::PlaybackSpeed;
 use crate::backend::playback::fake::{FakeDecoder, engine};
-use crate::model::{ChatId, MessageContent, Popup, ThemeMode, UiMessage};
+use crate::model::{
+    ChatId, Confirmation, MediaDownloadState, MessageContent, Popup, ThemeMode, UiMessage,
+};
 use crate::state::demo_seed::CHAT_RUST_CORE;
 use crate::state::playback::{NotePlayback, PlaybackState, played_bars};
 use crate::state::selection::SelectionAction;
@@ -42,6 +44,21 @@ fn with_voice_note_on_screen(label: &str) -> AppState {
 
 fn with_voice_note(label: &str, playing: bool) -> AppState {
     let mut state = with_voice_note_on_screen(label);
+    if playing {
+        let note = state
+            .messages
+            .iter_mut()
+            .find(|message| message.id.as_ref() == VOICE)
+            .expect("voice note");
+        let MessageContent::Media { attachment, .. } = &mut note.content else {
+            panic!("expected voice note");
+        };
+        attachment.local_path = Some(PathBuf::from("synthetic-voice-view.ogg"));
+        attachment.download_state = MediaDownloadState::Ready;
+        let _ = state.update(Message::TogglePlayback(Arc::from(VOICE)));
+        state.playback.as_mut().expect("playback").position_ms = 12_400;
+        return state;
+    }
     state.playback = Some(PlaybackState {
         message_id: Arc::from(VOICE),
         chat_id: ChatId::from(CHAT_RUST_CORE),
@@ -50,7 +67,8 @@ fn with_voice_note(label: &str, playing: bool) -> AppState {
         position_ms: 12_400,
         duration_ms: 42_000,
         speed: PlaybackSpeed::X1,
-        playing,
+        playing: false,
+        ordinary_voice: true,
     });
     state
 }
@@ -73,15 +91,170 @@ fn a_playing_note_shows_elapsed_time_and_a_speed_pill_that_cycles() {
 }
 
 #[test]
+fn speed_pill_actions_collected_before_visibility_changes_are_ignored() {
+    let mut state = with_voice_note("voice_view_old_rate_action", true);
+    for (hide, restore) in [
+        (
+            Message::WindowFocusChanged(false),
+            Message::WindowFocusChanged(true),
+        ),
+        (
+            Message::RequestConfirm(Confirmation::Logout),
+            Message::CancelConfirm,
+        ),
+    ] {
+        let old = {
+            let mut ui =
+                Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), view(&state));
+            ui.click("1×").expect("old speed pill");
+            let mut messages = ui
+                .into_messages()
+                .filter(|message| matches!(message, Message::CyclePlaybackSpeed(_)));
+            let old = messages.next().expect("one rendered action");
+            assert!(messages.next().is_none());
+            old
+        };
+        let _ = state.update(hide);
+        assert!(state.note_playback(VOICE).rate_claim.is_none());
+        let _ = state.update(restore);
+        let _ = state.update(old);
+        assert_eq!(state.playback.as_ref().unwrap().speed, PlaybackSpeed::X1);
+    }
+
+    interact(&mut state, view, |ui| {
+        ui.click("1×").expect("fresh speed pill");
+    });
+    assert_eq!(state.playback.as_ref().unwrap().speed, PlaybackSpeed::X1_5);
+}
+
+fn active_voice_card(state: &AppState) -> iced::Element<'_, Message> {
+    let row = state
+        .messages
+        .iter()
+        .find(|m| m.id.as_ref() == VOICE)
+        .expect("synthetic note");
+    let MessageContent::Media { attachment, .. } = &row.content else {
+        panic!("expected voice note");
+    };
+    super::voice::voice_audio_card(ThemeMode::Dark, row, attachment, state.note_playback(VOICE))
+}
+
+fn held_speed_click(rotate: bool) {
+    use iced_test::Selector;
+    use iced_test::core::clipboard;
+    use iced_test::core::renderer::Headless;
+    use iced_test::core::widget::{Operation, operation};
+    use iced_test::futures::futures::executor::block_on;
+    use iced_test::runtime::{UserInterface, user_interface::Cache};
+
+    let label = if rotate {
+        "speed_hold_seek"
+    } else {
+        "speed_hold_same"
+    };
+    let mut state = with_voice_note(label, true);
+    let settings = iced::Settings::default();
+    let mut renderer = block_on(<iced::Renderer as Headless>::new(
+        settings.default_font,
+        settings.default_text_size,
+        Some("tiny-skia"),
+    ))
+    .expect("software renderer");
+    let bounds = iced::Size::new(500.0, 96.0);
+    let mut ui = UserInterface::build(
+        active_voice_card(&state),
+        bounds,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut find = Selector::find("1×");
+    ui.operate(&renderer, &mut operation::black_box(&mut find));
+    let operation::Outcome::Some(Some(label)) = find.finish() else {
+        panic!("speed label not rendered");
+    };
+    let center = label.visible_bounds().expect("visible speed pill").center();
+    let cursor = mouse::Cursor::Available(center);
+    let down = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let up = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let mut messages = Vec::new();
+    let (_, statuses) = ui.update(
+        &[down()],
+        cursor,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert_eq!(statuses, [iced::event::Status::Captured]);
+    assert!(messages.is_empty());
+    let cache = ui.into_cache();
+
+    let original = Arc::clone(state.note_playback(VOICE).rate_claim.expect("first lease"));
+    if rotate {
+        // A fake seek restarts this same local note, without removing its speed pill.
+        let _ = state.update(Message::SeekVoiceNote(Arc::from(VOICE), 0.5));
+    }
+    let current = state
+        .note_playback(VOICE)
+        .rate_claim
+        .expect("current lease");
+    assert_eq!(Arc::ptr_eq(&original, current), !rotate);
+
+    let mut ui = UserInterface::build(active_voice_card(&state), bounds, cache, &mut renderer);
+    let _ = ui.update(
+        &[up()],
+        cursor,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    let is_current = |batch: &[Message]| matches!(batch, [Message::CyclePlaybackSpeed(claim)] if Arc::ptr_eq(claim, current));
+    if rotate {
+        assert!(
+            messages.is_empty(),
+            "release alone cannot act on the new lease"
+        );
+    } else {
+        assert!(
+            is_current(&messages),
+            "ordinary rebuild must preserve a valid click"
+        );
+    }
+    messages.clear();
+    let _ = ui.update(
+        &[down(), up()],
+        cursor,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert!(
+        is_current(&messages),
+        "a fresh click must emit the current lease exactly once"
+    );
+}
+
+#[test]
+fn speed_pill_keeps_a_held_click_across_an_ordinary_rebuild() {
+    held_speed_click(false);
+}
+
+#[test]
+fn speed_pill_cancels_a_held_click_when_the_same_note_restarts() {
+    held_speed_click(true);
+}
+
+#[test]
 fn a_note_that_was_played_keeps_the_content_read_accent_while_idle() {
     let p = palette(ThemeMode::Dark);
     let idle_played = NotePlayback {
         active: None,
+        rate_claim: None,
         played: true,
         resume_ms: 0,
     };
     let unplayed = NotePlayback {
         active: None,
+        rate_claim: None,
         played: false,
         resume_ms: 0,
     };
