@@ -3,7 +3,9 @@
 use super::avatar::{AvatarSubject, avatar};
 use super::{FONT_MEDIUM, header_button};
 use crate::model::{ChatDetails, RightDrawerMode, ThemeMode};
-use crate::state::group_info::{GROUP_INFO_EDIT_ID, InfoEdit, InfoField, can_edit_info};
+use crate::state::group_info::{
+    GROUP_INFO_EDIT_ID, InfoEdit, InfoField, can_edit_info, checked_group_subject,
+};
 use crate::state::groups::GroupAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
@@ -35,11 +37,17 @@ fn edit_field<'a>(
     placeholder: &'static str,
 ) -> Element<'a, Message> {
     let p = palette(mode);
-    let empty_subject = edit.field == InfoField::Subject && edit.draft.trim().is_empty();
+    let error = match edit.field {
+        InfoField::Subject => checked_group_subject(&edit.draft).err(),
+        InfoField::Description => None,
+    };
+    let submit = error
+        .is_none()
+        .then_some(Message::Groups(GroupAction::SaveInfo));
     let input = text_input(placeholder, &edit.draft)
         .id(GROUP_INFO_EDIT_ID)
         .on_input(|draft| Message::Groups(GroupAction::InfoDraft(draft)))
-        .on_submit(Message::Groups(GroupAction::SaveInfo))
+        .on_submit_maybe(submit.clone())
         .size(match edit.field {
             InfoField::Subject => typography::HERO_NAME,
             InfoField::Description => typography::MESSAGE_BODY,
@@ -48,7 +56,7 @@ fn edit_field<'a>(
         .style(styles::search_input_borderless(mode));
     let save = header_button(Icon::CheckSingle, p.text_secondary)
         .style(styles::icon_button(mode))
-        .on_press_maybe((!empty_subject).then_some(Message::Groups(GroupAction::SaveInfo)));
+        .on_press_maybe(submit);
     let underline = container(space())
         .width(Length::Fill)
         .height(Length::Fixed(2.0))
@@ -56,8 +64,8 @@ fn edit_field<'a>(
             background: Some(iced::Background::Color(p.accent)),
             ..Default::default()
         });
-    let hint = empty_subject.then(|| {
-        text("Group subject can't be empty")
+    let hint = error.map(|error| {
+        text(error.hint())
             .size(typography::INFO_META)
             .color(p.danger)
     });

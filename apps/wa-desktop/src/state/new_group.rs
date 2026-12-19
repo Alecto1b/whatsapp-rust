@@ -1,4 +1,5 @@
 use super::demo_seed::DEMO_SELF_JID;
+use super::group_info::checked_group_subject;
 use super::groups::{MemberPicker, NewGroup, NewGroupStep, PickedMember};
 use super::open_chat::unlisted_chat;
 use super::{AppState, Message, sort_chats};
@@ -40,10 +41,13 @@ impl AppState {
         let Some(draft) = &mut self.groups.new_group else {
             return Task::none();
         };
-        let subject = draft.subject.trim().to_string();
-        if draft.creating || subject.is_empty() || draft.picker.picked.is_empty() {
+        if draft.creating || draft.picker.picked.is_empty() {
             return Task::none();
         }
+        let Ok(subject) = checked_group_subject(&draft.subject) else {
+            return Task::none();
+        };
+        let subject = subject.into_string();
         let members = draft.picker.picked.clone();
         if self.demo_store.is_some() {
             return self.create_demo_group(Arc::from(subject), members);
