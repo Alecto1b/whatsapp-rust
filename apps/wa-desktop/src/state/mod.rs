@@ -779,7 +779,8 @@ impl AppState {
         let show_archived = matches!(self.nav_tab, NavTab::Archived);
         let query = self.search_query.trim().to_lowercase();
 
-        self.chats
+        let mut chats: Vec<_> = self
+            .chats
             .iter()
             .filter(|chat| chat.is_archived == show_archived)
             .filter(|chat| show_archived || self.is_in_selected_list(&chat.id))
@@ -801,7 +802,33 @@ impl AppState {
                 chat.title.to_lowercase().contains(&query)
                     || chat.last_message_preview.to_lowercase().contains(&query)
             })
-            .collect()
+            .collect();
+
+        if self.nav_tab == NavTab::Chats
+            && self.chat_filter == ChatFilter::All
+            && self.library.selected_list.is_none()
+            && query.is_empty()
+        {
+            // Rank only this projection, never the canonical list used for paging.
+            // Use the parked snapshot, not the live composer: reopening a draft
+            // and editing it shouldn't move its row until leaving the chat.
+            chats.sort_by_key(|chat| {
+                if chat.is_pinned {
+                    0
+                } else if !chat.is_locked
+                    && self
+                        .chat_drafts
+                        .get(&chat.id)
+                        .is_some_and(|text| !text.trim().is_empty())
+                {
+                    1
+                } else {
+                    2
+                }
+            });
+        }
+
+        chats
     }
 
     /// Formats the active conversation header subtitle (typing/online/last seen/group members).
@@ -3460,3 +3487,6 @@ mod tests {
         assert!(grouped.iter().any(|g| !g.is_first_in_group));
     }
 }
+
+#[cfg(test)]
+mod parked_draft_order_tests;
