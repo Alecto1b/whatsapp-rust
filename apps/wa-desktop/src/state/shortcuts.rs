@@ -1,6 +1,7 @@
 //! WhatsApp Web's keyboard table (`WAWebKeyboardShortcuts`), where the default
 //! modifiers on Linux and Windows are Ctrl+Alt, plus the desktop wrapper's Ctrl window keys.
 
+use super::compose::{ComposeAction, ExpressionTab};
 use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
 use super::groups::GroupAction;
@@ -279,7 +280,15 @@ impl AppState {
             Shortcut::MuteChat => self.update(Message::ToggleMuteChat(chat_id)),
             Shortcut::PinChat => self.update(Message::TogglePinChat(chat_id)),
             Shortcut::MarkUnread => self.update(Message::ToggleMarkUnread(chat_id)),
-            Shortcut::EmojiPanel => self.update(Message::TogglePopup(Popup::EmojiPanel)),
+            Shortcut::EmojiPanel => {
+                if self.popup == Popup::EmojiPanel && self.expression_tab == ExpressionTab::Sticker
+                {
+                    self.handle_compose(ComposeAction::ShowExpressions(ExpressionTab::Emoji))
+                } else {
+                    self.expression_tab = ExpressionTab::Emoji;
+                    self.update(Message::TogglePopup(Popup::EmojiPanel))
+                }
+            }
             Shortcut::Attach => self.update(Message::TogglePopup(Popup::AttachMenu)),
             Shortcut::ChatInfo => {
                 self.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo))
