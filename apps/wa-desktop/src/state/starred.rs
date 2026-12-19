@@ -431,6 +431,62 @@ mod tests {
     }
 
     #[test]
+    fn an_ordinary_chat_refresh_cannot_authorize_a_starred_measurement() {
+        let label = "starred-unqualified-first-page";
+        let mut state = demo_state(label);
+        let (_, chat) = listed(&mut state);
+        // Geometry marker only. This fixture never carries or renders chat text.
+        let row = state
+            .starred_messages
+            .first_mut()
+            .expect("demo starred row");
+        row.message.id = Arc::from("fixture-starred-page-marker");
+        row.message.content = crate::model::MessageContent::Text(String::new());
+        row.message.quoted = None;
+        row.message.reactions.clear();
+        let marker = row.message.clone();
+        let target = Arc::clone(&marker.id);
+        let open = state
+            .starred_action(&state.starred_messages[0])
+            .expect("open synthetic marker");
+
+        state.demo_store = None;
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir(label)).expect("in-memory outbox");
+        state.backend = Some(backend);
+        let _ = state.update(open);
+        let BackendCommand::ResolveStarredChat { ticket, chat_id } =
+            commands.try_recv().expect("resolve synthetic chat")
+        else {
+            panic!("expected chat resolution");
+        };
+        assert_eq!(chat_id, chat.id);
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::StarredChatResolved {
+                ticket,
+                chat: Some(Box::new(chat.clone())),
+            },
+        )));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&chat.id));
+        assert!(state.quote_jump_row(target.as_ref()).is_some());
+        assert!(state.quote_measure_ticket_for_test().is_none());
+
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::MessagesLoaded {
+                chat_id: chat.id,
+                messages: vec![marker],
+                has_more_local: false,
+                prepend: false,
+            },
+        )));
+        assert!(state.messages.iter().any(|row| row.id == target));
+        assert!(
+            state.quote_measure_ticket_for_test().is_none(),
+            "ordinary refresh must not authorize a Starred measurement",
+        );
+    }
+
+    #[test]
     fn a_newly_locked_starred_target_cannot_resume_from_the_matching_page() {
         assert_starred_open_page("starred-lock-while-opening", true);
     }
