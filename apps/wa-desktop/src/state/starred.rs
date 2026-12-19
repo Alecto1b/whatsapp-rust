@@ -104,7 +104,7 @@ impl AppState {
         }))
     }
 
-    fn known_locked(&self, id: &ChatId) -> bool {
+    pub(super) fn known_locked(&self, id: &ChatId) -> bool {
         self.chats
             .iter()
             .find(|chat| &chat.id == id)
@@ -180,7 +180,7 @@ impl AppState {
             };
             self.unlisted_chat = Some(chat);
         }
-        self.open_at_message(target.chat, target.message);
+        self.open_at_starred_message(target.chat, target.message);
         operation::focus(COMPOSER_ID)
     }
 }

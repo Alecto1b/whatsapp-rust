@@ -2703,6 +2703,7 @@ impl AppState {
                 chats.extend(open_chat);
                 sort_chats(&mut chats);
                 self.chats = chats;
+                self.cancel_locked_starred_jump();
                 self.stop_locked_mini_voice();
                 self.archived_count = archived_count;
                 self.total_unread = total_unread;
@@ -2717,6 +2718,7 @@ impl AppState {
                 } else {
                     self.chats.push(incoming);
                 }
+                self.cancel_locked_starred_jump();
                 self.stop_locked_mini_voice();
                 sort_chats(&mut self.chats);
                 self.recompute_chat_counters();
