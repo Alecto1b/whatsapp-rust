@@ -311,6 +311,19 @@ def confirm(proc, xcall, window, size):
     require(client_size(xcall, window, proc.pid) == size, "QA client changed size")
 
 
+def focus_then_dismiss(proc, xcall, window, size):
+    # A mapped window is not necessarily the X server's keyboard-focus
+    # window, especially under bare Xvfb without a window manager. Winit
+    # routes keyboard input using its focused window, not the capture XID.
+    confirm(proc, xcall, window, size)
+    xcall(["xdotool", "windowfocus", "--sync", window])
+    confirm(proc, xcall, window, size)
+    focused = xcall(["xdotool", "getwindowfocus", "-f"]).decode("ascii").strip()
+    require(focused == window, "owned QA client did not receive X11 keyboard focus")
+    # Keep XID-targeted input and the private-display xcall; no fallback.
+    xcall(["xdotool", "key", "--window", window, "Escape"])
+
+
 def await_phase(proc, xcall, window, size, phase, *, consecutive=2, within=12):
     deadline = time.monotonic() + within
     streak = 0
@@ -349,8 +362,7 @@ def visual(binary, out, channels):
                     png, observed = await_phase(proc, xcall, window, size, color)
                     (out / f"viewer-{color}.png").write_bytes(png)
                     markers[color] = round((observed - started) * 1000)
-                confirm(proc, xcall, window, size)
-                xcall(["xdotool", "key", "--window", window, "Escape"])
+                focus_then_dismiss(proc, xcall, window, size)
                 restored, observed = await_phase(
                     proc, xcall, window, size, "chat-restored", consecutive=3, within=5,
                 )

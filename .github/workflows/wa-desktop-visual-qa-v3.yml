@@ -14,8 +14,8 @@ env:
   QA_REPO: Alecto1b/whatsapp-rust
   QA_BRANCH: atlas-wa-media-window-qa-v3
   QA_BASE_REF: feat-wa-desktop
-  QA_BASE_SHA: 2b9632e0083bf58e605ccbe0810c51479f57fb14
-  QA_SOURCE_ONLY_TREE: 851fe9a998cb00945891e0f8658ccd3b2955d41e
+  QA_BASE_SHA: 12e383ea747f22ca9aed510be532c62d547a1d99
+  QA_SOURCE_ONLY_TREE: 1f5e62520f8e38fc64b49fa632b965563ff5778b
   QA_SHA: ${{ github.sha }}
 
   QA_DRAFT_CHECK: |
