@@ -232,12 +232,21 @@ pub struct VideoRequest {
     pub start_ms: u64,
 }
 
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+enum PauseReadTrace {
+    Waiting(u64),
+    ReadWhilePaused,
+}
+
 struct Shared {
     stop: AtomicBool,
     clock: Mutex<VideoClock>,
     clock_changed: Condvar,
     child: Mutex<Option<Child>>,
     frame: Mutex<Option<VideoFrame>>,
+    #[cfg(test)]
+    pause_read_trace: Mutex<Option<std::sync::mpsc::SyncSender<PauseReadTrace>>>,
 }
 
 impl Shared {
@@ -248,6 +257,8 @@ impl Shared {
             clock_changed: Condvar::new(),
             child: Mutex::new(None),
             frame: Mutex::new(None),
+            #[cfg(test)]
+            pause_read_trace: Mutex::new(None),
         }
     }
 
@@ -599,7 +610,7 @@ fn wait_until_due(shared: &Shared, due_ms: u64) -> bool {
             return false;
         }
         let now_ms = clock.at(Instant::now());
-        if now_ms >= due_ms {
+        if clock.running && now_ms >= due_ms {
             return true;
         }
         clock = if clock.running {
@@ -610,6 +621,15 @@ fn wait_until_due(shared: &Shared, due_ms: u64) -> bool {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0
         } else {
+            #[cfg(test)]
+            if let Some(trace) = shared
+                .pause_read_trace
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            {
+                let _ = trace.try_send(PauseReadTrace::Waiting(due_ms));
+            }
             shared
                 .clock_changed
                 .wait(clock)
@@ -923,6 +943,94 @@ At least one output file must be specified
         assert_eq!(latest.rgba.as_ref(), [4; 16]);
         assert_eq!(latest.position_ms, frame_due_ms(0, 4, 25.0));
         assert!(shared.take_frame().is_none());
+    }
+
+    #[test]
+    fn already_due_frame_does_not_begin_a_new_read_after_pause() {
+        struct PausingRead<'a> {
+            shared: &'a Shared,
+            trace: std::sync::mpsc::SyncSender<PauseReadTrace>,
+            calls: usize,
+        }
+
+        impl Read for PausingRead<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    self.shared.update_clock(|_, now| VideoClock {
+                        position_ms: 80,
+                        anchor: now,
+                        running: false,
+                    });
+                    // This frame was authorized before Pause; do not drop it.
+                    assert_eq!(buf.len(), 16);
+                    buf.fill(0xca);
+                    return Ok(buf.len());
+                }
+                if !self.shared.clock().running {
+                    let _ = self.trace.try_send(PauseReadTrace::ReadWhilePaused);
+                }
+                Ok(0)
+            }
+        }
+
+        for resume in [true, false] {
+            let shared = Arc::new(Shared::new(0));
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
+            *shared.pause_read_trace.lock().unwrap() = Some(tx.clone());
+            let (senders, events) = channels(7);
+            let worker_shared = Arc::clone(&shared);
+            let worker = std::thread::spawn(move || {
+                let mut input = PausingRead {
+                    shared: &worker_shared,
+                    trace: tx,
+                    calls: 0,
+                };
+                let outcome = pump_frames(&mut input, (2, 2), 25.0, 0, &worker_shared, &senders);
+                let stopped = matches!(&outcome, Pumped::Stopped);
+                finish(outcome, &worker_shared, &senders);
+                (input.calls, stopped)
+            });
+
+            // The worker notifies exactly at the paused Condvar wait, or from
+            // a bad second Read. The observer avoids sleep-based races.
+            let gate = rx.recv_timeout(Duration::from_secs(5));
+            let in_flight_event = events.try_recv();
+            let in_flight_frame = shared.take_frame();
+            let event_before_release = events.try_recv();
+            if resume && matches!(&gate, Ok(PauseReadTrace::Waiting(40))) {
+                shared.update_clock(|clock, now| clock.resumed(80, now));
+            } else {
+                shared.request_stop();
+            }
+            // A failed resume must also wake any still-paused worker before we fail.
+            if !wait_until(|| worker.is_finished()) {
+                shared.request_stop();
+                if wait_until(|| worker.is_finished()) {
+                    let _ = worker.join();
+                }
+                panic!("frame worker failed to exit after release");
+            }
+            let (calls, stopped) = worker.join().unwrap();
+            assert_eq!(gate, Ok(PauseReadTrace::Waiting(40)));
+            assert!(matches!(
+                in_flight_event,
+                Some(VideoEvent::FrameReady { session: 7 })
+            ));
+            let frame = in_flight_frame.expect("the in-flight frame was lost");
+            assert_eq!(frame.position_ms, 0);
+            assert_eq!(frame.rgba.as_ref(), [0xca; 16]);
+            assert!(event_before_release.is_none(), "terminal event before release");
+            if resume {
+                assert_eq!(calls, 2);
+                assert!(!stopped);
+                assert!(matches!(events.try_recv(), Some(VideoEvent::Ended { session: 7 })));
+            } else {
+                assert_eq!(calls, 1);
+                assert!(stopped);
+            }
+            assert!(events.try_recv().is_none());
+        }
     }
 
     #[test]
