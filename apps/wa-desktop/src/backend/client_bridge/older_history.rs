@@ -1,5 +1,5 @@
 use super::BridgeContext;
-use crate::model::{BackendEvent, ChatId, UiMessage};
+use crate::model::{BackendEvent, ChatId, MessagePageCursor, UiMessage};
 use std::collections::HashMap;
 use std::time::Duration;
 use wacore::time::Instant;
@@ -26,7 +26,7 @@ pub(super) const fn history_sync_kind(sync_type: i32) -> HistorySyncKind {
 #[derive(Debug, Clone)]
 pub(super) struct PendingOlderHistory {
     pub chat_id: ChatId,
-    pub before_ts: i64,
+    pub before: MessagePageCursor,
     pub limit: usize,
     pub requested_at: Instant,
 }
@@ -81,13 +81,13 @@ impl BridgeContext {
         for pending in self.pending_older_history.resolve(session_id, touched) {
             let PendingOlderHistory {
                 chat_id,
-                before_ts,
+                before,
                 limit,
                 ..
             } = pending;
             let query_chat = chat_id.clone();
             let page = self
-                .with_store(move |store| store.query_messages(&query_chat, Some(before_ts), limit))
+                .with_store(move |store| store.query_messages_before(&query_chat, &before, limit))
                 .await;
             let (messages, has_more_local) = page.unwrap_or_else(|err| {
                 self.emit_error(err);
@@ -110,7 +110,10 @@ mod tests {
     fn request(chat: &str, requested_at: Instant) -> PendingOlderHistory {
         PendingOlderHistory {
             chat_id: ChatId::from(chat),
-            before_ts: 1_700_000_000,
+            before: MessagePageCursor {
+                timestamp: 1_700_000_000,
+                message_id: "fixture-anchor".into(),
+            },
             limit: 40,
             requested_at,
         }

@@ -2,8 +2,9 @@ use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::model::{
     AuthState, ChannelSummary, ChatDetails, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PollOptionView, PresenceState, QuotedMessage, ReactionSummary,
-    ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
+    MediaThumbItem, MessageContent, MessagePageCursor, PollOptionView, PresenceState,
+    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    avatar_color_index_for,
 };
 use chrono::Timelike;
 use std::collections::{HashMap, HashSet};
@@ -70,7 +71,7 @@ impl DemoStore {
     pub fn older_page(
         &self,
         chat_id: &ChatId,
-        before_ts: i64,
+        before: &MessagePageCursor,
         limit: usize,
     ) -> (Vec<UiMessage>, bool) {
         let Some(all) = self.messages_by_chat.get(chat_id) else {
@@ -78,7 +79,9 @@ impl DemoStore {
         };
         let older: Vec<UiMessage> = all
             .iter()
-            .filter(|m| m.timestamp < before_ts)
+            .filter(|m| {
+                (m.timestamp, m.id.as_ref()) < (before.timestamp, before.message_id.as_ref())
+            })
             .cloned()
             .collect();
         if older.len() <= limit {

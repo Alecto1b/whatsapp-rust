@@ -10,8 +10,8 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, STATUS_LIFETIME_SECS,
-    StatusItem, UiMessage, avatar_color_index_for,
+    MemoryStats, MessageContent, MessagePage, MessagePageCursor, PresenceState, ReceiptStatus,
+    STATUS_LIFETIME_SECS, StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -1212,16 +1212,18 @@ impl BridgeContext {
             }
             BackendCommand::LoadMessages {
                 chat_id,
-                before_ts,
+                before,
                 limit,
             } => {
-                if before_ts.is_none() {
+                let prepend = before.is_some();
+                if !prepend {
                     self.media_cache.clear_chat_previews(None);
                 }
                 let store = self.store.clone();
                 let cid = chat_id.clone();
-                match tokio::task::spawn_blocking(move || {
-                    store.query_messages(&cid, before_ts, limit)
+                match tokio::task::spawn_blocking(move || match before {
+                    Some(cursor) => store.query_messages_before(&cid, &cursor, limit),
+                    None => store.query_messages(&cid, None, limit),
                 })
                 .await
                 {
@@ -1230,7 +1232,7 @@ impl BridgeContext {
                             chat_id,
                             messages,
                             has_more_local,
-                            prepend: before_ts.is_some(),
+                            prepend,
                         });
                     }
                     Ok(Err(err)) => self.emit_error(err),
@@ -1287,7 +1289,10 @@ impl BridgeContext {
                     request_id.as_str().to_owned(),
                     PendingOlderHistory {
                         chat_id: chat_id.clone(),
-                        before_ts: oldest_ts,
+                        before: MessagePageCursor {
+                            timestamp: oldest_ts,
+                            message_id: Arc::clone(&oldest_msg_id),
+                        },
                         limit: count as usize,
                         requested_at: Instant::now(),
                     },
