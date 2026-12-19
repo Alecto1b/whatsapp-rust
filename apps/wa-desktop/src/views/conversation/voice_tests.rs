@@ -147,7 +147,11 @@ fn held_speed_click(rotate: bool) {
     use iced_test::futures::futures::executor::block_on;
     use iced_test::runtime::{UserInterface, user_interface::Cache};
 
-    let label = if rotate { "speed_hold_seek" } else { "speed_hold_same" };
+    let label = if rotate {
+        "speed_hold_seek"
+    } else {
+        "speed_hold_same"
+    };
     let mut state = with_voice_note(label, true);
     let settings = iced::Settings::default();
     let mut renderer = block_on(<iced::Renderer as Headless>::new(
@@ -189,7 +193,10 @@ fn held_speed_click(rotate: bool) {
         // A fake seek restarts this same local note, without removing its speed pill.
         let _ = state.update(Message::SeekVoiceNote(Arc::from(VOICE), 0.5));
     }
-    let current = state.note_playback(VOICE).rate_claim.expect("current lease");
+    let current = state
+        .note_playback(VOICE)
+        .rate_claim
+        .expect("current lease");
     assert_eq!(Arc::ptr_eq(&original, current), !rotate);
 
     let mut ui = UserInterface::build(active_voice_card(&state), bounds, cache, &mut renderer);
@@ -200,9 +207,7 @@ fn held_speed_click(rotate: bool) {
         &mut clipboard::Null,
         &mut messages,
     );
-    let is_current = |batch: &[Message]| {
-        matches!(batch, [Message::CyclePlaybackSpeed(claim)] if Arc::ptr_eq(claim, current))
-    };
+    let is_current = |batch: &[Message]| matches!(batch, [Message::CyclePlaybackSpeed(claim)] if Arc::ptr_eq(claim, current));
     if rotate {
         assert!(
             messages.is_empty(),
