@@ -773,3 +773,54 @@ fn adjacent_chat_shortcut_keeps_non_edit_popup_behavior() {
     assert_eq!(state.active_chat_id.as_ref(), Some(next));
     assert_eq!(state.popup, Popup::None);
 }
+
+fn emoji_panel_shortcut() -> Message {
+    let event = key_character("e", Code::KeyE, Modifiers::CTRL | Modifiers::ALT, false);
+    from_event(
+        event,
+        iced::event::Status::Captured,
+        iced::window::Id::unique(),
+    )
+    .expect("the Emoji shortcut works even with a focused input")
+}
+
+#[test]
+fn emoji_shortcut_selects_emoji_after_stickers_without_sending() {
+    use crate::model::Popup;
+    use crate::state::compose::ExpressionTab;
+    use crate::views::test_support::{interact, shows_label};
+
+    let mut state = demo_state("keyboard-emoji-after-stickers");
+    state.type_draft("Keep this draft");
+    let active = state.active_chat_id.clone();
+    let messages = state.messages.len();
+    for close_first in [true, false] {
+        let _ = state.update(Message::TogglePopup(Popup::EmojiPanel));
+        let _ = state.update(Message::Compose(ComposeAction::ShowExpressions(
+            ExpressionTab::Sticker,
+        )));
+        assert!(shows_label(&state, "Stickers"));
+        if close_first {
+            let _ = state.update(Message::EscapePressed);
+            // The composer button still reopens the last tab; only the key targets Emoji.
+            let _ = state.update(Message::TogglePopup(Popup::EmojiPanel));
+            assert!(shows_label(&state, "Stickers"));
+            interact(&mut state, crate::views::root, |ui| {
+                let _ = ui.simulate(press(Named::Escape, Modifiers::empty()));
+            });
+            assert_eq!(state.popup, Popup::None);
+        }
+
+        let _ = state.update(emoji_panel_shortcut());
+        assert_eq!(state.popup, Popup::EmojiPanel);
+        assert!(shows_label(&state, "Search emoji"));
+        assert!(shows_label(&state, "Smileys & People"));
+        assert!(!shows_label(&state, "Stickers"));
+        assert_eq!(state.composer.text(), "Keep this draft");
+        assert_eq!(state.active_chat_id, active);
+        assert_eq!(state.messages.len(), messages);
+
+        let _ = state.update(emoji_panel_shortcut());
+        assert_eq!(state.popup, Popup::None, "visible Emoji still toggles off");
+    }
+}
