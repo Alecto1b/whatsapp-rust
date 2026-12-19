@@ -26,6 +26,9 @@ enum Token<'a> {
     QuotePrefix {
         start: usize,
     },
+    BulletPrefix {
+        start: usize,
+    },
     Styled {
         start: usize,
         marker: char,
@@ -37,16 +40,17 @@ enum Token<'a> {
 impl Token<'_> {
     const fn start(self) -> usize {
         match self {
-            Self::Link { start, .. } | Self::QuotePrefix { start } | Self::Styled { start, .. } => {
-                start
-            }
+            Self::Link { start, .. }
+            | Self::QuotePrefix { start }
+            | Self::BulletPrefix { start }
+            | Self::Styled { start, .. } => start,
         }
     }
 
     const fn end(self) -> usize {
         match self {
             Self::Link { start, url } => start + url.len(),
-            Self::QuotePrefix { start } => start + 2,
+            Self::QuotePrefix { start } | Self::BulletPrefix { start } => start + 2,
             Self::Styled {
                 start,
                 inner,
@@ -58,14 +62,18 @@ impl Token<'_> {
 }
 
 pub fn parse(input: &str) -> Vec<Segment<'_>> {
+    parse_with_bullets(input, true)
+}
+
+fn parse_with_bullets(input: &str, bullets: bool) -> Vec<Segment<'_>> {
     let mut segments = Vec::new();
-    parse_styled(input, TextStyle::default(), true, &mut segments);
+    parse_styled(input, TextStyle::default(), true, bullets, &mut segments);
     segments
 }
 
-/// The text as read, with the formatting markers removed.
+/// Text snippets remove existing inline markers, but keep list prefixes as typed.
 pub fn plain(input: &str) -> String {
-    parse(input)
+    parse_with_bullets(input, false)
         .into_iter()
         .map(|segment| match segment {
             Segment::Text(content, _) | Segment::Link(content, _) => content,
@@ -77,10 +85,11 @@ fn parse_styled<'a>(
     mut input: &'a str,
     mut style: TextStyle,
     mut at_line_start: bool,
+    bullets: bool,
     segments: &mut Vec<Segment<'a>>,
 ) {
     while !input.is_empty() {
-        let Some(token) = next_token(input, at_line_start) else {
+        let Some(token) = next_token(input, at_line_start, bullets) else {
             push_text(input, &mut style, segments);
             break;
         };
@@ -91,6 +100,8 @@ fn parse_styled<'a>(
         match token {
             Token::Link { url, .. } => segments.push(Segment::Link(url, style)),
             Token::QuotePrefix { .. } => style.quoted = true,
+            // A non-breaking separator keeps the marker with its item on short wraps.
+            Token::BulletPrefix { .. } => segments.push(Segment::Text("•\u{a0}", style)),
             Token::Styled {
                 marker: '`', inner, ..
             } => {
@@ -102,7 +113,7 @@ fn parse_styled<'a>(
                 style.quoted = mono_style.quoted;
             }
             Token::Styled { marker, inner, .. } => {
-                parse_styled(inner, styled(style, marker), false, segments);
+                parse_styled(inner, styled(style, marker), false, false, segments);
             }
         }
 
@@ -149,19 +160,34 @@ const fn styled(style: TextStyle, marker: char) -> TextStyle {
     }
 }
 
-fn next_token(input: &str, at_line_start: bool) -> Option<Token<'_>> {
+fn next_token(input: &str, at_line_start: bool, bullets: bool) -> Option<Token<'_>> {
     input.char_indices().find_map(|(start, ch)| {
         let rest = &input[start..];
-        if ch == '>'
+        if matches!(ch, '>' | '-' | '*')
             && (input[..start].ends_with('\n') || (start == 0 && at_line_start))
-            && let Some(body) = rest.strip_prefix("> ")
-            && !body
-                .split_once('\n')
-                .map_or(body, |(line, _)| line)
-                .trim()
-                .is_empty()
         {
-            return Some(Token::QuotePrefix { start });
+            if ch == '>'
+                && let Some(body) = rest.strip_prefix("> ")
+                && !body
+                    .split_once('\n')
+                    .map_or(body, |(line, _)| line)
+                    .trim()
+                    .is_empty()
+            {
+                return Some(Token::QuotePrefix { start });
+            }
+            // Only the documented marker and one ASCII space before item text.
+            // Empty, indented, or multiply spaced prefixes remain literal.
+            if bullets
+                && matches!(ch, '-' | '*')
+                && rest.as_bytes().get(1) == Some(&b' ')
+                && rest[2..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| !ch.is_whitespace())
+            {
+                return Some(Token::BulletPrefix { start });
+            }
         }
         let boundary = input[..start]
             .chars()
@@ -460,5 +486,105 @@ mod tests {
         for plain_size in ["👍 ❤️", "👍 ok", "🎉🎉🎉🎉", "123", ""] {
             assert_eq!(large_emoji_size(plain_size), None, "{plain_size}");
         }
+    }
+
+    #[test]
+    fn message_bubble_renders_each_documented_bullet_at_a_physical_line_start() {
+        let input = "initial\n- Satu\r\n* 二\n\n- 🟢\n* final";
+        assert_eq!(
+            rendered(input),
+            "initial\n•\u{a0}Satu\r\n•\u{a0}二\n\n•\u{a0}🟢\n•\u{a0}final"
+        );
+
+        assert_eq!(rendered("* First"), "•\u{a0}First");
+        assert_eq!(rendered("- Last"), "•\u{a0}Last");
+    }
+
+    #[test]
+    fn bullet_items_keep_inline_text_styles_and_links() {
+        let bold = TextStyle {
+            bold: true,
+            ..PLAIN
+        };
+        let italic = TextStyle {
+            italic: true,
+            ..PLAIN
+        };
+        assert_eq!(
+            parse("* *Review* _later_ https://example.invalid"),
+            vec![
+                Segment::Text("•\u{a0}", PLAIN),
+                Segment::Text("Review", bold),
+                Segment::Text(" ", PLAIN),
+                Segment::Text("later", italic),
+                Segment::Text(" ", PLAIN),
+                Segment::Link("https://example.invalid", PLAIN),
+            ]
+        );
+        assert_eq!(plain("- *Review*\r\n* _later_"), "- Review\r\n* later");
+    }
+
+    #[test]
+    fn no_bullet_rendering_for_literal_or_undocumented_prefixes() {
+        for literal in [
+            "example - word",
+            "5 * 4",
+            "\\- escaped\n\\* escaped",
+            " - indented\n\t* indented",
+            "-word\n*word",
+            "-\n*",
+            "- \n* \r\nend",
+            "-\ttab",
+            "-  extra space\n* \ttab after the separator",
+            "1. numbered",
+            "– en dash",
+        ] {
+            assert_eq!(rendered(literal), literal, "{literal:?}");
+        }
+        assert_eq!(rendered("*bold*"), "bold");
+    }
+
+    #[test]
+    fn list_like_text_does_not_nest_in_quotes_or_monospace() {
+        let quoted = TextStyle {
+            quoted: true,
+            ..PLAIN
+        };
+        let mono = TextStyle {
+            mono: true,
+            ..PLAIN
+        };
+        assert_eq!(
+            parse("> - quoted\n* > literal"),
+            vec![
+                Segment::Text("- quoted", quoted),
+                Segment::Text("\n", PLAIN),
+                Segment::Text("•\u{a0}", PLAIN),
+                Segment::Text("> literal", PLAIN),
+            ]
+        );
+        assert_eq!(
+            parse("\x60\x60\x60\n- literal\n* literal\n\x60\x60\x60\n- item"),
+            vec![
+                Segment::Text("\n- literal\n* literal\n", mono),
+                Segment::Text("\n", PLAIN),
+                Segment::Text("•\u{a0}", PLAIN),
+                Segment::Text("item", PLAIN),
+            ]
+        );
+        assert_eq!(
+            parse("\x60* literal\x60"),
+            vec![Segment::Text("* literal", mono)]
+        );
+        assert_eq!(rendered("- * text"), "•\u{a0}* text");
+    }
+
+    fn rendered(input: &str) -> String {
+        parse(input)
+            .into_iter()
+            .map(|segment| match segment {
+                Segment::Text(content, _) | Segment::Link(content, _) => content,
+            })
+            .collect()
     }
 }

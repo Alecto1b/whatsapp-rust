@@ -186,11 +186,19 @@ fn live_invite_link_is_admin_only_and_fetched_from_the_server() {
 
 #[test]
 fn overlong_renamed_group_subject_stays_editable_until_corrected() {
-    let mut state = rust_core_info("group-info-subject-limit");
-    let commands = live(&mut state, "group-info-subject-limit-backend");
+    for corrected_len in [99, 100] {
+        assert_renamed_group_subject_limit(corrected_len);
+    }
+}
+
+fn assert_renamed_group_subject_limit(corrected_len: usize) {
+    let label = format!("group-info-subject-limit-{corrected_len}");
+    let mut state = rust_core_info(&label);
+    let commands = live(&mut state, &format!("{label}-backend"));
     controls(&mut state, true, false);
-    let corrected = "x".repeat(100);
-    let overlong = format!("{corrected}y");
+    let corrected = "x".repeat(corrected_len);
+    let padded = format!("  {corrected}  ");
+    let overlong = format!("  {}  ", "x".repeat(101));
     edit(&mut state, InfoField::Subject, &overlong);
 
     assert!(group_commands(&commands).is_empty());
@@ -202,7 +210,7 @@ fn overlong_renamed_group_subject_stays_editable_until_corrected() {
     assert_eq!(draft.field, InfoField::Subject);
     assert_eq!(draft.draft, overlong);
 
-    group(&mut state, GroupAction::InfoDraft(corrected.clone()));
+    group(&mut state, GroupAction::InfoDraft(padded));
     group(&mut state, GroupAction::SaveInfo);
     group(&mut state, GroupAction::SaveInfo);
     assert_eq!(

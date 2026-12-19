@@ -193,13 +193,21 @@ fn failed_create_lets_the_user_try_again() {
 
 #[test]
 fn overlong_new_group_subject_stays_editable_until_corrected() {
+    for corrected_len in [99, 100] {
+        assert_new_group_subject_limit(corrected_len);
+    }
+}
+
+fn assert_new_group_subject_limit(corrected_len: usize) {
     use super::GroupAction;
 
-    let mut state = demo_state_with("new-group-subject-limit", ThemeMode::Dark, false);
-    let commands = live(&mut state, "new-group-subject-limit-backend");
+    let label = format!("new-group-subject-limit-{corrected_len}");
+    let mut state = demo_state_with(&label, ThemeMode::Dark, false);
+    let commands = live(&mut state, &format!("{label}-backend"));
     let member = ChatId::from(CHAT_MAYA);
-    let corrected = "x".repeat(100);
-    let overlong = format!("{corrected}y");
+    let corrected = "x".repeat(corrected_len);
+    let padded = format!("  {corrected}  ");
+    let overlong = format!("  {}  ", "x".repeat(101));
     for action in [
         GroupAction::StartNewGroup,
         GroupAction::TogglePick(member.clone(), Arc::from("Maya Lin")),
@@ -221,7 +229,7 @@ fn overlong_new_group_subject_stays_editable_until_corrected() {
     assert!(!draft.creating);
 
     for action in [
-        GroupAction::SubjectChanged(corrected.clone()),
+        GroupAction::SubjectChanged(padded),
         GroupAction::Create,
         GroupAction::Create,
     ] {
