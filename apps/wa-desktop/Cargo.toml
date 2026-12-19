@@ -10,6 +10,7 @@ description = "RAM-efficient pure-Rust WhatsApp Web desktop client built on what
 [features]
 default = ["gpu"]
 gpu = ["iced/wgpu"]
+qa-media-window = []
 
 [dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
