@@ -88,6 +88,8 @@ pub enum Popup {
     MessageMenu(Arc<str>),
     ReactionPicker(Arc<str>),
     Reactions(Arc<str>),
+    /// An aggregate-only poll results inspector, scoped to this chat and message.
+    PollResults(ChatId, Arc<str>),
     ChatRowMenu(ChatId),
     ListFilter,
     ListChipMenu(Arc<str>),

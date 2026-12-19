@@ -897,8 +897,22 @@ impl AppState {
         items
     }
 
+    fn contains_poll_results_target(&self, chat_id: &ChatId, message_id: &str) -> bool {
+        self.active_chat_id.as_ref() == Some(chat_id)
+            && self.messages.iter().any(|message| {
+                &message.chat_id == chat_id
+                    && message.id.as_ref() == message_id
+                    && matches!(message.content, MessageContent::Poll { .. })
+            })
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
+        if let Popup::PollResults(chat, id) = &self.popup
+            && !self.contains_poll_results_target(chat, id.as_ref())
+        {
+            self.popup = Popup::None;
+        }
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
             self.take_timeline_snap(),
@@ -964,6 +978,12 @@ impl AppState {
                 return iced::widget::operation::focus(COMPOSER_ID);
             }
             Message::TogglePopup(popup) => {
+                if let Popup::PollResults(chat, id) = &popup
+                    && (self.selection.is_some()
+                        || !self.contains_poll_results_target(chat, id.as_ref()))
+                {
+                    return Task::none();
+                }
                 self.popup = if self.popup == popup {
                     Popup::None
                 } else {
