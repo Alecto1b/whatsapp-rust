@@ -27,6 +27,8 @@ pub(crate) use poll_order::poll_option_id;
 pub const POLL_QUESTION_ID: &str = "poll-question";
 pub const EVENT_NAME_ID: &str = "event-name";
 pub const CONTACT_SEARCH_ID: &str = "contact-picker-search";
+const MAX_EVENT_DESCRIPTION_CHARS: usize = 2_048;
+const EVENT_DESCRIPTION_LIMIT_ERROR: &str = "Event descriptions can have up to 2,048 characters";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExpressionTab {
@@ -111,14 +113,20 @@ impl EventDraft {
                 Some(end)
             }
         };
-        let optional = |value: &str| {
-            let value = value.trim();
-            (!value.is_empty()).then(|| value.to_string())
-        };
+        let description = self.description.trim();
+        // Like other local composer limits, count Unicode scalar values.
+        if description
+            .chars()
+            .nth(MAX_EVENT_DESCRIPTION_CHARS)
+            .is_some()
+        {
+            return Err(invalid(EVENT_DESCRIPTION_LIMIT_ERROR));
+        }
+        let present = |value: &str| (!value.is_empty()).then(|| value.to_string());
         Ok(EventRequest {
             name: name.to_string(),
-            description: optional(&self.description),
-            location: optional(&self.location),
+            description: present(description),
+            location: present(self.location.trim()),
             start_ts,
             end_ts,
         })
@@ -528,6 +536,7 @@ impl AppState {
             });
             if queued {
                 self.drafts.event = None;
+                self.clear_event_description_limit_toast();
             } else {
                 let hint = "Couldn't queue the event. Your draft is still here.";
                 self.toast_error = Some(hint.into());
@@ -536,7 +545,15 @@ impl AppState {
         }
         self.drafts.event = None;
         let content = MessageContent::Unsupported(event_label(&event.name));
-        self.deliver_demo(chat_id, content, false);
+        if self.deliver_demo(chat_id, content, false).is_some() {
+            self.clear_event_description_limit_toast();
+        }
+    }
+
+    fn clear_event_description_limit_toast(&mut self) {
+        let _ = self.toast_error.take_if(|toast| {
+            *toast == AppError::Send(EVENT_DESCRIPTION_LIMIT_ERROR.to_owned()).to_string()
+        });
     }
 
     fn send_contacts(&mut self) {
