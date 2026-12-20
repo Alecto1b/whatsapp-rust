@@ -1371,13 +1371,41 @@ impl BridgeContext {
                     }
                 }
             }
-            BackendCommand::LoadStarredMessages => {
+            BackendCommand::LoadStarredMessages { ticket } => {
                 let store = self.store.clone();
                 match tokio::task::spawn_blocking(move || store.query_starred_messages()).await {
-                    Ok(Ok(items)) => self.emit(BackendEvent::StarredMessagesLoaded(items)),
+                    Ok(Ok(items)) => {
+                        self.emit(BackendEvent::StarredMessagesLoaded { ticket, items })
+                    }
                     Ok(Err(err)) => self.emit_error(err),
                     Err(err) => self.emit_error(AppError::Backend(err.to_string())),
                 }
+            }
+            BackendCommand::ResolveStarredChat { ticket, chat_id } => {
+                // A global Starred result need not belong to the currently filtered sidebar.
+                let store = self.store.clone();
+                let chat = tokio::task::spawn_blocking(move || store.get_chat_summary(&chat_id))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .filter(|chat| !chat.is_locked)
+                    .map(Box::new);
+                self.emit(BackendEvent::StarredChatResolved { ticket, chat });
+            }
+            BackendCommand::LoadStarredFirstPage { ticket, chat_id } => {
+                self.media_cache.clear_chat_previews(None);
+                let cid = chat_id.clone();
+                let outcome = self
+                    .with_store(move |store| {
+                        store.query_messages(&cid, None, ACTIVE_MESSAGE_WINDOW_LIMIT)
+                    })
+                    .await;
+                self.emit(BackendEvent::StarredFirstPageLoaded {
+                    ticket,
+                    chat_id,
+                    outcome,
+                });
             }
             BackendCommand::LoadChannels => {
                 let store = self.store.clone();

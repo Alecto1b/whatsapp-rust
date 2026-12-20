@@ -34,7 +34,7 @@ impl super::AppState {
         self.active_status_id = None;
         self.channels.clear();
         self.communities.clear();
-        self.starred_messages.clear();
+        self.invalidate_starred();
         self.library = Library::default();
         self.groups = super::groups::Groups::default();
         self.profile_name_draft.clear();
