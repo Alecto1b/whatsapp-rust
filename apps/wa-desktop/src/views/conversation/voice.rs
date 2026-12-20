@@ -1,3 +1,5 @@
+mod scoped_speed;
+
 use super::super::avatar::{AvatarSubject, avatar};
 use super::seek_area::SeekArea;
 use super::{format_duration, medium_font};
@@ -228,7 +230,7 @@ fn speed_pill<'a>(
     .padding(Padding::from([2.0, 5.0]))
     .style(styles::ptt_speed_pill(mode))
     .on_press(Message::CyclePlaybackSpeed(Arc::clone(claim)));
-    container(pill)
+    container(scoped_speed::scope(claim, pill.into()))
         .center_x(Length::Fixed(layout::PTT_AVATAR))
         .center_y(Length::Fixed(layout::PTT_AVATAR))
         .into()
