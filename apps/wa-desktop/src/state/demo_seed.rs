@@ -2,8 +2,9 @@ use crate::backend::inline_thumbnail::InlineThumbnail;
 use crate::model::{
     AuthState, ChannelSummary, ChatDetails, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PollOptionView, PresenceState, QuotedMessage, ReactionSummary,
-    ReceiptStatus, StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
+    MediaThumbItem, MessageContent, MessagePageCursor, PollOptionView, PresenceState,
+    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    avatar_color_index_for,
 };
 use chrono::Timelike;
 use std::collections::{HashMap, HashSet};
@@ -60,32 +61,37 @@ impl DemoStore {
         let Some(all) = self.messages_by_chat.get(chat_id) else {
             return (Vec::new(), false);
         };
-        if all.len() <= DEMO_INITIAL_PAGE_SIZE {
-            return (all.clone(), false);
-        }
-        let start = all.len() - DEMO_INITIAL_PAGE_SIZE;
-        (all[start..].to_vec(), true)
+        Self::newest_page(all.iter(), DEMO_INITIAL_PAGE_SIZE)
     }
 
     pub fn older_page(
         &self,
         chat_id: &ChatId,
-        before_ts: i64,
+        before: &MessagePageCursor,
         limit: usize,
     ) -> (Vec<UiMessage>, bool) {
         let Some(all) = self.messages_by_chat.get(chat_id) else {
             return (Vec::new(), false);
         };
-        let older: Vec<UiMessage> = all
-            .iter()
-            .filter(|m| m.timestamp < before_ts)
-            .cloned()
-            .collect();
-        if older.len() <= limit {
-            return (older, false);
-        }
-        let start = older.len() - limit;
-        (older[start..].to_vec(), true)
+        let eligible = all.iter().filter(|message| {
+            (message.timestamp, message.id.as_ref())
+                < (before.timestamp, before.message_id.as_ref())
+        });
+        Self::newest_page(eligible, limit)
+    }
+
+    fn newest_page<'a>(
+        rows: impl Iterator<Item = &'a UiMessage>,
+        limit: usize,
+    ) -> (Vec<UiMessage>, bool) {
+        let mut ordered: Vec<_> = rows.collect();
+        // Cut pages in the same order as the cursor, not the seed/append order.
+        ordered.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
+        let start = ordered.len().saturating_sub(limit);
+        (
+            ordered.into_iter().skip(start).cloned().collect(),
+            start > 0,
+        )
     }
 
     pub fn search_in_chat(&self, chat_id: &ChatId, query: &str, limit: usize) -> Vec<UiMessage> {
@@ -2178,5 +2184,66 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
             text.to_lowercase().contains(needle_lower)
         }
         MessageContent::Revoked | MessageContent::Withheld(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shuffled_history() -> (DemoStore, ChatId) {
+        let chat_id = ChatId::from(CHAT_RUST_CORE);
+        let message = |id: &str, timestamp| {
+            text_msg(
+                &chat_id,
+                id,
+                DEMO_SELF_JID,
+                DEMO_SELF_NAME,
+                true,
+                timestamp,
+                id,
+                ReceiptStatus::Read,
+            )
+        };
+        let mut history = vec![message("same-b", 100), message("same-c", 100)];
+        history.extend((0..18).map(|offset| message(&format!("later-{offset:02}"), 101 + offset)));
+        history.push(message("same-a", 100));
+        (
+            DemoStore {
+                messages_by_chat: HashMap::from([(chat_id.clone(), history)]),
+                details_by_chat: HashMap::new(),
+                next_msg_seq: 0,
+                qr_refresh_nonce: 0,
+                multi_select_polls: HashSet::new(),
+            },
+            chat_id,
+        )
+    }
+
+    #[test]
+    fn shuffled_demo_history_cuts_the_initial_page_in_cursor_order() {
+        let (store, chat_id) = shuffled_history();
+        let (page, has_more) = store.initial_page(&chat_id);
+        assert!(has_more);
+        assert_eq!(page.len(), DEMO_INITIAL_PAGE_SIZE);
+        assert_eq!(page.first().unwrap().id.as_ref(), "later-00");
+        assert_eq!(page.last().unwrap().id.as_ref(), "later-17");
+    }
+
+    #[test]
+    fn shuffled_demo_history_paginates_every_tied_message_without_gaps() {
+        let (store, chat_id) = shuffled_history();
+        let mut before = MessagePageCursor {
+            timestamp: 101,
+            message_id: "later-00".into(),
+        };
+        for expected in ["same-c", "same-b", "same-a"] {
+            let (page, has_more) = store.older_page(&chat_id, &before, 1);
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].id.as_ref(), expected);
+            assert_eq!(has_more, expected != "same-a");
+            before = MessagePageCursor::from(&page[0]);
+        }
+        assert_eq!(store.older_page(&chat_id, &before, 1).0.len(), 0);
     }
 }

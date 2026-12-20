@@ -3,8 +3,8 @@ use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState, QuotedMessage,
-    ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    MediaThumbItem, MessageContent, MessagePageCursor, PeerIdentity, PollOptionView, PresenceState,
+    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
     avatar_color_index_for,
 };
 use diesel::connection::SimpleConnection;
@@ -1019,39 +1019,80 @@ impl UiCacheStore {
         before_ts: Option<i64>,
         limit: usize,
     ) -> Result<(Vec<UiMessage>, bool), crate::model::AppError> {
+        self.query_message_page(chat_id, before_ts, None, limit)
+    }
+
+    pub(super) fn query_messages_before(
+        &self,
+        chat_id: &ChatId,
+        before: &MessagePageCursor,
+        limit: usize,
+    ) -> Result<(Vec<UiMessage>, bool), crate::model::AppError> {
+        self.query_message_page(
+            chat_id,
+            Some(before.timestamp),
+            Some(before.message_id.as_ref()),
+            limit,
+        )
+    }
+
+    fn query_message_page(
+        &self,
+        chat_id: &ChatId,
+        before_ts: Option<i64>,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<UiMessage>, bool), crate::model::AppError> {
         let mut conn = self.conn()?;
         let effective_limit = limit.max(1);
         let fetch_limit = (effective_limit + 1) as i64;
 
-        let mut rows: Vec<MessageRow> = if let Some(cursor_ts) = before_ts {
-            sql_query(
-                "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
+        let mut rows: Vec<MessageRow> =
+            if let (Some(cursor_ts), Some(cursor_id)) = (before_ts, before_id) {
+                // The ID breaks timestamp ties at the page cut, matching the composite index order.
+                sql_query(
+                    "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
+                        content_kind, body_text, content_json, receipt, is_edited,
+                        is_starred, is_forwarded, quoted_json
+                 FROM messages
+                 WHERE chat_jid = ?1 AND (timestamp, id) < (?2, ?3)
+                 ORDER BY timestamp DESC, id DESC
+                 LIMIT ?4",
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(cursor_ts)
+                .bind::<Text, _>(cursor_id)
+                .bind::<BigInt, _>(fetch_limit)
+                .load(&mut conn)
+            } else if let Some(cursor_ts) = before_ts {
+                sql_query(
+                    "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
                         content_kind, body_text, content_json, receipt, is_edited,
                         is_starred, is_forwarded, quoted_json
                  FROM messages
                  WHERE chat_jid = ?1 AND timestamp < ?2
                  ORDER BY timestamp DESC, id DESC
                  LIMIT ?3",
-            )
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<BigInt, _>(cursor_ts)
-            .bind::<BigInt, _>(fetch_limit)
-            .load(&mut conn)
-        } else {
-            sql_query(
-                "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(cursor_ts)
+                .bind::<BigInt, _>(fetch_limit)
+                .load(&mut conn)
+            } else {
+                sql_query(
+                    "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
                         content_kind, body_text, content_json, receipt, is_edited,
                         is_starred, is_forwarded, quoted_json
                  FROM messages
                  WHERE chat_jid = ?1
                  ORDER BY timestamp DESC, id DESC
                  LIMIT ?2",
-            )
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<BigInt, _>(fetch_limit)
-            .load(&mut conn)
-        }
-        .map_err(|e| crate::model::AppError::Database(format!("query_messages: {e}")))?;
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(fetch_limit)
+                .load(&mut conn)
+            }
+            .map_err(|e| crate::model::AppError::Database(format!("query_messages: {e}")))?;
 
         let has_more = rows.len() > effective_limit;
         if has_more {
@@ -1527,6 +1568,8 @@ impl UiCacheStore {
         Ok(())
     }
 
+    // Seed legacy cache rows only. A live confirmation needs a connection receipt.
+    #[cfg(test)]
     pub fn update_chat_blocked(
         &self,
         chat_id: &ChatId,
@@ -3709,6 +3752,102 @@ mod tests {
             .unwrap();
         assert_eq!(searched.chats.len(), 1);
         assert_eq!(searched.chats[0].title.as_ref(), "Alice Smith");
+    }
+
+    #[test]
+    fn reopening_preserves_every_message_across_a_same_timestamp_page_boundary() {
+        let dir = crate::backend::test_support::temp_dir("same-timestamp-paging");
+        let path = dir.join("ui_cache.db");
+        let chat = ChatId::new("15550002011@s.whatsapp.net");
+        let control = ChatId::new("15550002012@s.whatsapp.net");
+
+        {
+            let store = UiCacheStore::open(&path).unwrap();
+            for (id, stamp) in [
+                ("same-b", 100),
+                ("after", 101),
+                ("before", 99),
+                ("same-c", 100),
+                ("same-a", 100),
+                ("same-b", 100),
+            ] {
+                store
+                    .upsert_message(&sample_msg(chat.as_str(), id, stamp, false, id), true)
+                    .unwrap();
+            }
+            store
+                .upsert_message(
+                    &sample_msg(control.as_str(), "same-b", 100, false, "control"),
+                    true,
+                )
+                .unwrap();
+            let mut conn = store.conn().unwrap();
+            let aborted = conn.immediate_transaction::<(), _, _>(|conn| {
+                upsert_message_row_tx(
+                    conn,
+                    &sample_msg(chat.as_str(), "aborted", 102, false, "rolled back"),
+                    None,
+                )?;
+                Err(diesel::result::Error::RollbackTransaction)
+            });
+            assert!(matches!(
+                aborted,
+                Err(diesel::result::Error::RollbackTransaction)
+            ));
+        }
+
+        let store = UiCacheStore::open(&path).unwrap();
+        assert_eq!(
+            store.get_chat_summary(&chat).unwrap().unwrap().unread_count,
+            5
+        );
+        let ids = |page: Vec<UiMessage>| page.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        let (all, more) = store.query_messages(&chat, None, 8).unwrap();
+        assert!(!more);
+        let persisted = ids(all);
+        assert_eq!(
+            persisted.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            ["before", "same-a", "same-b", "same-c", "after"]
+        );
+
+        let (control_rows, more) = store.query_messages(&control, None, 2).unwrap();
+        assert!(!more);
+        assert_eq!(control_rows.len(), 1);
+        assert_eq!(control_rows[0].id.as_ref(), "same-b");
+        assert_eq!(
+            control_rows[0].content,
+            MessageContent::Text("control".into())
+        );
+
+        let (newest, more) = store.query_messages(&chat, None, 2).unwrap();
+        assert!(more);
+        assert_eq!(newest.len(), 2);
+        let (legacy, legacy_more) = store.query_messages(&chat, Some(100), 2).unwrap();
+        assert!(!legacy_more);
+        assert_eq!(ids(legacy), [Arc::<str>::from("before")]);
+        let mut before = MessagePageCursor::from(&newest[0]);
+        let mut pages = ids(newest);
+        let mut exhausted = false;
+        for _ in 0..4 {
+            let (page, more) = store.query_messages_before(&chat, &before, 2).unwrap();
+            assert!(page.len() <= 2);
+            if let Some(next) = page.first() {
+                before = MessagePageCursor::from(next);
+            }
+            pages.splice(..0, ids(page));
+            if !more {
+                exhausted = true;
+                break;
+            }
+        }
+        assert!(
+            exhausted,
+            "the tiny probe should never use unbounded paging"
+        );
+        assert_eq!(
+            pages, persisted,
+            "paging skipped persisted rows at a tied timestamp"
+        );
     }
 
     #[test]

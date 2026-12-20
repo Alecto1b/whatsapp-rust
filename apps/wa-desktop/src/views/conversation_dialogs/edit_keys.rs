@@ -11,11 +11,12 @@ use iced::widget::Id;
 use iced::{Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
 const CLOSE_ID: &str = "edit-message-close";
-const SAVE_ID: &str = "edit-message-save";
+pub(super) const SAVE_ID: &str = "edit-message-save";
+pub(super) const COPY_ID: &str = "edit-message-copy";
 
 enum Role {
     Scope {
-        can_save: bool,
+        trailing: Option<&'static str>,
     },
     Button {
         id: Id,
@@ -31,11 +32,11 @@ struct EditKeys<'a> {
 
 pub(super) fn edit_scope<'a>(
     content: impl Into<Element<'a, Message>>,
-    can_save: bool,
+    trailing: Option<&'static str>,
 ) -> Element<'a, Message> {
     Element::new(EditKeys {
         content: content.into(),
-        role: Role::Scope { can_save },
+        role: Role::Scope { trailing },
     })
 }
 
@@ -49,6 +50,14 @@ pub(super) fn save_key(
     ring: Color,
 ) -> Element<'_, Message> {
     key_button(content, SAVE_ID, enabled.then_some(EditAction::Save), ring)
+}
+
+pub(super) fn copy_key(
+    content: Element<'_, Message>,
+    action: EditAction,
+    ring: Color,
+) -> Element<'_, Message> {
+    key_button(content, COPY_ID, Some(action), ring)
 }
 
 fn key_button<'a>(
@@ -66,6 +75,10 @@ fn key_button<'a>(
         },
     })
 }
+
+// The trailing slot changes from Save to Copy on expiry. Give Copy a fresh
+// subtree so neither keyboard focus nor an in-progress Save click carries over.
+struct CopyKeyTag;
 
 #[derive(Default)]
 struct KeyFocus(bool);
@@ -92,7 +105,7 @@ impl Operation for FocusedEdit {
 
     fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
         if state.is_focused() {
-            self.0 = [CLOSE_ID, EDIT_INPUT_ID, SAVE_ID]
+            self.0 = [CLOSE_ID, EDIT_INPUT_ID, SAVE_ID, COPY_ID]
                 .into_iter()
                 .find(|candidate| id == Some(&Id::new(candidate)));
         }
@@ -107,7 +120,7 @@ impl Operation for ClearButtonFocus {
     }
 
     fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
-        if [CLOSE_ID, SAVE_ID]
+        if [CLOSE_ID, SAVE_ID, COPY_ID]
             .into_iter()
             .any(|button| id == Some(&Id::new(button)))
         {
@@ -116,17 +129,27 @@ impl Operation for ClearButtonFocus {
     }
 }
 
-fn step(active: Option<&'static str>, backwards: bool, can_save: bool) -> &'static str {
-    match (active, backwards, can_save) {
-        (Some(CLOSE_ID), true, true) | (Some(EDIT_INPUT_ID), false, true) => SAVE_ID,
-        (Some(EDIT_INPUT_ID), true, _) | (Some(EDIT_INPUT_ID | SAVE_ID), false, _) => CLOSE_ID,
+fn step(
+    active: Option<&'static str>,
+    backwards: bool,
+    trailing: Option<&'static str>,
+) -> &'static str {
+    match (active, backwards, trailing) {
+        (Some(CLOSE_ID), true, Some(button)) | (Some(EDIT_INPUT_ID), false, Some(button)) => button,
+        (Some(EDIT_INPUT_ID), true, _) | (Some(EDIT_INPUT_ID | SAVE_ID | COPY_ID), false, _) => {
+            CLOSE_ID
+        }
         _ => EDIT_INPUT_ID,
     }
 }
 
 impl Widget<Message, Theme, Renderer> for EditKeys<'_> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<KeyFocus>()
+        if matches!(&self.role, Role::Button { id, .. } if id == &Id::new(COPY_ID)) {
+            tree::Tag::of::<CopyKeyTag>()
+        } else {
+            tree::Tag::of::<KeyFocus>()
+        }
     }
 
     fn state(&self) -> tree::State {
@@ -220,7 +243,7 @@ impl Widget<Message, Theme, Renderer> for EditKeys<'_> {
             && !modifiers.logo()
         {
             match &self.role {
-                Role::Scope { can_save } if *key == Named::Tab => {
+                Role::Scope { trailing } if *key == Named::Tab => {
                     let mut active = FocusedEdit::default();
                     self.content.as_widget_mut().operate(
                         &mut tree.children[0],
@@ -228,7 +251,7 @@ impl Widget<Message, Theme, Renderer> for EditKeys<'_> {
                         renderer,
                         &mut active,
                     );
-                    let next = step(active.0, modifiers.shift(), *can_save);
+                    let next = step(active.0, modifiers.shift(), *trailing);
                     self.content.as_widget_mut().operate(
                         &mut tree.children[0],
                         layout,

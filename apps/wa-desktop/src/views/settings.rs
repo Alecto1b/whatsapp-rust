@@ -6,7 +6,7 @@ use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AuthState, Confirmation, DemoMode, MemoryStats, NavTab,
     SettingsPage, ThemeMode,
 };
-use crate::state::account::AccountAction;
+use crate::state::account::{AccountAction, BlockedPhase};
 use crate::state::audio_devices::AudioDeviceAction;
 use crate::state::motion::MotionAction;
 use crate::state::{AppState, Message};
@@ -172,7 +172,14 @@ fn account_page(state: &AppState) -> Element<'_, Message> {
 
 fn blocked_row(state: &AppState) -> Element<'_, Message> {
     let mode = state.theme_mode;
-    let count = text(state.account.blocked.len().to_string())
+    let blocked = &state.account.blocked;
+    let label = match state.blocked_display_phase() {
+        BlockedPhase::NotRequested => "Not loaded".to_owned(),
+        BlockedPhase::Loading => "Loading…".to_owned(),
+        BlockedPhase::Ready => blocked.contacts().len().to_string(),
+        BlockedPhase::Failed => "Unavailable".to_owned(),
+    };
+    let count = text(label)
         .size(typography::FILTER_CHIP)
         .color(palette(mode).text_secondary);
     settings_row(

@@ -1,7 +1,7 @@
 use super::super::overlays::{dialog_header, modal};
 use super::{DIALOG_WIDTH, field, footer, list_height};
 use crate::backend::api::MAX_POLL_OPTIONS;
-use crate::state::compose::POLL_SCROLL_ID;
+use crate::backend::outbound::poll_length_error;
 use crate::state::compose::{ComposeAction, POLL_QUESTION_ID, PollDraft, PollMove, poll_option_id};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, spacing, styles, typography};
@@ -36,11 +36,13 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
             button(text(label).size(typography::FILTER_CHIP))
                 .padding(spacing::SM)
                 .style(styles::secondary_pill_button(mode))
-                .on_press_maybe(
-                    direction
-                        .destination(index, draft.options.len())
-                        .map(|_| Message::Compose(ComposeAction::MovePollOption(index, direction))),
-                )
+                .on_press_maybe(direction.destination(index, draft.options.len()).map(|_| {
+                    Message::Compose(ComposeAction::MovePollOption {
+                        viewport: draft.focus_viewport.clone(),
+                        index,
+                        direction,
+                    })
+                }))
         };
         let remove = removable.then(|| {
             button(icon(Icon::Close, 14.0, p.text_secondary))
@@ -97,21 +99,29 @@ pub fn view<'a>(state: &'a AppState, draft: &'a PollDraft) -> Element<'a, Messag
             dialog_header(mode, "Create poll", Message::Compose(ComposeAction::Cancel)),
             container(poll_keys::scope(
                 scrollable(container(fields).padding(Padding::ZERO.right(spacing::MD)))
-                    .id(POLL_SCROLL_ID)
+                    .id(draft.focus_viewport.clone())
                     .direction(styles::thin_scrollbar())
                     .style(styles::scrollbar(mode))
                     .into(),
-                draft.options.len()
+                draft.options.len(),
+                draft.focus_viewport.clone(),
             ))
             .max_height(list_height(state))
             .width(Length::Fill),
             multiple,
-            footer(
-                mode,
-                Message::Compose(ComposeAction::Cancel),
-                ("Send", draft.can_submit().then_some(submit)),
-            ),
         ]
+        .push(
+            poll_length_error(&draft.question, &draft.options).map(|message| {
+                text(message)
+                    .size(typography::CHAT_PREVIEW)
+                    .color(p.text_primary)
+            }),
+        )
+        .push(footer(
+            mode,
+            Message::Compose(ComposeAction::Cancel),
+            ("Send", draft.can_submit().then_some(submit)),
+        ))
         .spacing(spacing::MD),
     )
 }

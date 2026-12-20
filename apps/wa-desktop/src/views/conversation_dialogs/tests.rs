@@ -31,6 +31,370 @@ fn enter_in_the_edit_dialog_saves_the_message() {
     assert!(state.edit_draft.is_none());
 }
 
+struct PreparedEdit {
+    state: AppState,
+    commands: async_channel::Receiver<crate::model::BackendCommand>,
+    original: crate::model::UiMessage,
+    newer: std::sync::Arc<str>,
+    deadline: i64,
+}
+
+fn prepare_edit(label: &str) -> PreparedEdit {
+    use crate::backend::{BackendHandle, api::EDIT_WINDOW_SECS, test_support::temp_dir};
+
+    let mut state = demo_state(label);
+    state.account.chats.enter_is_send = true;
+    let id = send_text(&mut state, "Original message");
+    let newer = send_text(&mut state, "Another message");
+    let original = state.messages.iter().find(|m| m.id == id).unwrap().clone();
+    // The second message is still eligible when the first one expires.
+    state
+        .messages
+        .iter_mut()
+        .find(|m| m.id == newer)
+        .expect("newer message")
+        .timestamp = original.timestamp + 2;
+    state.type_draft("Untouched composer");
+    let (backend, commands) = BackendHandle::with_command_receiver(&temp_dir(label)).unwrap();
+    state.attach_edit_test_backend(backend);
+    let deadline = original.timestamp + EDIT_WINDOW_SECS;
+    let _ = state.handle_edit_at(EditAction::Open(id), deadline - 1);
+    assert!(
+        state.edit_draft.is_some(),
+        "original editor opened before expiry"
+    );
+    state.type_edit("  First changed line\r\nSecond changed line  ");
+    PreparedEdit {
+        state,
+        commands,
+        original,
+        newer,
+        deadline,
+    }
+}
+
+#[test]
+fn expired_edit_retains_exact_text_and_rejects_save_from_keyboard_or_pointer() {
+    use crate::state::shortcuts::Shortcut;
+    use futures::{StreamExt, executor::block_on};
+    use iced::widget::text_editor::{Action, Edit};
+    use iced_test::Simulator;
+    use iced_test::core::clipboard::Kind;
+    use iced_test::runtime::{Action as Effect, clipboard, task};
+
+    for (via_keyboard, label) in [
+        (true, "expired-edit-keyboard"),
+        (false, "expired-edit-confirm"),
+    ] {
+        let PreparedEdit {
+            mut state,
+            commands,
+            original,
+            newer,
+            deadline,
+        } = prepare_edit(label);
+        let raw = state.edit_draft.as_ref().unwrap().input.text().to_string();
+        assert_eq!(raw, "  First changed line\r\nSecond changed line  ");
+        let copy_while_editing = state.edit_draft.as_ref().unwrap().copy_action();
+        assert_eq!(
+            state
+                .handle_edit_at(copy_while_editing, deadline - 1)
+                .units(),
+            0
+        );
+
+        let messages: Vec<_> = {
+            let mut ui =
+                Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+            if via_keyboard {
+                ui.click(iced::widget::Id::new(EDIT_INPUT_ID))
+                    .expect("edit input");
+                let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+            } else {
+                ui.click(iced::widget::Id::new(super::edit_keys::SAVE_ID))
+                    .expect("pointer Save");
+            }
+            ui.into_messages().collect()
+        };
+        let mut save_count = 0;
+        for message in messages {
+            if let Message::Edit(action) = message {
+                if matches!(&action, EditAction::Save) {
+                    save_count += 1;
+                }
+                let saving = matches!(&action, EditAction::Save);
+                let effect = state.handle_edit_at(action, deadline + 1);
+                if saving {
+                    let effects: Vec<_> =
+                        block_on(task::into_stream(effect).expect("editor refocus").collect());
+                    assert!(matches!(effects.as_slice(), [Effect::Widget(_)]));
+                }
+            }
+        }
+        assert_eq!(save_count, 1, "must hit the scoped Save action");
+
+        let copy = {
+            let mut ui =
+                Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+            assert!(ui.find(super::edit::COPY_ONLY_HINT).is_ok());
+            assert!(
+                ui.find(iced::widget::Id::new(super::edit_keys::SAVE_ID))
+                    .is_err()
+            );
+            ui.click(iced::widget::Id::new(EDIT_INPUT_ID))
+                .expect("copy-only input is still focusable");
+            let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+            if via_keyboard {
+                let _ = ui.simulate(press(Named::Tab, Modifiers::empty()));
+                let _ = ui.simulate(press(Named::Space, Modifiers::empty()));
+            } else {
+                ui.click(iced::widget::Id::new(super::edit_keys::COPY_ID))
+                    .expect("explicit Copy button");
+            }
+            let mut copy = None;
+            for message in ui.into_messages() {
+                match message {
+                    Message::Edit(action @ EditAction::CopyChanges(_)) => {
+                        assert!(copy.replace(action).is_none());
+                    }
+                    Message::Edit(EditAction::Save) => panic!("terminal editor cannot Save"),
+                    _ => {}
+                }
+            }
+            copy.expect("exactly one explicit Copy action")
+        };
+
+        let _ = state.handle_edit_at(EditAction::Save, deadline - 1);
+        let _ = state.handle_edit_at(EditAction::OpenLast, deadline + 1);
+        let _ = state.handle_edit_at(EditAction::Open(newer.clone()), deadline + 1);
+        let _ = state.update(Message::Shortcut(Shortcut::EditLastMessage));
+        let _ = state.update(Message::Edit(EditAction::Input(Action::SelectAll)));
+        for edit in [
+            Edit::Delete,
+            Edit::Insert('!'),
+            Edit::Paste(std::sync::Arc::new("IME commit".to_owned())),
+        ] {
+            let _ = state.update(Message::Edit(EditAction::Input(Action::Edit(edit))));
+        }
+
+        let draft = state.edit_draft.as_ref().expect("terminal original editor");
+        assert!(draft.is_copy_only());
+        assert!(!draft.can_save());
+        assert_eq!(draft.message_id, original.id);
+        assert_eq!(draft.input.text(), raw);
+        // Native selection uses Iced's documented clipboard path; the
+        // explicit Copy changes button preserves the raw TextBuffer instead.
+        assert_eq!(
+            draft.input.content().selection().as_deref(),
+            Some(raw.replace("\r\n", "\n").as_str())
+        );
+        let effects: Vec<_> = block_on(
+            task::into_stream(state.handle_edit_at(copy.clone(), deadline + 1))
+                .expect("explicit clipboard task")
+                .collect(),
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Clipboard(clipboard::Action::Write {
+                target: Kind::Standard,
+                contents,
+            })] if contents == &raw
+        ));
+        assert_eq!(
+            state.messages.iter().find(|m| m.id == original.id),
+            Some(&original)
+        );
+        assert_eq!(state.composer.text(), "Untouched composer");
+        assert!(commands.is_empty(), "expiration must send no command");
+
+        assert!(state.update(Message::EscapePressed).units() > 0);
+        assert!(state.edit_draft.is_none());
+        assert_eq!(state.composer.text(), "Untouched composer");
+        let _ = state.handle_edit_at(EditAction::Open(newer), deadline + 1);
+        state.type_edit("Different draft");
+        let _ = state.handle_edit_at(EditAction::Save, deadline + 3);
+        assert!(state.edit_draft.as_ref().unwrap().is_copy_only());
+        assert_eq!(state.handle_edit_at(copy, deadline + 3).units(), 0);
+        assert!(commands.is_empty());
+    }
+}
+
+#[test]
+fn expired_edit_rebuild_cannot_copy_with_stale_save_focus() {
+    use crate::state::COMPOSER_ID;
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::widget::operation::{Focusable, focusable};
+    use iced::widget::Id;
+    use iced::{Rectangle, Renderer, Settings, Size, Task, Theme, mouse};
+    use iced_test::core::{clipboard, renderer::Headless};
+    use iced_test::runtime::{Action as Effect, UserInterface, task, user_interface};
+
+    use super::edit_keys::{COPY_ID, SAVE_ID};
+
+    fn focused(
+        ui: &mut UserInterface<'_, Message, Theme, Renderer>,
+        renderer: &Renderer,
+        target: &'static str,
+    ) -> Option<bool> {
+        struct Probe {
+            target: Id,
+            focused: Option<bool>,
+        }
+
+        impl Operation for Probe {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+                if id == Some(&self.target) {
+                    self.focused = Some(state.is_focused());
+                }
+            }
+        }
+
+        let mut probe = Probe {
+            target: Id::new(target),
+            focused: None,
+        };
+        ui.operate(renderer, &mut probe);
+        probe.focused
+    }
+
+    fn apply_focus(
+        action: Task<Message>,
+        ui: &mut UserInterface<'_, Message, Theme, Renderer>,
+        renderer: &Renderer,
+    ) {
+        let mut effects: Vec<_> =
+            block_on(task::into_stream(action).expect("focus task").collect());
+        let [Effect::Widget(operation)] = effects.as_mut_slice() else {
+            panic!("expected only a widget focus action");
+        };
+        ui.operate(renderer, operation.as_mut());
+    }
+
+    let PreparedEdit {
+        mut state,
+        commands,
+        deadline,
+        ..
+    } = prepare_edit("expired-edit-reused-tree");
+    let size = Size::new(1200.0, 800.0);
+    let settings = Settings::default();
+    let backend = std::env::var("ICED_TEST_BACKEND").ok();
+    let mut renderer = block_on(<Renderer as Headless>::new(
+        settings.default_font,
+        settings.default_text_size,
+        backend.as_deref(),
+    ))
+    .expect("headless renderer");
+    let mut messages = Vec::new();
+
+    let mut ui = UserInterface::build(
+        super::super::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus(Id::new(SAVE_ID)));
+    assert_eq!(focused(&mut ui, &renderer, SAVE_ID), Some(true));
+    assert_eq!(focused(&mut ui, &renderer, EDIT_INPUT_ID), Some(false));
+    let _ = ui.update(
+        &press(Named::Enter, Modifiers::empty()),
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert!(matches!(
+        messages.as_slice(),
+        [Message::Edit(EditAction::Save)]
+    ));
+    let cache = ui.into_cache();
+    let Some(Message::Edit(save @ EditAction::Save)) = messages.pop() else {
+        unreachable!("Save was confirmed");
+    };
+    let refocus = state.handle_edit_at(save, deadline + 1);
+    assert!(state.edit_draft.as_ref().unwrap().is_copy_only());
+
+    let mut ui = UserInterface::build(super::super::root(&state), size, cache, &mut renderer);
+    // Check before running the refocus task: rebuilding alone must revoke Save focus.
+    assert_eq!(focused(&mut ui, &renderer, SAVE_ID), None);
+    let copy_focused_before_refocus = focused(&mut ui, &renderer, COPY_ID);
+    for key in [Named::Enter, Named::Space] {
+        let _ = ui.update(
+            &press(key, Modifiers::empty()),
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+    }
+    assert!(
+        messages.is_empty(),
+        "stale Save focus must not publish Copy"
+    );
+    assert_eq!(copy_focused_before_refocus, Some(false));
+
+    apply_focus(refocus, &mut ui, &renderer);
+    assert_eq!(focused(&mut ui, &renderer, EDIT_INPUT_ID), Some(true));
+    assert_eq!(focused(&mut ui, &renderer, COMPOSER_ID), Some(false));
+    for key in [Named::Tab, Named::Space] {
+        let _ = ui.update(
+            &press(key, Modifiers::empty()),
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+    }
+    assert_eq!(focused(&mut ui, &renderer, COPY_ID), Some(true));
+    assert!(matches!(
+        messages.as_slice(),
+        [Message::Edit(EditAction::CopyChanges(_))]
+    ));
+    // Inspect only the dispatched action; this test never writes the clipboard.
+    let cache = ui.into_cache();
+    let restore_composer = state.handle_edit_at(EditAction::Cancel, deadline + 1);
+    assert!(state.edit_draft.is_none());
+    let mut ui = UserInterface::build(super::super::root(&state), size, cache, &mut renderer);
+    apply_focus(restore_composer, &mut ui, &renderer);
+    assert_eq!(focused(&mut ui, &renderer, EDIT_INPUT_ID), None);
+    assert_eq!(focused(&mut ui, &renderer, COMPOSER_ID), Some(true));
+    assert_eq!(state.composer.text(), "Untouched composer");
+    assert!(commands.is_empty());
+}
+
+#[test]
+fn edit_at_the_existing_deadline_still_sends_exactly_one_command() {
+    use crate::model::BackendCommand;
+
+    let PreparedEdit {
+        mut state,
+        commands,
+        original,
+        deadline,
+        ..
+    } = prepare_edit("edit-existing-deadline");
+    let _ = state.handle_edit_at(EditAction::Save, deadline);
+
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(BackendCommand::EditMessage {
+            ref chat_id,
+            ref message_id,
+            ref new_text,
+        }) if chat_id == &original.chat_id
+            && message_id == &original.id
+            && new_text == "First changed line\r\nSecond changed line"
+    ));
+    assert!(commands.is_empty());
+    assert!(state.edit_draft.is_none());
+    assert_eq!(state.composer.text(), "Untouched composer");
+}
+
 #[test]
 fn clicking_a_chat_in_the_forward_dialog_targets_it() {
     let mut state = demo_state("dialog_forward");
@@ -69,6 +433,81 @@ fn deleting_a_selection_asks_first() {
 
     assert!(!state.messages.iter().any(|m| m.id == id));
     assert!(state.selection.is_none());
+}
+
+#[test]
+fn poll_character_limits_preserve_overlong_fields_until_corrected_and_explicitly_sent() {
+    use crate::state::compose::{POLL_QUESTION_ID, poll_option_id};
+    let mut state = demo_state("poll-character-limits");
+    let initial = state.messages.len();
+    let edit = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    edit(&mut state, ComposeAction::OpenPoll);
+    // A complete new field value is delivered on edit (including paste); never truncate it.
+    edit(
+        &mut state,
+        ComposeAction::PollQuestionChanged("q".repeat(256)),
+    );
+    edit(&mut state, ComposeAction::PollOptionChanged(0, "a".into()));
+    edit(
+        &mut state,
+        ComposeAction::PollOptionChanged(1, "b".repeat(101)),
+    );
+    interact(&mut state, dialog, |ui| {
+        ui.find("Shorten the question to 255 characters or fewer.")
+            .expect("question hint");
+        ui.click("Send").expect("send button");
+        ui.click(iced::widget::Id::new(POLL_QUESTION_ID))
+            .expect("question");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+    let draft = state
+        .drafts
+        .poll
+        .as_ref()
+        .expect("invalid draft remains open");
+    assert!(!draft.can_submit());
+    assert_eq!(draft.question, "q".repeat(256));
+    assert_eq!(draft.options, ["a".to_owned(), "b".repeat(101)]);
+    assert_eq!(state.messages.len(), initial);
+
+    edit(
+        &mut state,
+        ComposeAction::PollQuestionChanged("q".repeat(255)),
+    );
+    interact(&mut state, dialog, |ui| {
+        ui.find("Shorten option 2 to 100 characters or fewer.")
+            .expect("option hint");
+        ui.click(poll_option_id(1)).expect("option field");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+    assert_eq!(state.messages.len(), initial);
+    assert!(state.drafts.poll.is_some());
+    edit(
+        &mut state,
+        ComposeAction::PollOptionChanged(1, "b".repeat(100)),
+    );
+    assert!(state.drafts.poll.as_ref().unwrap().can_submit());
+    assert_eq!(state.messages.len(), initial, "correction must not send");
+    interact(&mut state, dialog, |ui| {
+        assert!(
+            ui.find("Shorten option 2 to 100 characters or fewer.")
+                .is_err()
+        );
+        ui.click("Send").expect("explicit submit");
+    });
+    assert!(state.drafts.poll.is_none());
+    assert_eq!(state.messages.len(), initial + 1);
+    let MessageContent::Poll {
+        question, options, ..
+    } = &state.messages.last().unwrap().content
+    else {
+        panic!("expected demo poll")
+    };
+    assert_eq!(question, &"q".repeat(255));
+    assert_eq!(options[0].name, "a");
+    assert_eq!(options[1].name, "b".repeat(100));
 }
 
 #[test]
@@ -206,7 +645,7 @@ fn a_poll_option_can_move_twice_without_sending_or_changing_other_fields() {
     let draft = state.drafts.poll.as_ref().unwrap();
     assert_eq!(draft.request().options, ["Friday", "Monday", "Tuesday"]);
     assert_eq!(draft.question, "Day?");
-    assert!(draft.allow_multiple);
+    assert!(!draft.allow_multiple);
     assert_eq!(state.messages.len(), initial);
     interact(&mut state, dialog, |ui| {
         ui.click("Send").expect("submit");
@@ -284,4 +723,143 @@ fn tab_to_the_last_poll_option_reveals_it_without_scrolling_the_timeline() {
                 .is_some_and(|v| v.height >= back.bounds().height - 0.5)
         );
     });
+}
+
+#[derive(Clone, Copy)]
+enum PollFocusTreeAfterMove {
+    Closed,
+    Reopened,
+    TargetRemoved,
+}
+
+#[test]
+fn a_queued_poll_move_focus_cannot_blur_the_composer_after_escape() {
+    assert_orphaned_poll_focus(PollFocusTreeAfterMove::Closed);
+}
+
+#[test]
+fn a_poll_move_cannot_focus_or_reorder_a_reopened_draft() {
+    assert_orphaned_poll_focus(PollFocusTreeAfterMove::Reopened);
+}
+
+#[test]
+fn a_queued_poll_move_without_its_target_keeps_the_question_focused() {
+    assert_orphaned_poll_focus(PollFocusTreeAfterMove::TargetRemoved);
+}
+
+fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
+    use crate::state::COMPOSER_ID;
+    use crate::state::compose::{POLL_QUESTION_ID, PollMove};
+    use crate::theme::UI_FONT;
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::renderer::Headless;
+    use iced::widget::Id;
+    use iced::{Pixels, Renderer, Size, Theme};
+    use iced_test::core::widget::operation::{self, Operation, Outcome, focusable};
+    use iced_test::runtime::{Action, UserInterface, task, user_interface};
+
+    let mut state = demo_state("poll-queued-focus-owner");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let chat = state.active_chat_id.clone();
+    let initial = state.messages.len();
+    state.type_draft("Unsent composer fixture");
+    let seed_poll = |state: &mut AppState, question: &str, options: [&str; 3]| {
+        let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+        let _ = state.update(Message::Compose(ComposeAction::AddPollOption));
+        let _ = state.update(Message::Compose(ComposeAction::PollQuestionChanged(
+            question.into(),
+        )));
+        for (index, option) in options.into_iter().enumerate() {
+            let _ = state.update(Message::Compose(ComposeAction::PollOptionChanged(
+                index,
+                option.into(),
+            )));
+        }
+        state.drafts.poll.as_ref().unwrap().focus_viewport.clone()
+    };
+    let owner = seed_poll(&mut state, "Original?", ["A", "B", "C"]);
+    let movement = Message::Compose(ComposeAction::MovePollOption {
+        viewport: owner.clone(),
+        index: 1,
+        direction: PollMove::Down,
+    });
+
+    // Model a batch whose state updates finish before their deferred widget effects.
+    let move_focus = state.update(movement.clone());
+    assert_eq!(state.drafts.poll.as_ref().unwrap().options, ["A", "C", "B"]);
+    let (focused_id, question, options): (&str, &str, &[&str]) = match tree {
+        PollFocusTreeAfterMove::Closed => {
+            let _ = state.update(Message::EscapePressed);
+            (COMPOSER_ID, "", &[])
+        }
+        PollFocusTreeAfterMove::Reopened => {
+            let _ = state.update(Message::EscapePressed);
+            let replacement = seed_poll(&mut state, "Fresh?", ["New A", "New B", "New C"]);
+            assert_ne!(replacement, owner, "a new poll must have a new identity");
+            let stale = state.update(movement);
+            assert_eq!(
+                stale.units(),
+                0,
+                "an old unreduced move must queue no effect"
+            );
+            (POLL_QUESTION_ID, "Fresh?", &["New A", "New B", "New C"])
+        }
+        PollFocusTreeAfterMove::TargetRemoved => {
+            let _ = state.update(Message::Compose(ComposeAction::RemovePollOption(2)));
+            assert_eq!(state.drafts.poll.as_ref().unwrap().focus_viewport, owner);
+            (POLL_QUESTION_ID, "Original?", &["A", "C"])
+        }
+    };
+
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = UserInterface::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    // Establish unrelated current focus; this isn't a test of initial focus.
+    ui.operate(&renderer, &mut focusable::focus(Id::new(focused_id)));
+    let focused = |ui: &mut UserInterface<'_, Message, Theme, Renderer>| {
+        let mut query = focusable::find_focused();
+        ui.operate(&renderer, &mut operation::black_box(&mut query));
+        matches!(query.finish(), Outcome::Some(id) if id == Id::new(focused_id))
+    };
+    assert!(focused(&mut ui), "current focus precondition");
+    let mut actions = task::into_stream(move_focus).expect("queued poll focus");
+    let mut applied = 0;
+    block_on(async {
+        while let Some(action) = actions.next().await {
+            let Action::Widget(mut op) = action else {
+                panic!("poll move must not dispatch a message or a submit");
+            };
+            loop {
+                ui.operate(&renderer, op.as_mut());
+                applied += 1;
+                let Outcome::Chain(next) = op.finish() else {
+                    break;
+                };
+                op = next;
+            }
+        }
+    });
+    assert_eq!(applied, 1, "only the non-mutating focus probe may run");
+    assert!(
+        focused(&mut ui),
+        "an orphaned poll move altered current focus"
+    );
+    drop(ui);
+
+    if options.is_empty() {
+        assert!(state.drafts.poll.is_none());
+    } else {
+        let current = state.drafts.poll.as_ref().unwrap();
+        assert_eq!(current.question, question);
+        assert_eq!(current.options, options);
+    }
+    assert_eq!(state.active_chat_id, chat);
+    assert_eq!(state.messages.len(), initial, "no demo poll submitted");
+    assert_eq!(state.composer.text(), "Unsent composer fixture");
 }

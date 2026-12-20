@@ -398,7 +398,12 @@ impl Default for FfmpegDecoder {
 impl FfmpegDecoder {
     fn spawn(&self, request: DecodeRequest<'_>) -> Result<FfmpegStream, PlaybackError> {
         let seconds = format!("{:.3}", request.start_ms as f64 / 1_000.0);
-        let tempo = format!("atempo={}", request.speed.factor());
+        let tempo = if request.speed == PlaybackSpeed::X1 {
+            // A time-stretch filter at 1× can still shift transients and trim samples.
+            "anull".to_owned()
+        } else {
+            format!("atempo={}", request.speed.factor())
+        };
         let rate = request.sample_rate.to_string();
         let channels = request.channels;
         let channel_arg = channels.count().to_string();
@@ -937,37 +942,42 @@ mod tests {
         wav.extend_from_slice(&16u16.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&n.to_le_bytes());
-        for _ in 0..9_600 {
-            wav.extend_from_slice(&8_000i16.to_le_bytes());
-            wav.extend_from_slice(&(-5_000i16).to_le_bytes());
+        let expected: Vec<i16> = (0..9_600)
+            .flat_map(|i| match i {
+                2_400..3_600 => [8_000, -5_000],
+                6_000..7_200 => [-3_000, 6_000],
+                _ => [0, 0],
+            })
+            .collect();
+        for sample in &expected {
+            wav.extend_from_slice(&sample.to_le_bytes());
         }
         std::fs::write(&path, wav).unwrap();
-        let mut decoded = FfmpegDecoder::default()
-            .open(DecodeRequest {
-                path: &path,
-                start_ms: 0,
-                speed: PlaybackSpeed::X1,
-                sample_rate: FAKE_RATE,
-                channels: PlaybackChannels::Stereo,
-            })
-            .unwrap();
-        let mut distinct = false;
-        assert!(wait_until(|| match decoded.pull() {
-            Pull::Samples(samples) => {
-                assert!(samples.len().is_multiple_of(2));
-                distinct = samples
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .any(|frame| frame[0] > 1_000 && frame[1] < -1_000);
-                distinct
-            }
-            Pull::Pending => false,
-            Pull::Finished => panic!("decoder finished without distinct stereo"),
-            Pull::Failed(error) => panic!("{error}"),
-        }));
-        assert!(distinct);
-        drop(decoded);
+        for start_ms in [0u64, 50] {
+            let mut decoded = FfmpegDecoder::default()
+                .open(DecodeRequest {
+                    path: &path,
+                    start_ms,
+                    speed: PlaybackSpeed::X1,
+                    sample_rate: FAKE_RATE,
+                    channels: PlaybackChannels::Stereo,
+                })
+                .unwrap();
+            let mut actual = Vec::new();
+            assert!(wait_until(|| match decoded.pull() {
+                Pull::Samples(samples) => {
+                    assert!(samples.len().is_multiple_of(2));
+                    actual.extend(samples);
+                    false
+                }
+                Pull::Pending => false,
+                Pull::Finished => true,
+                Pull::Failed(error) => panic!("{error}"),
+            }));
+            let offset = (start_ms * u64::from(FAKE_RATE) / 1_000) as usize * 2;
+            assert_eq!(actual.len(), expected.len() - offset, "seek {start_ms} ms");
+            assert!(actual == expected[offset..], "PCM changed at {start_ms} ms");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

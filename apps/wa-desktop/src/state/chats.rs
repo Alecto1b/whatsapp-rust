@@ -275,7 +275,7 @@ impl AppState {
             ChatsAction::CloseDialog => self.library.dialog = None,
             ChatsAction::OpenDrawerMedia => {
                 if let Some(chat_id) = self.active_chat_id.clone() {
-                    self.right_drawer = RightDrawerMode::Media;
+                    self.set_right_drawer(RightDrawerMode::Media);
                     self.load_media_index(chat_id);
                 }
             }

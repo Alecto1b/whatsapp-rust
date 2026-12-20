@@ -14,6 +14,40 @@ impl BridgeContext {
         }
     }
 
+    fn check_voice_pair(&self, pair: Box<crate::backend::api::VoicePair>) {
+        // One bounded background check per bridge. Manual Play, chat commands
+        // and account shutdown never wait for network blocklist lookups here.
+        let Ok(slot) = self.voice_check.clone().try_acquire_owned() else {
+            self.emit_feature(FeatureEvent::VoicePairChecked {
+                pair,
+                allowed: false,
+            });
+            return;
+        };
+        let Ok(client) = self.connected() else {
+            self.emit_feature(FeatureEvent::VoicePairChecked {
+                pair,
+                allowed: false,
+            });
+            return;
+        };
+        let store = self.store.clone();
+        let files = self.config.data_dir.join("media").join("files");
+        let events = self.evt_tx.clone();
+        let live = self.account_session.clone();
+        tokio::spawn(async move {
+            let allowed = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                confirm_voice_pair(&pair, &client, &live, &store, &files),
+            )
+            .await
+            .is_ok_and(|result| result.unwrap_or(false));
+            drop(slot);
+            let reply = FeatureEvent::VoicePairChecked { pair, allowed };
+            let _ = events.send(BackendEvent::Feature(Box::new(reply))).await;
+        });
+    }
+
     async fn run_feature(&self, command: FeatureCommand) -> Result<(), AppError> {
         match command {
             FeatureCommand::Forward { sources, targets } => self.forward(sources, targets).await,
@@ -97,23 +131,21 @@ impl BridgeContext {
                 Ok(())
             }
             FeatureCommand::CheckVoicePair(pair) => {
-                let allowed = if self.own_jid_string().as_deref() == Some(pair.owner.as_ref()) {
-                    let candidate = pair.clone();
-                    let files = self.config.data_dir.join("media").join("files");
-                    self.with_store(move |store| store.can_chain_voice_pair(&candidate, &files))
-                        .await
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
-                self.emit_feature(FeatureEvent::VoicePairChecked { pair, allowed });
+                self.check_voice_pair(pair);
                 Ok(())
             }
             FeatureCommand::LoadPrivacy => self.emit_privacy().await,
             FeatureCommand::SetPrivacy { category, value } => {
                 self.set_privacy(category, value).await
             }
-            FeatureCommand::LoadBlocked => self.emit_blocked().await,
+            FeatureCommand::CheckBlockState {
+                session,
+                chat_id,
+                epoch,
+            } => self.check_block_in_session(chat_id, session, epoch).await,
+            FeatureCommand::LoadBlocked { ticket, session } => {
+                self.emit_blocked(ticket, &session).await
+            }
             FeatureCommand::SetDefaultTimer(timer) => self.set_default_timer(timer).await,
             FeatureCommand::SetChatTimer { chat_id, timer } => {
                 let failed = chat_id.clone();
@@ -149,6 +181,53 @@ impl BridgeContext {
         let store = self.store.clone();
         off_thread(move || work(&store)).await
     }
+}
+
+async fn confirm_voice_pair(
+    pair: &crate::backend::api::VoicePair,
+    client: &Client,
+    live: &super::super::account_session::LiveAccount,
+    store: &UiCacheStore,
+    files: &std::path::Path,
+) -> Result<bool, AppError> {
+    let Some(receipt) = pair.account.as_ref() else {
+        return Ok(false);
+    };
+    let Some(scope) = receipt.live() else {
+        return Ok(false);
+    };
+    let current = || {
+        live.snapshot(&pair.owner).as_ref() == Some(receipt)
+            && client.blocking().session().as_ref() == Some(scope)
+    };
+    if !current() || pair.chat.is_newsletter() {
+        return Ok(false);
+    }
+    let local = || {
+        let (candidate, store, files) = (pair.clone(), store.clone(), files.to_owned());
+        off_thread(move || store.retained_voice_pair_matches(&candidate, &files))
+    };
+    if !local().await? {
+        return Ok(false);
+    }
+    let mut targets = vec![];
+    if !pair.chat.is_group() {
+        targets.push(parse_jid(&pair.chat)?);
+    }
+    for sender in &pair.senders {
+        targets.push(parse_jid(&ChatId::new(sender.clone()))?);
+    }
+    if !current()
+        || !client
+            .blocking()
+            .voice_sources_unblocked_in_session(scope, &targets)
+            .await
+            .map_err(protocol_failed)?
+    {
+        return Ok(false);
+    }
+    // A retained row/lock/author may change during the network round-trip.
+    Ok(local().await? && current())
 }
 
 pub(super) async fn off_thread<T: Send + 'static>(

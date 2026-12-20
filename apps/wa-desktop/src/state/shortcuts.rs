@@ -1,12 +1,13 @@
 //! WhatsApp Web's keyboard table (`WAWebKeyboardShortcuts`), where the default
 //! modifiers on Linux and Windows are Ctrl+Alt, plus the desktop wrapper's Ctrl window keys.
 
+use super::compose::{ComposeAction, ExpressionTab};
 use super::desktop::WindowShortcut;
 use super::edit_draft::EditAction;
 use super::groups::GroupAction;
 use super::media_viewer::ViewerAction;
 use super::new_chat::NEW_CHAT_SEARCH_ID;
-use super::recording::CaptureAction;
+use super::recording::{CaptureAction, VoiceState};
 use super::selection::{ForwardAction, SelectionAction};
 use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message, SEARCH_IN_CHAT_ID};
 use crate::model::{Confirmation, NavTab, Popup, RightDrawerMode, SettingsPage};
@@ -29,6 +30,7 @@ pub enum Shortcut {
     Settings,
     Profile,
     EmojiPanel,
+    StickerPanel,
     ChatInfo,
     BlockContact,
     Attach,
@@ -36,7 +38,7 @@ pub enum Shortcut {
     EditLastMessage,
     EditLastIfComposerEmpty,
     StartVoice,
-    SendVoice,
+    PauseVoice,
     ForwardSelection,
     StarSelection,
     Escape,
@@ -70,7 +72,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             (Named::Tab, true, true, true) => Some(Shortcut::PreviousChat),
             (Named::ArrowUp, false, false, false) => Some(Shortcut::EditLastIfComposerEmpty),
             (Named::ArrowUp, true, false, false) => Some(Shortcut::EditLastMessage),
-            (Named::Enter, true, false, false) => Some(Shortcut::SendVoice),
+            (Named::Enter, true, false, false) => Some(Shortcut::PauseVoice),
             _ => None,
         };
     }
@@ -82,13 +84,19 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
         return Some(Shortcut::Window(window));
     }
     match (control, alt, shift) {
-        (true, false, false) if letter == 'v' => Some(Shortcut::Paste),
+        (true, false, false) => match letter {
+            'v' => Some(Shortcut::Paste),
+            ']' => Some(Shortcut::NextChat),
+            '[' => Some(Shortcut::PreviousChat),
+            _ => None,
+        },
         (true, true, false) => match letter {
             'n' => Some(Shortcut::NewChat),
             '/' => Some(Shortcut::SearchChats),
             ',' => Some(Shortcut::Settings),
             'p' => Some(Shortcut::Profile),
             'e' => Some(Shortcut::EmojiPanel),
+            's' => Some(Shortcut::StickerPanel),
             't' => Some(Shortcut::ToggleTheme),
             'd' => Some(Shortcut::ForwardSelection),
             _ => None,
@@ -212,7 +220,7 @@ impl AppState {
                 }
                 self.handle_edit(EditAction::OpenLast)
             }
-            Shortcut::SendVoice => self.update(Message::Capture(CaptureAction::SendVoice)),
+            Shortcut::PauseVoice => self.update(Message::Capture(CaptureAction::PauseVoice)),
             Shortcut::ForwardSelection => {
                 let Some(ids) = self.selection.as_ref().map(|s| s.ids.clone()) else {
                     return Task::none();
@@ -279,7 +287,46 @@ impl AppState {
             Shortcut::MuteChat => self.update(Message::ToggleMuteChat(chat_id)),
             Shortcut::PinChat => self.update(Message::TogglePinChat(chat_id)),
             Shortcut::MarkUnread => self.update(Message::ToggleMarkUnread(chat_id)),
-            Shortcut::EmojiPanel => self.update(Message::TogglePopup(Popup::EmojiPanel)),
+            Shortcut::EmojiPanel => {
+                if self.popup == Popup::EmojiPanel && self.expression_tab == ExpressionTab::Sticker
+                {
+                    self.handle_compose(ComposeAction::ShowExpressions(ExpressionTab::Emoji))
+                } else {
+                    self.expression_tab = ExpressionTab::Emoji;
+                    self.update(Message::TogglePopup(Popup::EmojiPanel))
+                }
+            }
+            Shortcut::StickerPanel => {
+                let covered_drawer =
+                    self.is_right_drawer_overlay() && self.right_drawer != RightDrawerMode::Closed;
+                let encoding_here =
+                    matches!(&self.voice, VoiceState::Encoding { chat_id: id } if id == &chat_id);
+                if self.active_chat().is_none()
+                    || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+                    || covered_drawer
+                    || self.has_non_popup_modal()
+                    || self.active_attach_preview().is_some()
+                    || self.groups.confirm.is_some()
+                    || self.groups.add_members.is_some()
+                    || self.groups.editing.is_some()
+                    || self.calls.state().info().is_some()
+                    || self.compose_block().is_some()
+                    || self.has_voice_draft()
+                    || encoding_here
+                {
+                    return Task::none();
+                }
+                match self.popup {
+                    Popup::None => {
+                        self.expression_tab = ExpressionTab::Sticker;
+                        self.update(Message::TogglePopup(Popup::EmojiPanel))
+                    }
+                    Popup::EmojiPanel if self.expression_tab != ExpressionTab::Sticker => {
+                        self.handle_compose(ComposeAction::ShowExpressions(ExpressionTab::Sticker))
+                    }
+                    _ => Task::none(),
+                }
+            }
             Shortcut::Attach => self.update(Message::TogglePopup(Popup::AttachMenu)),
             Shortcut::ChatInfo => {
                 self.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo))
@@ -305,7 +352,7 @@ impl AppState {
             | Shortcut::ToggleTheme
             | Shortcut::EditLastMessage
             | Shortcut::EditLastIfComposerEmpty
-            | Shortcut::SendVoice
+            | Shortcut::PauseVoice
             | Shortcut::ForwardSelection
             | Shortcut::StarSelection
             | Shortcut::Window(_) => Task::none(),
@@ -313,6 +360,10 @@ impl AppState {
     }
 
     fn select_adjacent_chat(&mut self, step: isize) -> Task<Message> {
+        // Switching chats would clear an unsaved Edit draft.
+        if self.edit_draft.is_some() {
+            return Task::none();
+        }
         let ids: Vec<_> = self
             .visible_chats()
             .iter()
@@ -329,6 +380,12 @@ impl AppState {
         let Some(chat_id) = next.and_then(|index| ids.into_iter().nth(index)) else {
             return Task::none();
         };
+        // Keep a pre-Send voice draft in its chat when navigation is accidental.
+        if self.active_chat_id.as_ref() != Some(&chat_id) && self.has_voice_draft() {
+            self.toast_error
+                .get_or_insert_with(|| "Shortcut ignored to keep your voice draft.".into());
+            return Task::none();
+        }
         self.focus_composer_on(chat_id)
     }
 
@@ -367,6 +424,26 @@ mod tests {
         assert_eq!(character("i", Modifiers::ALT), Some(Shortcut::ChatInfo));
         assert_eq!(character("p", Modifiers::empty()), None);
         assert_eq!(character("p", ctrl_alt | Modifiers::LOGO), None);
+    }
+
+    #[test]
+    fn ctrl_brackets_are_adjacent_chat_aliases_only_with_the_right_modifiers() {
+        let ctrl = Modifiers::CTRL;
+        for (key, shortcut) in [("]", Shortcut::NextChat), ("[", Shortcut::PreviousChat)] {
+            assert_eq!(character(key, ctrl), Some(shortcut));
+            assert_eq!(
+                character(key, ctrl | Modifiers::ALT | Modifiers::SHIFT),
+                Some(shortcut)
+            );
+            for modifiers in [
+                Modifiers::empty(),
+                ctrl | Modifiers::ALT,
+                ctrl | Modifiers::SHIFT,
+                ctrl | Modifiers::LOGO,
+            ] {
+                assert_eq!(character(key, modifiers), None);
+            }
+        }
     }
 
     #[test]

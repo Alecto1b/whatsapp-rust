@@ -6,6 +6,8 @@ use crate::backend::api::{FeatureCommand, GroupCommand, GroupControls};
 use crate::model::{ChatId, RightDrawerMode};
 use iced::Task;
 use std::sync::Arc;
+use wacore::iq::groups::GroupSubject;
+use wacore::protocol::StringLengthError;
 
 pub const GROUP_INFO_EDIT_ID: &str = "group-info-edit";
 const INVITE_PREFIX: &str = "https://chat.whatsapp.com/";
@@ -33,6 +35,30 @@ pub struct InviteLink {
     demo_resets: u32,
 }
 
+#[derive(Debug)]
+pub(crate) enum GroupSubjectDraftError {
+    Empty,
+    TooLong(StringLengthError),
+}
+
+impl GroupSubjectDraftError {
+    pub(crate) fn hint(self) -> String {
+        match self {
+            Self::Empty => "Group subject can't be empty".into(),
+            Self::TooLong(error) => error.to_string(),
+        }
+    }
+}
+
+/// Validate the trimmed value used for submission without changing the draft.
+pub(crate) fn checked_group_subject(draft: &str) -> Result<GroupSubject, GroupSubjectDraftError> {
+    let subject = draft.trim();
+    if subject.is_empty() {
+        return Err(GroupSubjectDraftError::Empty);
+    }
+    GroupSubject::new(subject).map_err(GroupSubjectDraftError::TooLong)
+}
+
 pub const fn can_edit_info(controls: &GroupControls) -> bool {
     controls.i_am_admin || !controls.locked
 }
@@ -57,13 +83,11 @@ impl AppState {
         iced::widget::operation::focus(GROUP_INFO_EDIT_ID)
     }
 
-    /// An empty subject is refused, as WhatsApp Web does; an empty description deletes it.
+    /// Keep invalid subject edits open; an empty description still deletes it.
     pub(super) fn save_group_info(&mut self) {
-        let Some(edit) = self
-            .groups
-            .editing
-            .take_if(|edit| edit.field == InfoField::Description || !edit.draft.trim().is_empty())
-        else {
+        let Some(edit) = self.groups.editing.take_if(|edit| {
+            edit.field == InfoField::Description || checked_group_subject(&edit.draft).is_ok()
+        }) else {
             return;
         };
         let value = edit.draft.trim().to_string();
@@ -124,7 +148,7 @@ impl AppState {
             return;
         }
         let chat_id = details.chat_id.clone();
-        self.right_drawer = RightDrawerMode::GroupInvite;
+        self.set_right_drawer(RightDrawerMode::GroupInvite);
         let known = self
             .groups
             .invite

@@ -10,8 +10,8 @@ use crate::backend::store::{
 use crate::model::{
     ACTIVE_MESSAGE_WINDOW_LIMIT, AppConfig, AppError, AuthState, BackendCommand, BackendEvent,
     CHAT_PAGE_SIZE, ChatFilter, ChatId, ChatSummary, CommunitySummary, GroupParticipantInfo,
-    MemoryStats, MessageContent, MessagePage, PresenceState, ReceiptStatus, STATUS_LIFETIME_SECS,
-    StatusItem, UiMessage, avatar_color_index_for,
+    MemoryStats, MessageContent, MessagePage, MessagePageCursor, PresenceState, ReceiptStatus,
+    STATUS_LIFETIME_SECS, StatusItem, UiMessage, avatar_color_index_for,
 };
 use std::sync::Arc;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
@@ -203,6 +203,8 @@ struct BridgeContext {
     archive_lane: archive_setting::ArchiveLane,
     photo_tasks: avatars::PhotoTasks,
     account_kind_lookup: tokio::task::JoinSet<Option<bool>>,
+    account_session: super::account_session::LiveAccount,
+    voice_check: Arc<tokio::sync::Semaphore>,
 }
 
 impl BridgeContext {
@@ -237,6 +239,8 @@ impl BridgeContext {
             archive_lane: Default::default(),
             photo_tasks: Default::default(),
             account_kind_lookup: tokio::task::JoinSet::new(),
+            voice_check: Arc::new(tokio::sync::Semaphore::new(1)),
+            account_session: Default::default(),
         }
     }
 
@@ -372,6 +376,7 @@ impl BridgeContext {
         match builder.build().await {
             Ok(bot) => {
                 let client = bot.client();
+                self.account_session.replace(Some(&client));
                 let handle = bot.spawn();
                 let events = self.evt_tx.clone();
                 self.calls = Some(calls::live_controller(
@@ -397,6 +402,7 @@ impl BridgeContext {
     }
 
     async fn shutdown_bot(&mut self) {
+        self.account_session.replace(None);
         self.stop_archive_lane().await;
         for key in self.media_downloads.drain_for_disconnect().await {
             self.emit(key.failed("Disconnected"));
@@ -1206,16 +1212,18 @@ impl BridgeContext {
             }
             BackendCommand::LoadMessages {
                 chat_id,
-                before_ts,
+                before,
                 limit,
             } => {
-                if before_ts.is_none() {
+                let prepend = before.is_some();
+                if !prepend {
                     self.media_cache.clear_chat_previews(None);
                 }
                 let store = self.store.clone();
                 let cid = chat_id.clone();
-                match tokio::task::spawn_blocking(move || {
-                    store.query_messages(&cid, before_ts, limit)
+                match tokio::task::spawn_blocking(move || match before {
+                    Some(cursor) => store.query_messages_before(&cid, &cursor, limit),
+                    None => store.query_messages(&cid, None, limit),
                 })
                 .await
                 {
@@ -1224,7 +1232,7 @@ impl BridgeContext {
                             chat_id,
                             messages,
                             has_more_local,
-                            prepend: before_ts.is_some(),
+                            prepend,
                         });
                     }
                     Ok(Err(err)) => self.emit_error(err),
@@ -1281,7 +1289,10 @@ impl BridgeContext {
                     request_id.as_str().to_owned(),
                     PendingOlderHistory {
                         chat_id: chat_id.clone(),
-                        before_ts: oldest_ts,
+                        before: MessagePageCursor {
+                            timestamp: oldest_ts,
+                            message_id: Arc::clone(&oldest_msg_id),
+                        },
                         limit: count as usize,
                         requested_at: Instant::now(),
                     },
@@ -1307,29 +1318,15 @@ impl BridgeContext {
                     });
                 }
             }
-            BackendCommand::SearchMessagesInChat {
-                chat_id,
-                query,
-                limit,
-            } => {
+            BackendCommand::SearchMessagesInChat { key, limit } => {
                 let store = self.store.clone();
-                let cid = chat_id.clone();
-                let q = query.clone();
-                match tokio::task::spawn_blocking(move || {
-                    store.search_messages_in_chat(&cid, &q, limit)
+                let request = key.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    store.search_messages_in_chat(&request.chat_id, &request.query, limit)
                 })
                 .await
-                {
-                    Ok(Ok(results)) => {
-                        self.emit(BackendEvent::SearchResults {
-                            chat_id,
-                            query,
-                            results,
-                        });
-                    }
-                    Ok(Err(err)) => self.emit_error(err),
-                    Err(err) => self.emit_error(AppError::Backend(err.to_string())),
-                }
+                .unwrap_or_else(|err| Err(AppError::Backend(err.to_string())));
+                self.emit(BackendEvent::SearchResults { key, outcome });
             }
             BackendCommand::LoadChatDetails { chat_id } => {
                 let store = self.store.clone();
@@ -1360,14 +1357,9 @@ impl BridgeContext {
                             })
                             .await;
                         }
-                        if let Ok(blocked) = client.blocking().is_blocked(&jid).await {
-                            let store = self.store.clone();
-                            let cid = chat_id.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                store.update_chat_blocked(&cid, blocked)
-                            })
-                            .await;
-                        }
+                        // Block membership is reconciled separately by the
+                        // receipt-bound CheckBlockState when this chat opens.
+                        // Never reintroduce a global SQLite flag from this read.
                     }
                     self.refresh_avatar(chat_id.clone());
                     let store = self.store.clone();
@@ -1894,31 +1886,23 @@ impl BridgeContext {
                     starred,
                 });
             }
-            BackendCommand::ToggleBlock { chat_id, blocked } => {
-                if let Some(ref client) = self.client
-                    && let Ok(jid) = chat_id.as_str().parse::<Jid>()
+            BackendCommand::ToggleBlock {
+                epoch,
+                chat_id,
+                blocked,
+                session,
+            } => {
+                if let Err(error) = self
+                    .apply_block_in_session(chat_id.clone(), blocked, &session, epoch)
+                    .await
                 {
-                    let res = if blocked {
-                        client.blocking().block(&jid).await
-                    } else {
-                        client.blocking().unblock(&jid).await
-                    };
-                    if let Err(err) = res {
-                        self.emit_error(AppError::Protocol(format!("block user: {err}")));
-                        return true;
-                    }
-                }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_blocked(&cid, blocked))
-                        .await;
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                if let Ok(Ok(Some(details))) =
-                    tokio::task::spawn_blocking(move || store.load_chat_details(&cid)).await
-                {
-                    self.emit(BackendEvent::ChatDetailsLoaded(Box::new(details)));
+                    self.emit_feature(crate::backend::api::FeatureEvent::BlockStateChecked {
+                        session,
+                        chat_id,
+                        blocked: None,
+                        source: crate::backend::api::BlockObservation::Mutation(epoch),
+                    });
+                    self.emit_error(error);
                 }
             }
             BackendCommand::ClearChat { chat_id } => {
@@ -2042,16 +2026,18 @@ impl BridgeContext {
     }
 }
 
-pub async fn run_bridge(
+pub(crate) async fn run_bridge(
     config: AppConfig,
     audio: AudioRouter,
     store: UiCacheStore,
     media_cache: MediaCache,
+    account_session: super::account_session::LiveAccount,
     cmd_rx: async_channel::Receiver<BackendCommand>,
     evt_tx: async_channel::Sender<BackendEvent>,
 ) {
     let (sdk_evt_tx, sdk_evt_rx) = sdk_event_queue();
     let mut ctx = BridgeContext::new(config, audio, store, media_cache, evt_tx, sdk_evt_tx);
+    ctx.account_session = account_session;
     let store = ctx.store.clone();
     if let Err(err) = dispatch::off_thread(move || store.fail_interrupted_sends()).await {
         log::warn!("{err}");

@@ -1,3 +1,4 @@
+pub(crate) mod account_session;
 pub mod api;
 pub mod audio_devices;
 pub mod calls;
@@ -75,6 +76,7 @@ pub struct BackendHandle {
     cmd_tx: async_channel::Sender<BackendCommand>,
     evt_rx: async_channel::Receiver<BackendEvent>,
     media_cache: MediaCache,
+    pub(crate) account_session: account_session::LiveAccount,
     _guard: Arc<RuntimeGuard>,
 }
 
@@ -97,6 +99,8 @@ impl BackendHandle {
             .build()
             .map_err(|e| AppError::Backend(format!("build tokio runtime: {e}")))?;
 
+        let account_session = account_session::LiveAccount::default();
+        let live = account_session.clone();
         let media_for_bridge = media_cache.clone();
         let worker = std::thread::Builder::new()
             .name("wa-backend-driver".to_string())
@@ -106,6 +110,7 @@ impl BackendHandle {
                     audio,
                     store,
                     media_for_bridge,
+                    live,
                     cmd_rx,
                     evt_tx,
                 ));
@@ -122,6 +127,7 @@ impl BackendHandle {
             cmd_tx,
             evt_rx,
             media_cache,
+            account_session,
             _guard: guard,
         })
     }
@@ -154,6 +160,7 @@ impl BackendHandle {
             cmd_tx,
             evt_rx,
             media_cache: MediaCache::new(data_dir)?,
+            account_session: Default::default(),
             _guard: guard,
         };
         Ok((handle, cmd_rx))

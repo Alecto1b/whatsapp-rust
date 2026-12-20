@@ -10,7 +10,7 @@ impl AppState {
             .active_group_details()
             .is_some_and(|details| self.group_controls(details).i_am_admin)
         {
-            self.right_drawer = RightDrawerMode::GroupPermissions;
+            self.set_right_drawer(RightDrawerMode::GroupPermissions);
         }
     }
 

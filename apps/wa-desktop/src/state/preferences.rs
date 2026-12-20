@@ -1,4 +1,5 @@
 use crate::backend::api::DisappearingTimer;
+use crate::backend::playback::PlaybackSpeed;
 use crate::model::AppError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -68,6 +69,27 @@ pub struct Preferences {
     /// `None` follows the desktop's animation setting.
     pub reduce_motion: Option<bool>,
     pub chats: ChatPrefs,
+    #[serde(with = "voice_speed")]
+    pub voice_speed: PlaybackSpeed,
+}
+
+mod voice_speed {
+    use super::PlaybackSpeed;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(value: &PlaybackSpeed, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f32(value.factor())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PlaybackSpeed, D::Error> {
+        // An unknown rate must not discard the rest of the local profile.
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(match value.as_f64() {
+            Some(1.5) => PlaybackSpeed::X1_5,
+            Some(2.0) => PlaybackSpeed::X2,
+            _ => PlaybackSpeed::X1,
+        })
+    }
 }
 
 fn file(data_dir: &Path) -> PathBuf {
@@ -107,6 +129,7 @@ mod tests {
                 ..NotificationPrefs::default()
             },
             default_timer: DisappearingTimer::Week,
+            voice_speed: PlaybackSpeed::X2,
             reduce_motion: Some(true),
             chats: ChatPrefs {
                 theme: Some(ThemeChoice::System),
@@ -117,6 +140,23 @@ mod tests {
         chosen.save(&dir).expect("save");
         assert_eq!(Preferences::load(&dir), chosen);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn invalid_or_missing_voice_speed_preserves_unrelated_preferences() {
+        for field in [
+            "",
+            r#","voice_speed":"2""#,
+            r#","voice_speed":3"#,
+            r#","voice_speed":{}"#,
+        ] {
+            let json =
+                format!(r#"{{"reduce_motion":true,"chats":{{"enter_is_send":false}}{field}}}"#);
+            let prefs: Preferences = serde_json::from_str(&json).expect("parse profile");
+            assert_eq!(prefs.voice_speed, PlaybackSpeed::X1);
+            assert_eq!(prefs.reduce_motion, Some(true));
+            assert!(!prefs.chats.enter_is_send);
+        }
     }
 
     #[test]

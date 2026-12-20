@@ -8,14 +8,14 @@ use super::recording::{CameraState, CaptureAction, VoiceState};
 use super::selection::{ForwardAction, SelectionAction};
 use super::shortcuts::Shortcut;
 use super::updates::UpdatesAction;
-use super::{AppState, Message, OLDER_HISTORY_TIMEOUT};
+use super::{AppState, Message, OLDER_HISTORY_PAGE_SIZE, OLDER_HISTORY_TIMEOUT};
 use crate::backend::BackendHandle;
 use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
-    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
-    ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
+    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent,
+    MessagePageCursor, PeerIdentity, ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::model::{AuthState, BackendCommand, BackendEvent, StatusItem};
 use std::path::PathBuf;
@@ -158,7 +158,9 @@ fn escape_clears_chat_search_without_leaving_the_active_chat() {
     let sent = send_text(&mut state, text);
     let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
     let _ = state.update(Message::SearchInChatChanged(text.into()));
-    assert!(state.search_in_chat_results.iter().any(|m| m.id == sent));
+    assert!(
+        matches!(state.search_in_chat_status(), super::chat_search::SearchStatus::Complete(rows) if rows.iter().any(|m| m.id == sent))
+    );
 
     let _ = state.update(Message::Shortcut(Shortcut::Escape));
     assert_eq!(state.right_drawer, RightDrawerMode::Closed);
@@ -168,7 +170,10 @@ fn escape_clears_chat_search_without_leaving_the_active_chat() {
     assert_eq!(state.right_drawer, RightDrawerMode::SearchInChat);
     assert_eq!(state.active_chat_id, active);
     assert!(state.search_in_chat_query.is_empty());
-    assert!(state.search_in_chat_results.is_empty());
+    assert!(matches!(
+        state.search_in_chat_status(),
+        super::chat_search::SearchStatus::Idle
+    ));
 }
 
 #[test]
@@ -209,6 +214,8 @@ fn a_poll_can_be_created_and_the_vote_moved() {
         let _ = state.update(Message::Compose(action));
     };
     compose(&mut state, ComposeAction::OpenPoll);
+    // Vote replacement is specific to a single-answer poll.
+    compose(&mut state, ComposeAction::TogglePollMultiple);
     compose(
         &mut state,
         ComposeAction::PollQuestionChanged("Lunch?".into()),
@@ -243,6 +250,376 @@ fn a_poll_can_be_created_and_the_vote_moved() {
     };
     assert_eq!(*total_votes, 1);
     assert!(!options[0].selected_by_me && options[1].selected_by_me);
+}
+
+#[test]
+fn fresh_poll_defaults_to_multiple_and_explicit_off_survives_reorder_and_send() {
+    use super::compose::PollMove;
+    use crate::backend::api::FeatureCommand;
+
+    let mut state = demo_state("default-multiple-poll");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("default-multiple-poll")).unwrap();
+    let chat = state
+        .active_chat_id
+        .clone()
+        .expect("selected fictional chat");
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+
+    for explicit_off in [false, true] {
+        compose(&mut state, ComposeAction::OpenPoll);
+        assert!(state.drafts.poll.as_ref().unwrap().allow_multiple);
+        compose(&mut state, ComposeAction::SubmitPoll);
+        assert!(state.drafts.poll.is_some(), "invalid draft remains open");
+        assert!(commands.try_recv().is_err(), "invalid draft must not send");
+
+        compose(
+            &mut state,
+            ComposeAction::PollQuestionChanged("Lunch?".into()),
+        );
+        for (index, text) in ["Soup", "Salad"].into_iter().enumerate() {
+            compose(
+                &mut state,
+                ComposeAction::PollOptionChanged(index, text.into()),
+            );
+        }
+        let options = if explicit_off {
+            compose(&mut state, ComposeAction::TogglePollMultiple);
+            let viewport = state.drafts.poll.as_ref().unwrap().focus_viewport.clone();
+            compose(
+                &mut state,
+                ComposeAction::MovePollOption {
+                    viewport,
+                    index: 1,
+                    direction: PollMove::Up,
+                },
+            );
+            ["Salad", "Soup"]
+        } else {
+            ["Soup", "Salad"]
+        };
+        assert_eq!(
+            state.drafts.poll.as_ref().unwrap().allow_multiple,
+            !explicit_off
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "editing and reordering must not send"
+        );
+
+        compose(&mut state, ComposeAction::SubmitPoll);
+        let BackendCommand::Feature(command) = commands.try_recv().expect("explicit Send") else {
+            panic!("expected a poll feature command");
+        };
+        let FeatureCommand::SendPoll { chat_id, poll } = *command else {
+            panic!("expected intercepted poll request");
+        };
+        assert_eq!(chat_id, chat);
+        assert_eq!(poll.question, "Lunch?");
+        assert_eq!(poll.options, options);
+        assert_eq!(poll.allow_multiple, !explicit_off);
+        assert!(state.drafts.poll.is_none());
+        assert!(
+            commands.try_recv().is_err(),
+            "only one request per explicit Send"
+        );
+    }
+
+    compose(&mut state, ComposeAction::OpenPoll);
+    assert!(state.drafts.poll.as_ref().unwrap().allow_multiple);
+    compose(&mut state, ComposeAction::Cancel);
+    assert!(state.drafts.poll.is_none());
+    assert!(commands.try_recv().is_err(), "cancel must not send");
+}
+
+#[test]
+fn event_enqueue_refusal_keeps_the_editable_draft() {
+    let mut state = demo_state("event-rejected-outbox");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-rejected-outbox")).unwrap();
+    assert!(commands.close(), "fixture must close the local outbox");
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    for action in [
+        ComposeAction::OpenEvent,
+        ComposeAction::EventNameChanged("Meeting".into()),
+        ComposeAction::EventDateChanged("2099-06-15".into()),
+        ComposeAction::EventTimeChanged("18:00".into()),
+    ] {
+        let _ = state.update(Message::Compose(action));
+    }
+    let previous = state.drafts.event.clone().expect("editable draft");
+    let _ = state.update(Message::Compose(ComposeAction::SubmitEvent));
+    assert_eq!(state.drafts.event.as_ref(), Some(&previous));
+    assert!(state.toast_error.is_some());
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn optional_event_end_round_trips_through_one_explicit_local_send() {
+    use crate::backend::api::FeatureCommand;
+    use chrono::{Local, TimeZone};
+
+    let mut state = demo_state("event-end-boundaries");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-end-boundaries")).unwrap();
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    let active = state.active_chat_id.clone().unwrap();
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    let start = Local
+        .with_ymd_and_hms(2099, 6, 15, 18, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let bound = |day, hour| {
+        Local
+            .with_ymd_and_hms(2099, 6, day, hour, 30, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+    for (end_date, end_time, expected_end) in [
+        ("", "", None),
+        ("2099-06-15", "18:30", Some(bound(15, 18))),
+        ("2099-06-16", "09:30", Some(bound(16, 9))),
+    ] {
+        compose(&mut state, ComposeAction::OpenEvent);
+        compose(
+            &mut state,
+            ComposeAction::EventNameChanged("Meeting".into()),
+        );
+        compose(
+            &mut state,
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+        );
+        compose(&mut state, ComposeAction::EventTimeChanged("18:00".into()));
+        for (date, time) in [
+            ("", "18:30"),
+            ("2099-06-16", ""),
+            ("2099-02-30", "18:30"),
+            ("2099-06-15", "24:72"),
+            ("2099-06-15", "17:59"),
+            ("2099-06-15", "18:00"),
+        ] {
+            compose(&mut state, ComposeAction::EventEndDateChanged(date.into()));
+            compose(&mut state, ComposeAction::EventEndTimeChanged(time.into()));
+            let draft = state.drafts.event.clone().unwrap();
+            state.toast_error = None;
+            compose(&mut state, ComposeAction::SubmitEvent);
+            assert_eq!(state.drafts.event.as_ref(), Some(&draft));
+            assert!(state.toast_error.is_some());
+            assert!(commands.try_recv().is_err());
+        }
+        compose(
+            &mut state,
+            ComposeAction::EventEndDateChanged(end_date.into()),
+        );
+        compose(
+            &mut state,
+            ComposeAction::EventEndTimeChanged(end_time.into()),
+        );
+        assert!(commands.try_recv().is_err(), "editing must not dispatch");
+        compose(&mut state, ComposeAction::SubmitEvent);
+        compose(&mut state, ComposeAction::SubmitEvent);
+        let received = commands.try_recv().expect("one local command");
+        let BackendCommand::Feature(command) = received else {
+            panic!("expected event command");
+        };
+        let FeatureCommand::SendEvent { chat_id, event } = *command else {
+            panic!("expected event");
+        };
+        assert_eq!(chat_id, active);
+        assert_eq!((event.start_ts, event.end_ts), (start, expected_end));
+        assert!(commands.try_recv().is_err());
+        assert!(state.drafts.event.is_none());
+    }
+    compose(&mut state, ComposeAction::OpenEvent);
+    compose(&mut state, ComposeAction::Cancel);
+    compose(&mut state, ComposeAction::SubmitEvent);
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn event_description_cap_blocks_dispatch_without_losing_draft() {
+    use crate::backend::api::FeatureCommand;
+
+    let mut state = demo_state("event-description-cap");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-description-cap")).unwrap();
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    let draft = |state: &mut AppState, description: String| {
+        for action in [
+            ComposeAction::OpenEvent,
+            ComposeAction::EventNameChanged("Meeting".into()),
+            ComposeAction::EventDescriptionChanged(description),
+            ComposeAction::EventLocationChanged("Meeting Room".into()),
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+            ComposeAction::EventTimeChanged("18:00".into()),
+        ] {
+            compose(state, action);
+        }
+    };
+    let next_event = || {
+        let BackendCommand::Feature(command) = commands.try_recv().expect("one local command")
+        else {
+            panic!("expected a feature command");
+        };
+        let FeatureCommand::SendEvent { event, .. } = *command else {
+            panic!("expected an event");
+        };
+        event
+    };
+
+    for length in [0, 2_047, 2_048] {
+        let description = "a".repeat(length);
+        draft(&mut state, description.clone());
+        assert!(commands.try_recv().is_err(), "editing must not dispatch");
+        compose(&mut state, ComposeAction::SubmitEvent);
+        let expected = (length > 0).then_some(description.as_str());
+        assert_eq!(next_event().description.as_deref(), expected);
+        assert!(commands.try_recv().is_err());
+        assert!(state.drafts.event.is_none());
+    }
+
+    // Pasting includes edge spaces, which the draft should retain verbatim.
+    let raw = format!(" {} ", "a".repeat(2_049));
+    draft(&mut state, raw.clone());
+    let previous = state.drafts.event.clone().expect("editable event");
+    assert_eq!(previous.description, raw);
+    for _ in 0..2 {
+        state.toast_error = None;
+        compose(&mut state, ComposeAction::SubmitEvent);
+        assert_eq!(
+            state.drafts.event.as_ref(),
+            Some(&previous),
+            "2,049 description characters must remain editable"
+        );
+        assert!(
+            state
+                .toast_error
+                .as_deref()
+                .is_some_and(|hint| hint.contains("2,048"))
+        );
+        assert!(commands.try_recv().is_err());
+    }
+
+    let corrected = "a".repeat(2_048);
+    compose(
+        &mut state,
+        ComposeAction::EventDescriptionChanged(format!(" {corrected} ")),
+    );
+    compose(&mut state, ComposeAction::SubmitEvent);
+    compose(&mut state, ComposeAction::SubmitEvent);
+    let event = next_event();
+    assert_eq!(event.name, previous.name);
+    assert_eq!(event.location.as_deref(), Some("Meeting Room"));
+    assert_eq!(event.description.as_deref(), Some(corrected.as_str()));
+    assert!(commands.try_recv().is_err());
+    assert!(state.drafts.event.is_none());
+    assert!(
+        state.toast_error.is_none(),
+        "successful retry must clear the event description error"
+    );
+
+    draft(&mut state, "Acceptable description".into());
+    state.toast_error = Some("Unrelated notice".into());
+    compose(&mut state, ComposeAction::SubmitEvent);
+    let _ = next_event();
+    assert_eq!(state.toast_error.as_deref(), Some("Unrelated notice"));
+    assert!(state.drafts.event.is_none());
+
+    draft(&mut state, "a".repeat(2_049));
+    compose(&mut state, ComposeAction::SubmitEvent);
+    compose(
+        &mut state,
+        ComposeAction::EventDescriptionChanged(corrected),
+    );
+    let previous = state.drafts.event.clone().expect("corrected draft");
+    assert!(commands.close(), "fixture must close the local outbox");
+    compose(&mut state, ComposeAction::SubmitEvent);
+    assert_eq!(state.drafts.event.as_ref(), Some(&previous));
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some("Couldn't queue the event. Your draft is still here.")
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn event_description_cap_demo_clears_only_its_own_toast_on_insertion() {
+    for unrelated in [None, Some("Unrelated notice")] {
+        let mut state = demo_state("event-description-demo");
+        let before = state.messages.len();
+        let compose = |state: &mut AppState, action| {
+            let _ = state.update(Message::Compose(action));
+        };
+        for action in [
+            ComposeAction::OpenEvent,
+            ComposeAction::EventNameChanged("Meeting".into()),
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+            ComposeAction::EventTimeChanged("18:00".into()),
+            ComposeAction::EventDescriptionChanged("a".repeat(2_049)),
+            ComposeAction::SubmitEvent,
+            ComposeAction::EventDescriptionChanged("a".repeat(2_048)),
+        ] {
+            compose(&mut state, action);
+        }
+        assert_eq!(state.messages.len(), before);
+        if let Some(unrelated) = unrelated {
+            state.toast_error = Some(unrelated.into());
+        } else {
+            assert!(
+                state
+                    .toast_error
+                    .as_deref()
+                    .is_some_and(|hint| hint.contains("2,048"))
+            );
+        }
+        compose(&mut state, ComposeAction::SubmitEvent);
+        assert_eq!(state.messages.len(), before + 1);
+        assert_eq!(
+            state.toast_error.as_deref(),
+            unrelated,
+            "demo insertion clears only the event description error"
+        );
+    }
+}
+
+#[test]
+fn event_description_cap_uses_trimmed_unicode_scalars_locally() {
+    let make = |description| super::compose::EventDraft {
+        chat_id: ChatId::from(CHAT_MAYA),
+        name: "Meeting".into(),
+        description,
+        location: String::new(),
+        date: "2099-06-15".into(),
+        time: "18:00".into(),
+        end_date: String::new(),
+        end_time: String::new(),
+    };
+    let accepted = "😀".repeat(2_048);
+    let draft = make(format!("\t{accepted}\u{2003}"));
+    assert_eq!(
+        draft.request(0).unwrap().description.as_deref(),
+        Some(accepted.as_str())
+    );
+
+    let decomposed = "e\u{0301}".repeat(1_024);
+    assert!(make(decomposed.clone()).request(0).is_ok());
+    assert!(make(format!("{decomposed}e")).request(0).is_err());
+    assert!(make("😀".repeat(2_049)).request(0).is_err());
 }
 
 #[test]
@@ -688,10 +1065,46 @@ fn unblocking_removes_the_contact_from_the_blocked_list() {
     let maya = ChatId::from(CHAT_MAYA);
     let _ = state.update(Message::ToggleBlockChat(maya.clone()));
     let _ = state.update(Message::Account(AccountAction::LoadBlocked));
-    assert!(state.account.blocked.iter().any(|c| c.jid == maya));
-    let _ = state.update(Message::Account(AccountAction::Unblock(maya.clone())));
+    assert!(
+        state
+            .account
+            .blocked
+            .contacts()
+            .iter()
+            .any(|c| c.jid == maya)
+    );
+    let old_ticket = state.blocked_action_ticket().expect("confirmed blocklist");
     let _ = state.update(Message::Account(AccountAction::LoadBlocked));
-    assert!(state.account.blocked.iter().all(|c| c.jid != maya));
+    let ticket = state.blocked_action_ticket().expect("refreshed blocklist");
+    assert_ne!(old_ticket, ticket);
+
+    // Deliver a row click from the previous render. It must not affect even
+    // the same contact in a newly confirmed snapshot.
+    let _ = state.update(Message::Account(AccountAction::Unblock {
+        ticket: old_ticket,
+        chat_id: maya.clone(),
+    }));
+    assert!(
+        state
+            .account
+            .blocked
+            .contacts()
+            .iter()
+            .any(|c| c.jid == maya)
+    );
+    let _ = state.update(Message::Account(AccountAction::Unblock {
+        ticket,
+        chat_id: maya.clone(),
+    }));
+    let _ = state.update(Message::Account(AccountAction::LoadBlocked));
+    assert!(
+        state
+            .account
+            .blocked
+            .contacts()
+            .iter()
+            .all(|c| c.jid != maya)
+    );
 }
 
 #[test]
@@ -823,10 +1236,12 @@ fn the_timeout_does_not_cut_short_a_page_loaded_from_local_storage() {
     let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
     state.backend = Some(backend);
 
+    let expected = MessagePageCursor::from(&state.messages[0]);
     let _ = state.update(Message::LoadOlderMessages);
     assert!(matches!(
         commands.try_recv(),
-        Ok(BackendCommand::LoadMessages { .. })
+        Ok(BackendCommand::LoadMessages { before: Some(cursor), limit, .. })
+            if cursor == expected && limit == OLDER_HISTORY_PAGE_SIZE
     ));
     state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT * 2);
 
