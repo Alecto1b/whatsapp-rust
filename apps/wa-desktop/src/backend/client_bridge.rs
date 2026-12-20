@@ -245,6 +245,13 @@ impl BridgeContext {
     }
 
     fn emit(&self, event: BackendEvent) {
+        if let BackendEvent::AuthChanged(auth) = &event {
+            let owner = match auth {
+                AuthState::Connected { self_jid, .. } => Some(self_jid.as_ref()),
+                _ => None,
+            };
+            self.account_session.observe_pin_owner(owner);
+        }
         if let Err(err) = self.evt_tx.try_send(event) {
             log::warn!("backend event queue full/closed: {err}");
         }
@@ -305,6 +312,8 @@ impl BridgeContext {
                     chats: page.chats,
                     archived_count: page.archived_count,
                     total_unread: page.total_unread,
+                    active_pinned_chat_ids: page.active_pinned_chat_ids,
+                    pin_stamp: self.account_session.next_pin_stamp(),
                 });
             }
             Ok(Err(err)) => self.emit_error(err),
@@ -881,6 +890,7 @@ impl BridgeContext {
                     .await
                     .is_ok()
                 {
+                    self.emit_chat_pin_facts(None).await;
                     self.emit_chat_upserted(&chat_id).await;
                     self.emit_current_chats_page().await;
                 }
@@ -956,7 +966,7 @@ impl BridgeContext {
                     .await
                     .is_ok()
                 {
-                    self.emit(BackendEvent::ChatRemoved(chat_id));
+                    self.emit_chat_removed(chat_id).await;
                     self.emit_current_chats_page().await;
                 }
             }
@@ -1067,6 +1077,60 @@ impl BridgeContext {
         }
     }
 
+    async fn apply_local_chat_pin(
+        &self,
+        chat_id: &ChatId,
+        pinned: bool,
+        ticket: &crate::model::ChatPinTicket,
+    ) -> Result<(), AppError> {
+        let stale = || AppError::Protocol(crate::model::CHAT_PIN_SYNC_NOTICE.into());
+        if !self.account_session.accepts_chat_pin_ticket(ticket) {
+            return Err(stale());
+        }
+        if pinned {
+            let target = chat_id.clone();
+            self.with_store(move |store| store.check_chat_pin_admission(&target))
+                .await?;
+        }
+        if !self.account_session.accepts_chat_pin_ticket(ticket) {
+            return Err(stale());
+        }
+        if let Some(ref client) = self.client {
+            let jid = chat_id
+                .as_str()
+                .parse::<Jid>()
+                .map_err(|err| AppError::Protocol(format!("pin chat target: {err}")))?;
+            let action = if pinned {
+                client.chat_actions().pin_chat(&jid).await
+            } else {
+                client.chat_actions().unpin_chat(&jid).await
+            };
+            action.map_err(|err| AppError::Protocol(format!("pin chat: {err}")))?;
+        }
+        if !self.account_session.accepts_chat_pin_ticket(ticket) {
+            return Err(stale());
+        }
+        let target = chat_id.clone();
+        self.with_store(move |store| store.update_chat_pin(&target, pinned))
+            .await
+    }
+
+    // Only membership-changing mutations need this extra observation. It is
+    // a full set, so it cannot supersede a reliable pin reply with mere row data.
+    async fn emit_chat_pin_facts(&self, removed_chat: Option<ChatId>) {
+        if let Ok(active_pinned_chat_ids) = self
+            .with_store(|store| store.active_pinned_chat_ids())
+            .await
+            && let Some(stamp) = self.account_session.next_pin_stamp()
+        {
+            self.emit(BackendEvent::ChatPinFacts {
+                active_pinned_chat_ids,
+                removed_chat,
+                stamp,
+            });
+        }
+    }
+
     async fn emit_chat_upserted(&self, chat_id: &ChatId) {
         let store = self.store.clone();
         let cid = chat_id.clone();
@@ -1075,6 +1139,11 @@ impl BridgeContext {
         {
             self.emit(BackendEvent::ChatUpserted(Box::new(summary)));
         }
+    }
+
+    async fn emit_chat_removed(&self, chat_id: ChatId) {
+        self.emit_chat_pin_facts(Some(chat_id.clone())).await;
+        self.emit(BackendEvent::ChatRemoved(chat_id));
     }
 
     async fn refresh_group_metadata(&self, group_jid: &Jid, chat_id: &ChatId) {
@@ -1204,6 +1273,8 @@ impl BridgeContext {
                             chats: page.chats,
                             archived_count: page.archived_count,
                             total_unread: page.total_unread,
+                            active_pinned_chat_ids: page.active_pinned_chat_ids,
+                            pin_stamp: self.account_session.next_pin_stamp(),
                         });
                     }
                     Ok(Err(err)) => self.emit_error(err),
@@ -1781,24 +1852,38 @@ impl BridgeContext {
                     let _ = client.presence().subscribe(jid).await;
                 }
             }
-            BackendCommand::TogglePin { chat_id, pinned } => {
-                if let Some(ref client) = self.client
-                    && let Ok(jid) = chat_id.as_str().parse::<Jid>()
-                {
-                    let res = if pinned {
-                        client.chat_actions().pin_chat(&jid).await
-                    } else {
-                        client.chat_actions().unpin_chat(&jid).await
-                    };
-                    if let Err(err) = res {
-                        self.emit_error(AppError::Protocol(format!("pin chat: {err}")));
-                        return true;
-                    }
+            BackendCommand::TogglePin {
+                chat_id,
+                pinned,
+                ticket,
+                reply,
+            } => {
+                if !self.account_session.accepts_chat_pin_ticket(&ticket) {
+                    return true;
                 }
-                let store = self.store.clone();
-                let cid = chat_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.update_chat_pin(&cid, pinned)).await;
+                let result = self.apply_local_chat_pin(&chat_id, pinned, &ticket).await;
+                if !self.account_session.accepts_chat_pin_ticket(&ticket) {
+                    return true;
+                }
+                let target = chat_id.clone();
+                let (active_pinned_chat_ids, target_pinned, cache_error) = match self
+                    .with_store(move |store| store.chat_pin_reply_facts(&target))
+                    .await
+                {
+                    Ok((ids, pinned)) => (Some(ids), pinned, None),
+                    Err(err) => (None, None, Some(err)),
+                };
+                if !self.account_session.accepts_chat_pin_ticket(&ticket) {
+                    return true;
+                }
+                // A capacity-one, single-result reply does not share the lossy
+                // page bus and never awaits an idle/dropped UI during shutdown.
+                let _ = reply.try_send(crate::model::ChatPinReply {
+                    stamp: self.account_session.next_pin_stamp(),
+                    active_pinned_chat_ids,
+                    target_pinned,
+                    error: result.err().or(cache_error),
+                });
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
             }
@@ -1840,11 +1925,12 @@ impl BridgeContext {
                     }
                 }
                 let key = chat_id.clone();
-                if let Err(err) = self
+                match self
                     .with_store(move |s| s.update_chat_archive_at(&key, archived, cutoff, revision))
                     .await
                 {
-                    self.emit_error(err);
+                    Ok(()) => self.emit_chat_pin_facts(None).await,
+                    Err(err) => self.emit_error(err),
                 }
                 self.emit_chat_upserted(&chat_id).await;
                 self.emit_current_chats_page().await;
@@ -1940,7 +2026,7 @@ impl BridgeContext {
                 let cid = chat_id.clone();
                 let _ = tokio::task::spawn_blocking(move || store.delete_chat(&cid)).await;
                 self.media_cache.clear_chat_previews(Some(&chat_id));
-                self.emit(BackendEvent::ChatRemoved(chat_id));
+                self.emit_chat_removed(chat_id).await;
                 self.emit_current_chats_page().await;
             }
             BackendCommand::LeaveGroup { chat_id } => {
@@ -2236,5 +2322,113 @@ mod tests {
         assert!(MessageRef::new(&group, id, Some(&participant), false).is_ok());
         assert_eq!(participant_for_delete(&group, author, true), None);
         assert_eq!(participant_for_delete(&direct, author, false), None);
+    }
+}
+
+#[cfg(test)]
+mod chat_pin_tests {
+    use super::session_end::tests::{linked_account, run};
+    use super::*;
+    use crate::model::ChatPinTicket;
+
+    #[test]
+    fn pin_chat_limit_actor_rejects_queued_stale_generation_after_owner_a_b_a() {
+        // Temp SQLite rows and process-local events only; no SDK client is attached.
+        let mut fixture = linked_account("pin-ticket-actor-aba");
+        let target = ChatId::from("15550100001@s.whatsapp.net");
+        let auth = |owner: &str| {
+            BackendEvent::AuthChanged(AuthState::Connected {
+                self_jid: Arc::from(owner),
+                self_name: "Synthetic account".into(),
+                self_about: String::new(),
+            })
+        };
+        let owner_a = "15550101001@s.whatsapp.net";
+        fixture.ctx.emit(auth(owner_a));
+        let old_ticket = ChatPinTicket::new(&fixture.ctx.account_session.pin_scope().unwrap());
+        fixture.ctx.emit(auth("15550101002@s.whatsapp.net"));
+        fixture.ctx.emit(auth(owner_a));
+        fixture.drain();
+        assert!(fixture.ctx.client.is_none());
+
+        let (old_reply, old_completion) = async_channel::bounded(1);
+        assert!(run(fixture.ctx.handle_command(BackendCommand::TogglePin {
+            chat_id: target.clone(),
+            pinned: true,
+            ticket: old_ticket,
+            reply: old_reply,
+        })));
+        assert!(matches!(
+            old_completion.try_recv(),
+            Err(async_channel::TryRecvError::Closed)
+        ));
+        assert!(
+            !fixture
+                .ctx
+                .store
+                .get_chat_summary(&target)
+                .unwrap()
+                .unwrap()
+                .is_pinned
+        );
+        assert!(fixture.drain().is_empty());
+
+        let fresh = ChatPinTicket::new(&fixture.ctx.account_session.pin_scope().unwrap());
+        let (reply, completion) = async_channel::bounded(1);
+        assert!(run(fixture.ctx.handle_command(BackendCommand::TogglePin {
+            chat_id: target.clone(),
+            pinned: true,
+            ticket: fresh,
+            reply,
+        })));
+        assert!(
+            fixture
+                .ctx
+                .store
+                .get_chat_summary(&target)
+                .unwrap()
+                .unwrap()
+                .is_pinned
+        );
+        let result = completion
+            .try_recv()
+            .expect("fresh ticket received a reply");
+        assert_eq!(result.target_pinned, Some(true));
+        assert_eq!(result.active_pinned_chat_ids, Some(vec![target]));
+        assert!(result.error.is_none());
+    }
+
+    #[test]
+    fn pin_chat_limit_actor_replies_even_when_every_ordinary_update_is_dropped() {
+        let mut fixture = linked_account("pin-ticket-full-event-bus");
+        assert!(fixture.ctx.client.is_none(), "no SDK client is attached");
+        let target = ChatId::from("15550100001@s.whatsapp.net");
+        let (ordinary, ordinary_inbox) = async_channel::bounded(1);
+        ordinary
+            .try_send(BackendEvent::ToastError(AppError::Backend(
+                "sentinel".into(),
+            )))
+            .unwrap();
+        fixture.ctx.evt_tx = ordinary;
+
+        let ticket = ChatPinTicket::new(&fixture.ctx.account_session.pin_scope().unwrap());
+        let (reply, completion) = async_channel::bounded(1);
+        assert!(run(fixture.ctx.handle_command(BackendCommand::TogglePin {
+            chat_id: target.clone(),
+            pinned: true,
+            ticket,
+            reply,
+        })));
+        let result = completion
+            .try_recv()
+            .expect("independent reply while ordinary bus is full");
+        assert_eq!(result.target_pinned, Some(true));
+        assert_eq!(result.active_pinned_chat_ids, Some(vec![target]));
+        assert!(result.error.is_none());
+        assert!(matches!(
+            ordinary_inbox.try_recv(),
+            Ok(BackendEvent::ToastError(AppError::Backend(message))) if message == "sentinel"
+        ));
+        assert!(ordinary_inbox.try_recv().is_err());
     }
 }

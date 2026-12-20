@@ -304,6 +304,12 @@ pub enum Message {
     Motion(motion::MotionAction),
 }
 
+struct ChatPinRequest {
+    pinned: bool,
+    reserves_slot: bool,
+    ticket: crate::model::ChatPinTicket,
+}
+
 pub struct AppState {
     pub config: AppConfig,
     pub backend: Option<BackendHandle>,
@@ -319,6 +325,11 @@ pub struct AppState {
     pub chat_filter: ChatFilter,
     pub search_query: String,
     pub chats: Vec<ChatSummary>,
+    // A filtered page is never evidence of spare pin capacity.
+    confirmed_active_pins: Option<HashSet<ChatId>>,
+    chat_pin_account: Option<Arc<()>>,
+    chat_pin_revision: u64,
+    chat_pin_requests: HashMap<ChatId, ChatPinRequest>,
     pub archived_count: u32,
     pub total_unread: u32,
     pub active_chat_id: Option<ChatId>,
@@ -576,6 +587,10 @@ impl AppState {
             chat_filter: ChatFilter::All,
             search_query: String::new(),
             chats: Vec::new(),
+            confirmed_active_pins: None,
+            chat_pin_account: None,
+            chat_pin_revision: 0,
+            chat_pin_requests: HashMap::new(),
             archived_count: 0,
             total_unread: 0,
             active_chat_id: None,
@@ -1117,7 +1132,7 @@ impl AppState {
             Message::SetChatTimer(chat_id, timer) => self.set_chat_timer(chat_id, timer),
             Message::SearchInChatChanged(query) => self.handle_search_in_chat_changed(query),
             Message::SubmitSearchInChat => self.handle_submit_search_in_chat(),
-            Message::TogglePinChat(chat_id) => self.handle_toggle_pin_chat(chat_id),
+            Message::TogglePinChat(chat_id) => return self.handle_toggle_pin_chat(chat_id),
             Message::ToggleMuteChat(chat_id) => self.toggle_mute_chat(chat_id),
             Message::Mute(action) => self.handle_mute(action),
             Message::Groups(action) => return self.handle_group(action),
@@ -2216,12 +2231,214 @@ impl AppState {
             .status(self.active_chat_id.as_ref(), &self.search_in_chat_query)
     }
 
-    fn handle_toggle_pin_chat(&mut self, chat_id: ChatId) {
-        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
-            return;
+    fn reset_chat_pin_quota(&mut self) {
+        self.confirmed_active_pins = None;
+        self.chat_pin_account = None;
+        self.chat_pin_revision = 0;
+        self.chat_pin_requests.clear();
+    }
+
+    fn is_current_pin_scope(&self, scope: &Arc<()>) -> bool {
+        let owner = self.self_identity().map(|(owner, _, _)| owner);
+        self.backend
+            .as_ref()
+            .is_some_and(|backend| backend.account_session.matches_pin_scope(scope, owner))
+    }
+
+    fn install_pin_observation(
+        &mut self,
+        stamp: &crate::model::ChatPinStamp,
+        active_pinned_chat_ids: Option<Vec<ChatId>>,
+    ) -> bool {
+        if !self.is_current_pin_scope(&stamp.scope) {
+            return false;
+        }
+        if !self
+            .chat_pin_account
+            .as_ref()
+            .is_some_and(|known| Arc::ptr_eq(known, &stamp.scope))
+        {
+            self.reset_chat_pin_quota();
+            self.chat_pin_account = Some(Arc::clone(&stamp.scope));
+        }
+        if stamp.revision <= self.chat_pin_revision {
+            return false;
+        }
+        // Failed reads leave quota unknown but are not an authoritative
+        // watermark that can supersede a delayed, complete cache observation.
+        if active_pinned_chat_ids.is_some() {
+            self.chat_pin_revision = stamp.revision;
+        }
+        self.confirmed_active_pins = active_pinned_chat_ids.map(|ids| ids.into_iter().collect());
+        true
+    }
+
+    fn project_active_pin(
+        chat: &mut ChatSummary,
+        confirmed: Option<&HashSet<ChatId>>,
+        requests: &HashMap<ChatId, ChatPinRequest>,
+    ) {
+        if chat.in_active_chat_pin_scope()
+            && let Some(confirmed) = confirmed
+        {
+            chat.is_pinned = confirmed.contains(&chat.id)
+                && !requests
+                    .get(&chat.id)
+                    .is_some_and(|request| !request.pinned);
+        }
+    }
+
+    fn refresh_visible_chat_pins(&mut self) {
+        for chat in &mut self.chats {
+            Self::project_active_pin(
+                chat,
+                self.confirmed_active_pins.as_ref(),
+                &self.chat_pin_requests,
+            );
+        }
+        if let Some(details) = &mut self.active_details
+            && let Some(chat) = self.chats.iter().find(|chat| chat.id == details.chat_id)
+        {
+            details.is_pinned = chat.is_pinned;
+        }
+        sort_chats(&mut self.chats);
+    }
+
+    fn request_local_chat_pin(
+        &mut self,
+        chat_id: ChatId,
+        pinned: bool,
+        reserves_slot: bool,
+    ) -> Option<Task<Message>> {
+        let scope = self
+            .chat_pin_account
+            .as_ref()
+            .filter(|scope| self.is_current_pin_scope(scope))?;
+        let ticket = crate::model::ChatPinTicket::new(scope);
+        let (reply, completion) = async_channel::bounded(1);
+        if !self.backend.as_ref()?.try_send(BackendCommand::TogglePin {
+            chat_id: chat_id.clone(),
+            pinned,
+            ticket: ticket.clone(),
+            reply,
+        }) {
+            return None;
+        }
+        self.chat_pin_requests.insert(
+            chat_id.clone(),
+            ChatPinRequest {
+                pinned,
+                reserves_slot,
+                ticket: ticket.clone(),
+            },
+        );
+        Some(Task::perform(
+            async move {
+                completion
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| crate::model::ChatPinReply {
+                        stamp: None,
+                        active_pinned_chat_ids: None,
+                        target_pinned: None,
+                        error: Some(crate::model::AppError::Backend(
+                            "Couldn't confirm this chat pin change. Try again.".into(),
+                        )),
+                    })
+            },
+            move |reply| {
+                Message::BackendEvent(Box::new(BackendEvent::ChatPinSettled {
+                    chat_id,
+                    pinned,
+                    ticket,
+                    reply,
+                }))
+            },
+        ))
+    }
+
+    fn handle_toggle_pin_chat(&mut self, chat_id: ChatId) -> Task<Message> {
+        use crate::model::{ACTIVE_CHAT_PIN_LIMIT, CHAT_PIN_LIMIT_NOTICE, CHAT_PIN_SYNC_NOTICE};
+
+        let Some(index) = self.chats.iter().position(|c| c.id == chat_id) else {
+            return Task::none();
         };
-        chat.is_pinned = !chat.is_pinned;
-        let pinned = chat.is_pinned;
+        let chat = &self.chats[index];
+        let pinned = !chat.is_pinned;
+        if !self.is_demo_mode()
+            && !self
+                .chat_pin_account
+                .as_ref()
+                .is_some_and(|scope| self.is_current_pin_scope(scope))
+        {
+            self.toast_error = Some(CHAT_PIN_SYNC_NOTICE.into());
+            return Task::none();
+        }
+        if pinned && chat.in_active_chat_pin_scope() {
+            if self.is_demo_mode() {
+                // Demo owns its full fixture, even when the view filters the list.
+                if self
+                    .chats
+                    .iter()
+                    .filter(|c| c.in_active_chat_pin_scope() && c.is_pinned)
+                    .count()
+                    >= ACTIVE_CHAT_PIN_LIMIT
+                {
+                    self.toast_error = Some(CHAT_PIN_LIMIT_NOTICE.into());
+                    return Task::none();
+                }
+            } else {
+                let Some(confirmed) = &self.confirmed_active_pins else {
+                    self.toast_error = Some(CHAT_PIN_SYNC_NOTICE.into());
+                    return Task::none();
+                };
+                if confirmed.contains(&chat_id)
+                    || self
+                        .chat_pin_requests
+                        .get(&chat_id)
+                        .is_some_and(|request| request.reserves_slot)
+                {
+                    // Await the authoritative row, without double-enqueuing.
+                    return Task::none();
+                }
+                let reserved = self
+                    .chat_pin_requests
+                    .iter()
+                    .filter(|(id, request)| request.reserves_slot && !confirmed.contains(*id))
+                    .count();
+                let used = confirmed.len() + reserved;
+                if used >= ACTIVE_CHAT_PIN_LIMIT {
+                    self.toast_error = Some(CHAT_PIN_LIMIT_NOTICE.into());
+                    return Task::none();
+                }
+                // Avoid reordering on guessed or stale capacity; the actor's
+                // acknowledgement will present an accepted pin.
+                return self
+                    .request_local_chat_pin(chat_id, true, true)
+                    .unwrap_or_else(|| {
+                        self.toast_error = Some("Couldn't pin this chat. Try again.".into());
+                        Task::none()
+                    });
+            }
+        }
+
+        let task = if self.is_demo_mode() {
+            Task::none()
+        } else {
+            let Some(task) = self.request_local_chat_pin(chat_id.clone(), pinned, false) else {
+                self.toast_error = Some(
+                    if pinned {
+                        "Couldn't pin this chat. Try again."
+                    } else {
+                        "Couldn't unpin this chat. Try again."
+                    }
+                    .into(),
+                );
+                return Task::none();
+            };
+            task
+        };
+        self.chats[index].is_pinned = pinned;
         sort_chats(&mut self.chats);
 
         if let Some(details) = &mut self.active_details
@@ -2234,9 +2451,7 @@ impl AppState {
         {
             details.is_pinned = pinned;
         }
-        if !self.is_demo_mode() {
-            self.send_backend(BackendCommand::TogglePin { chat_id, pinned });
-        }
+        task
     }
 
     fn handle_toggle_archive_chat(&mut self, chat_id: ChatId) {
@@ -2665,8 +2880,10 @@ impl AppState {
                     AuthState::Connected { self_jid, .. } => Some(self_jid.as_ref()),
                     _ => None,
                 };
-                if self.self_identity().map(|(owner, _, _)| owner) != next_owner {
+                let owner_changed = self.self_identity().map(|(owner, _, _)| owner) != next_owner;
+                if owner_changed {
                     self.playback_rate_claim = None;
+                    self.reset_chat_pin_quota();
                 }
                 self.mini_voice_auth_changed(&auth);
                 if let AuthState::Connected {
@@ -2720,8 +2937,10 @@ impl AppState {
                         self.request_current_block(chat);
                     }
                 }
-                if became_connected {
+                if owner_changed && matches!(self.auth, AuthState::Connected { .. }) {
                     self.request_live_chats();
+                }
+                if became_connected {
                     self.send_backend(BackendCommand::LoadStarredMessages);
                     self.send_backend(BackendCommand::LoadChannels);
                     self.send_backend(BackendCommand::LoadCommunities);
@@ -2735,14 +2954,22 @@ impl AppState {
                 mut chats,
                 archived_count,
                 total_unread,
+                active_pinned_chat_ids,
+                pin_stamp,
             } => {
+                if let Some(stamp) = pin_stamp {
+                    if !self.is_current_pin_scope(&stamp.scope) {
+                        return Task::none();
+                    }
+                    self.install_pin_observation(&stamp, active_pinned_chat_ids);
+                }
                 let open_chat = self
                     .active_chat()
                     .filter(|open| chats.iter().all(|c| c.id != open.id))
                     .cloned();
                 chats.extend(open_chat);
-                sort_chats(&mut chats);
                 self.chats = chats;
+                self.refresh_visible_chat_pins();
                 self.stop_locked_mini_voice();
                 self.archived_count = archived_count;
                 self.total_unread = total_unread;
@@ -2750,8 +2977,70 @@ impl AppState {
                 self.request_list_chats();
                 self.preload_listed_chats();
             }
+            BackendEvent::ChatPinFacts {
+                active_pinned_chat_ids,
+                removed_chat,
+                stamp,
+            } => {
+                if self.install_pin_observation(&stamp, Some(active_pinned_chat_ids)) {
+                    if let Some(chat_id) = removed_chat {
+                        self.chat_pin_requests.remove(&chat_id);
+                    }
+                    self.refresh_visible_chat_pins();
+                }
+            }
+            BackendEvent::ChatPinSettled {
+                chat_id,
+                pinned,
+                ticket,
+                reply,
+            } => {
+                let current = self.chat_pin_account.as_ref().is_some_and(|scope| {
+                    self.is_current_pin_scope(scope) && ticket.in_account(scope)
+                }) && self.chat_pin_requests.get(&chat_id).is_some_and(|request| {
+                    request.pinned == pinned && request.ticket.same_request(&ticket)
+                });
+                if current {
+                    self.chat_pin_requests.remove(&chat_id);
+                    let newer = reply.stamp.as_ref().is_some_and(|stamp| {
+                        self.install_pin_observation(stamp, reply.active_pinned_chat_ids)
+                    });
+                    if newer || reply.stamp.is_none() {
+                        if let Some(confirmed) = reply
+                            .target_pinned
+                            .or_else(|| reply.error.as_ref().map(|_| !pinned))
+                        {
+                            if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+                                chat.is_pinned = confirmed;
+                            }
+                            if let Some(details) = &mut self.active_details
+                                && details.chat_id == chat_id
+                            {
+                                details.is_pinned = confirmed;
+                            }
+                        }
+                        if reply.stamp.is_none() {
+                            self.confirmed_active_pins = None;
+                        }
+                    }
+                    self.refresh_visible_chat_pins();
+                    if let Some(error) = reply.error {
+                        self.toast_error = Some(error.to_string());
+                    }
+                }
+            }
             BackendEvent::ChatUpserted(chat) => {
-                let incoming = *chat;
+                let mut incoming = *chat;
+                Self::project_active_pin(
+                    &mut incoming,
+                    self.confirmed_active_pins.as_ref(),
+                    &self.chat_pin_requests,
+                );
+                if let Some(details) = &mut self.active_details
+                    && details.chat_id == incoming.id
+                {
+                    details.is_pinned = incoming.is_pinned;
+                }
                 if let Some(existing) = self.chats.iter_mut().find(|c| c.id == incoming.id) {
                     *existing = incoming;
                 } else {
