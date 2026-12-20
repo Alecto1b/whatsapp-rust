@@ -1191,6 +1191,58 @@ mod tests {
     }
 
     #[test]
+    fn an_offline_or_display_only_owner_cannot_overwrite_the_saved_speed() {
+        use crate::model::{AuthState, BackendEvent, DemoMode};
+        use crate::state::preferences::Preferences;
+
+        let (mut state, decoder) = with_fake_engine("rate_owner_continuity");
+        playing_note(&mut state, &decoder);
+        let authenticated = state.auth.clone();
+        state.config.demo_mode = DemoMode::Live;
+        cycle_speed(&mut state);
+        assert!(wait_until(|| decoder.opened().len() == 2));
+        let dir = state.config.data_dir.clone();
+        let preferences = dir.join("preferences.json");
+        let committed = std::fs::read(&preferences).expect("saved synthetic profile");
+        assert_eq!(Preferences::load(&dir).voice_speed, PlaybackSpeed::X1_5);
+
+        for auth in [
+            AuthState::Disconnected {
+                reason: "synthetic disconnect".into(),
+            },
+            AuthState::Connected {
+                // The bridge uses this display fallback when it has no own JID.
+                self_jid: Arc::from("me"),
+                self_name: String::new(),
+                self_about: String::new(),
+            },
+        ] {
+            let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+                auth,
+            ))));
+            state.stop_playback();
+            let opened = decoder.opened().len();
+            toggle(&mut state, RUST_CORE_VOICE);
+            assert!(wait_until(|| decoder.opened().len() == opened + 1));
+            assert_eq!(decoder.opened()[opened].2, PlaybackSpeed::X1_5);
+            cycle_speed(&mut state);
+            assert!(wait_until(|| decoder.opened().len() == opened + 2));
+            assert_eq!(decoder.opened()[opened + 1].2, PlaybackSpeed::X2);
+            assert_eq!(state.account.voice_speed, PlaybackSpeed::X1_5);
+            assert_eq!(std::fs::read(&preferences).unwrap(), committed);
+        }
+
+        state.stop_playback();
+        let opened = decoder.opened().len();
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+            authenticated,
+        ))));
+        assert!(state.playback.is_none());
+        assert_eq!(decoder.opened().len(), opened);
+        assert_eq!(std::fs::read(preferences).unwrap(), committed);
+    }
+
+    #[test]
     fn explicit_speed_survives_close_and_reopening_local_profile_without_autoplay() {
         use crate::model::DemoMode;
         use crate::state::account::AccountState;
