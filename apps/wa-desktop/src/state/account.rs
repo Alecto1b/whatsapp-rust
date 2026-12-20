@@ -20,6 +20,7 @@ pub struct AccountState {
     pub default_timer: DisappearingTimer,
     pub notifications: NotificationPrefs,
     pub chats: ChatPrefs,
+    pub(super) voice_speed: crate::backend::playback::PlaybackSpeed,
     pub profile_photo: Option<PathBuf>,
 }
 
@@ -100,6 +101,7 @@ impl AccountState {
             notifications: preferences.notifications,
             default_timer: preferences.default_timer,
             chats: preferences.chats,
+            voice_speed: preferences.voice_speed,
             ..Self::default()
         }
     }
@@ -500,6 +502,7 @@ impl AppState {
             default_timer: self.account.default_timer,
             reduce_motion: self.motion.preference(),
             chats: self.account.chats,
+            voice_speed: self.account.voice_speed,
         };
         if let Err(err) = preferences.save(&self.config.data_dir) {
             self.toast_error = Some(err.to_string());

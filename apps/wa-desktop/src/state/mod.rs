@@ -78,7 +78,7 @@ use crate::state::compose::{ComposeAction, Drafts, ExpressionTab};
 use crate::state::demo_seed::{DemoStore, demo_pair_code_for_phone, demo_pairing_auth};
 use crate::state::edit_draft::{EditAction, EditDraft};
 use crate::state::notifications::{NotificationClicks, notification_click_stream};
-use crate::state::playback::PlaybackState;
+use crate::state::playback::{PlaybackRateClaim, PlaybackState};
 use crate::state::preferences::Preferences;
 use crate::state::recording::{CameraState, CaptureAction, VoiceState};
 use crate::state::selection::{ForwardAction, ForwardDraft, Selection, SelectionAction};
@@ -239,7 +239,7 @@ pub enum Message {
     TogglePlayback(Arc<str>),
     MiniVoice(mini_voice::MiniVoiceAction),
     SeekVoiceNote(Arc<str>, f32),
-    CyclePlaybackSpeed,
+    CyclePlaybackSpeed(Arc<PlaybackRateClaim>),
     PlaybackProgress { session: u64, position_ms: u64 },
     PlaybackFinished { session: u64 },
     PlaybackFailed { session: u64, error: PlaybackError },
@@ -380,6 +380,7 @@ pub struct AppState {
     pub calls: CallsModel,
     pub audio: audio_devices::AudioDevices,
     pub playback: Option<PlaybackState>,
+    playback_rate_claim: Option<Arc<PlaybackRateClaim>>,
     voice_sequence: playback::VoiceSequence,
     mini_voice: Option<mini_voice::MiniVoiceSource>,
     played_notes: HashSet<Arc<str>>,
@@ -534,6 +535,7 @@ impl AppState {
                 DemoMode::DemoChats | DemoMode::DemoPairing => CallsMode::Demo,
             }),
             playback: None,
+            playback_rate_claim: None,
             voice_sequence: Default::default(),
             mini_voice: None,
             played_notes: HashSet::new(),
@@ -898,7 +900,11 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let old_rate_view = self.playback_rate_view();
         let task = self.handle_message(message);
+        if old_rate_view != self.playback_rate_view() {
+            self.rotate_playback_rate_claim();
+        }
         self.sync_motion();
         let follow_ups: Vec<Task<Message>> = [
             self.take_timeline_snap(),
@@ -1066,7 +1072,7 @@ impl AppState {
             Message::SeekVoiceNote(message_id, fraction) => {
                 self.seek_voice_note(message_id, fraction);
             }
-            Message::CyclePlaybackSpeed => self.handle_cycle_playback_speed(),
+            Message::CyclePlaybackSpeed(claim) => self.handle_cycle_playback_speed(claim),
             Message::PlaybackProgress {
                 session,
                 position_ms,
@@ -1519,6 +1525,7 @@ impl AppState {
 
     /// Drops state that belongs to the conversation being left.
     fn reset_chat_scoped_features(&mut self) {
+        self.rotate_playback_rate_claim();
         self.voice_sequence.disarm();
         self.selection = None;
         self.forward = None;
@@ -2627,6 +2634,13 @@ impl AppState {
     fn handle_backend_event(&mut self, event: BackendEvent) -> Task<Message> {
         match event {
             BackendEvent::AuthChanged(auth) => {
+                let next_owner = match &auth {
+                    AuthState::Connected { self_jid, .. } => Some(self_jid.as_ref()),
+                    _ => None,
+                };
+                if self.self_identity().map(|(owner, _, _)| owner) != next_owner {
+                    self.playback_rate_claim = None;
+                }
                 self.mini_voice_auth_changed(&auth);
                 if let AuthState::Connected {
                     self_jid: current, ..

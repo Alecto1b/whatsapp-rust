@@ -2014,6 +2014,7 @@ mod tests {
                 RowExtras {
                     playback: NotePlayback {
                         active: None,
+                        rate_claim: None,
                         played: false,
                         resume_ms: 0,
                     },
