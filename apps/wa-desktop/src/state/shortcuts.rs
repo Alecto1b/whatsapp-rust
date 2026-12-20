@@ -7,7 +7,7 @@ use super::edit_draft::EditAction;
 use super::groups::GroupAction;
 use super::media_viewer::ViewerAction;
 use super::new_chat::NEW_CHAT_SEARCH_ID;
-use super::recording::CaptureAction;
+use super::recording::{CaptureAction, VoiceState};
 use super::selection::{ForwardAction, SelectionAction};
 use super::{AppState, CHAT_SEARCH_ID, COMPOSER_ID, Message, SEARCH_IN_CHAT_ID};
 use crate::model::{Confirmation, NavTab, Popup, RightDrawerMode, SettingsPage};
@@ -30,6 +30,7 @@ pub enum Shortcut {
     Settings,
     Profile,
     EmojiPanel,
+    StickerPanel,
     ChatInfo,
     BlockContact,
     Attach,
@@ -95,6 +96,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             ',' => Some(Shortcut::Settings),
             'p' => Some(Shortcut::Profile),
             'e' => Some(Shortcut::EmojiPanel),
+            's' => Some(Shortcut::StickerPanel),
             't' => Some(Shortcut::ToggleTheme),
             'd' => Some(Shortcut::ForwardSelection),
             _ => None,
@@ -292,6 +294,37 @@ impl AppState {
                 } else {
                     self.expression_tab = ExpressionTab::Emoji;
                     self.update(Message::TogglePopup(Popup::EmojiPanel))
+                }
+            }
+            Shortcut::StickerPanel => {
+                let covered_drawer =
+                    self.is_right_drawer_overlay() && self.right_drawer != RightDrawerMode::Closed;
+                let encoding_here =
+                    matches!(&self.voice, VoiceState::Encoding { chat_id: id } if id == &chat_id);
+                if self.active_chat().is_none()
+                    || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+                    || covered_drawer
+                    || self.has_non_popup_modal()
+                    || self.active_attach_preview().is_some()
+                    || self.groups.confirm.is_some()
+                    || self.groups.add_members.is_some()
+                    || self.groups.editing.is_some()
+                    || self.calls.state().info().is_some()
+                    || self.compose_block().is_some()
+                    || self.has_voice_draft()
+                    || encoding_here
+                {
+                    return Task::none();
+                }
+                match self.popup {
+                    Popup::None => {
+                        self.expression_tab = ExpressionTab::Sticker;
+                        self.update(Message::TogglePopup(Popup::EmojiPanel))
+                    }
+                    Popup::EmojiPanel if self.expression_tab != ExpressionTab::Sticker => {
+                        self.handle_compose(ComposeAction::ShowExpressions(ExpressionTab::Sticker))
+                    }
+                    _ => Task::none(),
                 }
             }
             Shortcut::Attach => self.update(Message::TogglePopup(Popup::AttachMenu)),
