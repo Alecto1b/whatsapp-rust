@@ -178,6 +178,7 @@ pub struct ChatsPage {
     pub chats: Vec<ChatSummary>,
     pub archived_count: u32,
     pub total_unread: u32,
+    pub active_pinned_chat_ids: Option<Vec<ChatId>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -984,11 +985,76 @@ impl UiCacheStore {
             .collect::<QueryResult<Vec<_>>>()
             .map_err(|e| crate::model::AppError::Database(format!("query_chats identity: {e}")))?;
 
+        let active_pinned_chat_ids = match Self::query_active_pinned_chat_ids(&mut conn) {
+            Ok(ids) => Some(ids),
+            Err(err) => {
+                log::warn!("could not read active chat pins: {err}");
+                None
+            }
+        };
         Ok(ChatsPage {
             chats,
             archived_count: archived_count.max(0) as u32,
             total_unread: total_unread.max(0) as u32,
+            active_pinned_chat_ids,
         })
+    }
+
+    fn query_active_pinned_chat_ids(conn: &mut SqliteConnection) -> QueryResult<Vec<ChatId>> {
+        // Keep the quota independent of search, folder, filter and page offset.
+        sql_query(
+            "SELECT jid AS val FROM chats
+             WHERE is_archived = 0 AND is_pinned != 0 AND jid NOT LIKE '%@newsletter'
+             ORDER BY jid",
+        )
+        .load::<TextRow>(conn)
+        .map(|rows| rows.into_iter().map(|row| ChatId::from(row.val)).collect())
+    }
+
+    pub(crate) fn active_pinned_chat_ids(&self) -> Result<Vec<ChatId>, crate::model::AppError> {
+        let mut conn = self.conn()?;
+        Self::query_active_pinned_chat_ids(&mut conn)
+            .map_err(|err| crate::model::AppError::Database(format!("active chat pins: {err}")))
+    }
+
+    pub(crate) fn chat_pin_reply_facts(
+        &self,
+        chat_id: &ChatId,
+    ) -> Result<(Vec<ChatId>, Option<bool>), crate::model::AppError> {
+        let mut conn = self.conn()?;
+        // Pair the persisted target and canonical pin facts in one read snapshot.
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let ids = Self::query_active_pinned_chat_ids(conn)?;
+            let pinned = sql_query("SELECT is_pinned AS val FROM chats WHERE jid = ?1")
+                .bind::<Text, _>(chat_id.as_str())
+                .get_result::<IntRow>(conn)
+                .optional()?
+                .map(|row| row.val != 0);
+            Ok((ids, pinned))
+        })
+        .map_err(|err| crate::model::AppError::Database(format!("chat pin reply: {err}")))
+    }
+
+    /// Recheck against SQLite when the command reaches the actor. A phone may
+    /// have changed the pin set since the UI checked its last snapshot.
+    pub(crate) fn check_chat_pin_admission(
+        &self,
+        chat_id: &ChatId,
+    ) -> Result<(), crate::model::AppError> {
+        use crate::model::{
+            ACTIVE_CHAT_PIN_LIMIT, AppError, CHAT_PIN_LIMIT_NOTICE, CHAT_PIN_SYNC_NOTICE,
+        };
+
+        let chat = self
+            .get_chat_summary(chat_id)?
+            .ok_or_else(|| AppError::Protocol(CHAT_PIN_SYNC_NOTICE.into()))?;
+        if chat.in_active_chat_pin_scope()
+            && !chat.is_pinned
+            && self.active_pinned_chat_ids()?.len() >= ACTIVE_CHAT_PIN_LIMIT
+        {
+            return Err(AppError::Protocol(CHAT_PIN_LIMIT_NOTICE.into()));
+        }
+        Ok(())
     }
 
     pub fn get_chat_summary(
@@ -3752,6 +3818,73 @@ mod tests {
             .unwrap();
         assert_eq!(searched.chats.len(), 1);
         assert_eq!(searched.chats[0].title.as_ref(), "Alice Smith");
+    }
+
+    #[test]
+    fn pin_chat_limit_cache_is_independent_of_page_filters_and_excludes_archived() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let active_pins = [
+            ChatId::from("15550001001@s.whatsapp.net"),
+            ChatId::from("15550001002@s.whatsapp.net"),
+            ChatId::from("15550001003@s.whatsapp.net"),
+        ];
+        let visible = ChatId::from("15550001004@s.whatsapp.net");
+        let archived = ChatId::from("15550001005@s.whatsapp.net");
+        for (index, chat) in active_pins.iter().chain([&visible, &archived]).enumerate() {
+            let body = if chat == &visible {
+                "only visible"
+            } else {
+                "hidden"
+            };
+            store
+                .upsert_message(
+                    &sample_msg(
+                        chat.as_str(),
+                        &format!("m{index}"),
+                        100 + index as i64,
+                        true,
+                        body,
+                    ),
+                    false,
+                )
+                .unwrap();
+        }
+        for chat in &active_pins {
+            store.update_chat_pin(chat, true).unwrap();
+        }
+        store.update_chat_archive(&archived, true, None).unwrap();
+        // Simulate an independently synced stale pin on an archived row.
+        store.update_chat_pin(&archived, true).unwrap();
+        store.update_chat_favorite(&visible, true).unwrap();
+
+        let filtered = store
+            .query_chats(ChatFilter::Favorites, "only", false, 1, 0)
+            .unwrap();
+        assert_eq!(
+            filtered
+                .chats
+                .iter()
+                .map(|chat| &chat.id)
+                .collect::<Vec<_>>(),
+            [&visible]
+        );
+        assert_eq!(
+            filtered.active_pinned_chat_ids.as_deref(),
+            Some(active_pins.as_slice())
+        );
+        let offset = store.query_chats(ChatFilter::All, "", false, 1, 3).unwrap();
+        assert_eq!(
+            offset.active_pinned_chat_ids.as_deref(),
+            Some(active_pins.as_slice())
+        );
+        assert!(store.check_chat_pin_admission(&visible).is_err());
+        assert!(
+            store
+                .check_chat_pin_admission(&ChatId::from("15550001006@s.whatsapp.net"))
+                .is_err()
+        );
+        store.update_chat_pin(&active_pins[0], false).unwrap();
+        assert!(store.check_chat_pin_admission(&visible).is_ok());
     }
 
     #[test]

@@ -17,6 +17,7 @@ impl super::AppState {
         self.alerted_chats.clear();
         self.warm.clear();
         self.chats.clear();
+        self.reset_chat_pin_quota();
         self.unlisted_chat = None;
         self.person_chats = Default::default();
         self.unarchive_chats = None;

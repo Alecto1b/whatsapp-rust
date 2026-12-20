@@ -211,6 +211,7 @@ impl BridgeContext {
                     })
                     .await;
                 if result.is_ok() {
+                    self.emit_chat_pin_facts(None).await;
                     self.emit_chat_upserted(&jid).await;
                 }
                 result
