@@ -607,6 +607,22 @@ impl LinkPreview {
     }
 }
 
+/// Validated scheduling fields for a received, read-only event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedEventSchedule {
+    pub name: String,
+    pub start_ts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ts: Option<i64>,
+}
+
+/// A received event remains non-forwardable even if its cache metadata is invalid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedEventCard {
+    pub label: String,
+    pub schedule: Option<ReceivedEventSchedule>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MessageContent {
     Text(String),
@@ -626,6 +642,7 @@ pub enum MessageContent {
     System(String),
     Revoked,
     Unsupported(String),
+    ReceivedEvent(Box<ReceivedEventCard>),
     Withheld(Withheld),
 }
 

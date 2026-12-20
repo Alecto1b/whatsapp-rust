@@ -2183,6 +2183,7 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
         MessageContent::System(text) | MessageContent::Unsupported(text) => {
             text.to_lowercase().contains(needle_lower)
         }
+        MessageContent::ReceivedEvent(card) => card.label.to_lowercase().contains(needle_lower),
         MessageContent::Revoked | MessageContent::Withheld(_) => false,
     }
 }

@@ -39,6 +39,7 @@ mod parity;
 mod parity_motion;
 mod popover;
 mod press;
+mod received_event_schedule;
 mod rich_text;
 pub mod secondary;
 pub mod settings;
@@ -409,6 +410,7 @@ pub(super) fn message_preview_text(content: &MessageContent) -> String {
         MessageContent::System(note) => note.clone(),
         MessageContent::Revoked => "This message was deleted".to_string(),
         MessageContent::Unsupported(label) => label.clone(),
+        MessageContent::ReceivedEvent(card) => card.label.clone(),
         MessageContent::Withheld(reason) => reason.label().to_string(),
     }
 }

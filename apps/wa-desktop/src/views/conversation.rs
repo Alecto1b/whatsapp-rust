@@ -1243,25 +1243,37 @@ fn message_content_view<'a>(
         .spacing(spacing::XS)
         .align_y(Alignment::Center)
         .into(),
+        MessageContent::ReceivedEvent(card) => match &card.schedule {
+            Some(schedule) if !msg.from_me => super::received_event_schedule::view(
+                &schedule.name,
+                Some(schedule.start_ts),
+                schedule.end_ts,
+            ),
+            _ => information_content(mode, &card.label, "Event"),
+        },
         MessageContent::Unsupported(label) => {
-            let fallback = if label.is_empty() {
-                "Unsupported message"
-            } else {
-                label.as_str()
-            };
-            row![
-                icon(Icon::Info, 14.0, p.text_muted),
-                text(fallback)
-                    .size(typography::MESSAGE_BODY)
-                    .font(italic_font())
-                    .color(p.text_muted)
-                    .shaping(text::Shaping::Advanced),
-            ]
-            .spacing(spacing::XS)
-            .align_y(Alignment::Center)
-            .into()
+            information_content(mode, label, "Unsupported message")
         }
     }
+}
+
+fn information_content<'a>(
+    mode: ThemeMode,
+    label: &'a str,
+    fallback: &'a str,
+) -> Element<'a, Message> {
+    let p = palette(mode);
+    row![
+        icon(Icon::Info, 14.0, p.text_muted),
+        text(if label.is_empty() { fallback } else { label })
+            .size(typography::MESSAGE_BODY)
+            .font(italic_font())
+            .color(p.text_muted)
+            .shaping(text::Shaping::Advanced),
+    ]
+    .spacing(spacing::XS)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn media_content_view<'a>(

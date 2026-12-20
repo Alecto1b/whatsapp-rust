@@ -3459,6 +3459,7 @@ fn summarize_message_content(content: &MessageContent) -> (String, Option<MediaB
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(label) => (label.clone(), None),
+        MessageContent::ReceivedEvent(card) => (card.label.clone(), None),
         MessageContent::Withheld(reason) => (reason.label().to_string(), reason.badge()),
     }
 }
