@@ -55,6 +55,9 @@ EXPECTED_SCROLL_PHASES = [
 ]
 
 def verify_diagnostic(report, expected_phases, expected_checks):
+    if type(report.get("schema")) is not int or report["schema"] != 2:
+        raise SystemExit("Unsupported diagnostic report schema")
+
     def finite_positive(value):
         return type(value) in (float, int) and value > 0 and math.isfinite(value)
 
