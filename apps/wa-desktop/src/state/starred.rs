@@ -417,7 +417,9 @@ mod tests {
         commands: &async_channel::Receiver<BackendCommand>,
         chat: &ChatSummary,
     ) -> crate::model::StarredPageTicket {
-        let open = state.starred_action(&state.starred_messages[0]).expect("marker");
+        let open = state
+            .starred_action(&state.starred_messages[0])
+            .expect("marker");
         let _ = state.update(open);
         let mut resolved = None;
         while let Ok(cmd) = commands.try_recv() {
@@ -538,7 +540,9 @@ mod tests {
         assert!(state.quote_measure_ticket_for_test().is_none());
 
         finish_marker(&mut state, &chat, second.clone(), page());
-        let measured = state.quote_measure_ticket_for_test().expect("current visit");
+        let measured = state
+            .quote_measure_ticket_for_test()
+            .expect("current visit");
         finish_marker(&mut state, &chat, second, Ok((Vec::new(), false)));
         assert!(state.messages.iter().any(|row| row.id == marker.id));
         assert_eq!(state.quote_measure_ticket_for_test(), Some(measured));

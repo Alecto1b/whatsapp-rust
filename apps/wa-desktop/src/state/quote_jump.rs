@@ -2,8 +2,8 @@
 //! slides to the middle of the timeline over 400 ms, then its row flashes the accent colour at 35%
 //! for 580 ms (`WAWebMessageWrapper` keyframes `50% { background-color: rgba(accent, .35) }`).
 
-use super::{AppState, Message, TIMELINE_ID};
 use super::starred::StarredPageScope;
+use super::{AppState, Message, TIMELINE_ID};
 use crate::model::{AppError, BackendCommand, ChatId, NavTab, StarredPageTicket, UiMessage};
 use crate::theme::motion::cubic_bezier;
 use iced::time::{Duration, Instant};
@@ -282,7 +282,11 @@ impl AppState {
     }
 
     pub(super) fn cancel_waiting_starred_page(&mut self) {
-        if self.quote_jump.as_ref().is_some_and(|jump| jump.first_page.is_some()) {
+        if self
+            .quote_jump
+            .as_ref()
+            .is_some_and(|jump| jump.first_page.is_some())
+        {
             self.quote_jump = None;
         }
     }
@@ -318,9 +322,10 @@ impl AppState {
             self.toast_error = Some(NOT_FOUND.to_owned());
             return;
         };
-        if rows.iter().any(|row| {
-            row.chat_id != chat_id || (row.id == target && !row.is_starred)
-        }) {
+        if rows
+            .iter()
+            .any(|row| row.chat_id != chat_id || (row.id == target && !row.is_starred))
+        {
             self.quote_jump = None;
             self.toast_error = Some(NOT_FOUND.to_owned());
             return;
