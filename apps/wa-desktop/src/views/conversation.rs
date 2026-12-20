@@ -1946,6 +1946,124 @@ mod tests {
     }
 
     #[test]
+    fn numbered_link_stays_with_its_marker_in_a_narrow_bubble() {
+        const VIEWPORT: (f32, f32) = (240.0, 150.0);
+        const MODE: ThemeMode = ThemeMode::Light;
+
+        let render = |raw: &str, from_me: bool, cap: f32| {
+            let msg = UiMessage {
+                id: Arc::from("numbered-link"),
+                chat_id: ChatId::new("15550100106@s.whatsapp.net"),
+                sender_jid: Arc::from("15550100106@s.whatsapp.net"),
+                sender_name: Arc::from("Fixture"),
+                sender_color_idx: 0,
+                from_me,
+                timestamp: 1_770_000_000,
+                content: MessageContent::Text(raw.into()),
+                receipt: ReceiptStatus::Delivered,
+                is_edited: false,
+                is_starred: false,
+                is_forwarded: false,
+                quoted: None,
+                reactions: Vec::new(),
+            };
+            let id = iced::widget::Id::new("numbered-link-fixture");
+            let motion = Motion::new(Some(true));
+            let widget = container(message_bubble(
+                MODE,
+                false,
+                &msg,
+                true,
+                cap,
+                RowExtras {
+                    playback: NotePlayback {
+                        active: None,
+                        rate_claim: None,
+                        played: false,
+                        resume_ms: 0,
+                    },
+                    quote_art: QuoteArt::None,
+                    spinner_frame: 0,
+                    sender_photo: None,
+                    reactors: None,
+                    motion: &motion,
+                    quote_jumps: false,
+                },
+            ))
+            .id(id.clone());
+            let settings = iced::Settings {
+                default_font: theme::UI_FONT,
+                fonts: theme::UI_FONT_FILES.into_iter().map(Into::into).collect(),
+                ..iced::Settings::default()
+            };
+            let mut ui = iced_test::Simulator::with_size(settings, VIEWPORT, widget);
+            let bubble = ui.find(id).expect("bubble bounds").bounds();
+            let scratch = crate::backend::test_support::temp_dir("numbered-link-layout");
+            assert!(
+                ui.snapshot(&theme::iced_theme(MODE))
+                    .expect("render bubble")
+                    .matches_image(scratch.join("frame"))
+                    .expect("write temporary fixture")
+            );
+            let frame = std::fs::read_dir(&scratch)
+                .expect("locate temporary fixture")
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().is_some_and(|ext| ext == "png"))
+                .expect("temporary fixture PNG");
+            let pixels = ::image::open(frame).expect("decode fixture").to_rgba8();
+            std::fs::remove_dir_all(scratch).expect("remove temporary fixture");
+            let scale = pixels.width() as f32 / VIEWPORT.0;
+            let color_rows = |color: Color| {
+                let channels = [color.r, color.g, color.b];
+                pixels
+                    .enumerate_pixels()
+                    .filter_map(|(x, y, rgba)| {
+                        let x = (x as f32 + 0.5) / scale;
+                        let y = (y as f32 + 0.5) / scale;
+                        (x >= bubble.x
+                            && x < bubble.x + bubble.width
+                            && y >= bubble.y
+                            && y < bubble.y + bubble.height
+                            && channels.iter().enumerate().all(|(i, channel)| {
+                                (f32::from(rgba.0[i]) - channel * 255.0).abs() < 24.0
+                            }))
+                        .then_some(y)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let colors = palette(MODE);
+            let marker = color_rows(colors.text_primary);
+            let link = color_rows(colors.accent);
+            (
+                marker.into_iter().reduce(f32::min).expect("number ink"),
+                link.iter().copied().reduce(f32::min).expect("link ink"),
+                link.iter().copied().reduce(f32::max).expect("link ink"),
+            )
+        };
+
+        // The two-space control deliberately remains literal. Find a narrow cap
+        // where it paints the marker alone; the formatted link must start on
+        // the marker's row and still visibly wrap at that same cap.
+        let line = typography::MESSAGE_LINE_HEIGHT;
+        for from_me in [false, true] {
+            let matched = [
+                115.0, 123.0, 131.0, 139.0, 147.0, 155.0, 163.0, 171.0, 179.0,
+            ]
+            .into_iter()
+            .find(|cap| {
+                let (number, start, _) = render("1234.  www.MMMMMM.invalid", from_me, *cap);
+                if start - number < line * 0.7 {
+                    return false;
+                }
+                let (number, start, end) = render("1234. www.MMMMMM.invalid", from_me, *cap);
+                (start - number).abs() < line * 0.55 && end - start > line
+            });
+            assert!(matched.is_some(), "no narrow-wrap proof; from_me={from_me}");
+        }
+    }
+
+    #[test]
     fn equal_width_bullet_links_stay_clear_of_borderline_edited_timestamp() {
         const RAW: &str = "- https://x.invalid";
         const URL: &str = "https://x.invalid";

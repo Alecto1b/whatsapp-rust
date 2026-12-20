@@ -29,6 +29,10 @@ enum Token<'a> {
     BulletPrefix {
         start: usize,
     },
+    NumberedPrefix {
+        start: usize,
+        marker: &'a str,
+    },
     Styled {
         start: usize,
         marker: char,
@@ -43,6 +47,7 @@ impl Token<'_> {
             Self::Link { start, .. }
             | Self::QuotePrefix { start }
             | Self::BulletPrefix { start }
+            | Self::NumberedPrefix { start, .. }
             | Self::Styled { start, .. } => start,
         }
     }
@@ -51,6 +56,7 @@ impl Token<'_> {
         match self {
             Self::Link { start, url } => start + url.len(),
             Self::QuotePrefix { start } | Self::BulletPrefix { start } => start + 2,
+            Self::NumberedPrefix { start, marker } => start + marker.len() + 1,
             Self::Styled {
                 start,
                 inner,
@@ -62,18 +68,18 @@ impl Token<'_> {
 }
 
 pub fn parse(input: &str) -> Vec<Segment<'_>> {
-    parse_with_bullets(input, true)
+    parse_with_lists(input, true)
 }
 
-fn parse_with_bullets(input: &str, bullets: bool) -> Vec<Segment<'_>> {
+fn parse_with_lists(input: &str, lists: bool) -> Vec<Segment<'_>> {
     let mut segments = Vec::new();
-    parse_styled(input, TextStyle::default(), true, bullets, &mut segments);
+    parse_styled(input, TextStyle::default(), true, lists, &mut segments);
     segments
 }
 
 /// Text snippets remove existing inline markers, but keep list prefixes as typed.
 pub fn plain(input: &str) -> String {
-    parse_with_bullets(input, false)
+    parse_with_lists(input, false)
         .into_iter()
         .map(|segment| match segment {
             Segment::Text(content, _) | Segment::Link(content, _) => content,
@@ -85,11 +91,11 @@ fn parse_styled<'a>(
     mut input: &'a str,
     mut style: TextStyle,
     mut at_line_start: bool,
-    bullets: bool,
+    lists: bool,
     segments: &mut Vec<Segment<'a>>,
 ) {
     while !input.is_empty() {
-        let Some(token) = next_token(input, at_line_start, bullets) else {
+        let Some(token) = next_token(input, at_line_start, lists) else {
             push_text(input, &mut style, segments);
             break;
         };
@@ -102,6 +108,10 @@ fn parse_styled<'a>(
             Token::QuotePrefix { .. } => style.quoted = true,
             // A non-breaking separator keeps the marker with its item on short wraps.
             Token::BulletPrefix { .. } => segments.push(Segment::Text("•\u{a0}", style)),
+            Token::NumberedPrefix { marker, .. } => {
+                segments.push(Segment::Text(marker, style));
+                segments.push(Segment::Text("\u{a0}", style));
+            }
             Token::Styled {
                 marker: '`', inner, ..
             } => {
@@ -160,10 +170,10 @@ const fn styled(style: TextStyle, marker: char) -> TextStyle {
     }
 }
 
-fn next_token(input: &str, at_line_start: bool, bullets: bool) -> Option<Token<'_>> {
+fn next_token(input: &str, at_line_start: bool, lists: bool) -> Option<Token<'_>> {
     input.char_indices().find_map(|(start, ch)| {
         let rest = &input[start..];
-        if matches!(ch, '>' | '-' | '*')
+        if (matches!(ch, '>' | '-' | '*') || lists && ch.is_ascii_digit())
             && (input[..start].ends_with('\n') || (start == 0 && at_line_start))
         {
             if ch == '>'
@@ -178,7 +188,7 @@ fn next_token(input: &str, at_line_start: bool, bullets: bool) -> Option<Token<'
             }
             // Only the documented marker and one ASCII space before item text.
             // Empty, indented, or multiply spaced prefixes remain literal.
-            if bullets
+            if lists
                 && matches!(ch, '-' | '*')
                 && rest.as_bytes().get(1) == Some(&b' ')
                 && rest[2..]
@@ -187,6 +197,12 @@ fn next_token(input: &str, at_line_start: bool, bullets: bool) -> Option<Token<'
                     .is_some_and(|ch| !ch.is_whitespace())
             {
                 return Some(Token::BulletPrefix { start });
+            }
+            if lists
+                && ch.is_ascii_digit()
+                && let Some(marker) = numbered_marker(rest)
+            {
+                return Some(Token::NumberedPrefix { start, marker });
             }
         }
         let boundary = input[..start]
@@ -206,6 +222,14 @@ fn next_token(input: &str, at_line_start: bool, bullets: bool) -> Option<Token<'
             inner,
         })
     })
+}
+
+// Keep the author's digits, without parsing or automatically renumbering them.
+fn numbered_marker(rest: &str) -> Option<&str> {
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let item = rest[digits..].strip_prefix(". ")?;
+    (digits > 0 && item.chars().next().is_some_and(|ch| !ch.is_whitespace()))
+        .then_some(&rest[..digits + 1])
 }
 
 fn link_at(rest: &str) -> Option<&str> {
@@ -536,7 +560,6 @@ mod tests {
             "- \n* \r\nend",
             "-\ttab",
             "-  extra space\n* \ttab after the separator",
-            "1. numbered",
             "– en dash",
         ] {
             assert_eq!(rendered(literal), literal, "{literal:?}");
@@ -577,6 +600,65 @@ mod tests {
             vec![Segment::Text("* literal", mono)]
         );
         assert_eq!(rendered("- * text"), "•\u{a0}* text");
+    }
+
+    #[test]
+    fn each_physical_line_keeps_its_authored_number_with_the_item() {
+        let raw = "Before\n7. Bring an adapter\r\n13. 看笔记\n\n11. 🟢\nDone";
+        assert_eq!(
+            rendered(raw),
+            "Before\n7.\u{a0}Bring an adapter\r\n13.\u{a0}看笔记\n\n11.\u{a0}🟢\nDone"
+        );
+        assert_eq!(plain(raw), raw);
+        assert_eq!(rendered("3. First"), "3.\u{a0}First");
+    }
+
+    #[test]
+    fn numbered_list_body_keeps_inline_styles_links_and_plain_prefixes() {
+        let bold = TextStyle {
+            bold: true,
+            ..PLAIN
+        };
+        let raw = "17. *Review* https://example.invalid";
+        assert_eq!(
+            parse(raw),
+            vec![
+                Segment::Text("17.", PLAIN),
+                Segment::Text("\u{a0}", PLAIN),
+                Segment::Text("Review", bold),
+                Segment::Text(" ", PLAIN),
+                Segment::Link("https://example.invalid", PLAIN),
+            ]
+        );
+        assert_eq!(plain(raw), "17. Review https://example.invalid");
+    }
+
+    #[test]
+    fn inline_numbers_decimals_empty_and_ambiguous_prefixes_stay_literal() {
+        for raw in [
+            "progress 1. pending",
+            "1.5 remaining\n3.14 is pi",
+            " 1. indented\n\t2. indented",
+            "\\1. escaped",
+            "1. \n2.\r\n3. \r\n4.\ttext\n5.  text",
+            "１. fullwidth\n1) other marker\n+1. signed",
+        ] {
+            assert_eq!(rendered(raw), raw, "{raw:?}");
+            assert_eq!(plain(raw), raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn code_and_quotes_keep_literal_numbers_before_resuming_list_parsing() {
+        let raw = "\x601. inline\x60\n\x60\x60\x60\n2. fenced\n\x60\x60\x60\n> 3. quoted\n- bullet\n8. item";
+        assert_eq!(
+            rendered(raw),
+            "1. inline\n\n2. fenced\n\n3. quoted\n•\u{a0}bullet\n8.\u{a0}item"
+        );
+        assert_eq!(
+            plain(raw),
+            "1. inline\n\n2. fenced\n\n3. quoted\n- bullet\n8. item"
+        );
     }
 
     fn rendered(input: &str) -> String {
