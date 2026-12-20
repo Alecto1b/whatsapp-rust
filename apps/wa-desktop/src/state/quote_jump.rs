@@ -3,7 +3,8 @@
 //! for 580 ms (`WAWebMessageWrapper` keyframes `50% { background-color: rgba(accent, .35) }`).
 
 use super::{AppState, Message, TIMELINE_ID};
-use crate::model::ChatId;
+use super::starred::StarredPageScope;
+use crate::model::{AppError, BackendCommand, ChatId, NavTab, StarredPageTicket, UiMessage};
 use crate::theme::motion::cubic_bezier;
 use iced::time::{Duration, Instant};
 use iced::widget::operation::{self, AbsoluteOffset};
@@ -149,9 +150,16 @@ enum Phase {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct WaitingStarredPage {
+    ticket: StarredPageTicket,
+    scope: StarredPageScope,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct QuoteJump {
     target: Arc<str>,
     starred_chat: Option<ChatId>,
+    first_page: Option<WaitingStarredPage>,
     measure_ticket: Option<QuoteMeasureTicket>,
     phase: Phase,
     now: Option<Instant>,
@@ -213,6 +221,7 @@ impl AppState {
                 self.quote_jump = Some(QuoteJump {
                     target,
                     starred_chat: None,
+                    first_page: None,
                     measure_ticket: None,
                     phase: Phase::Loading { pages: 0 },
                     now: None,
@@ -235,7 +244,96 @@ impl AppState {
     }
 
     pub(super) fn open_at_starred_message(&mut self, chat_id: ChatId, message_id: Arc<str>) {
-        self.open_at_message_with_starred_chat(chat_id.clone(), message_id, Some(chat_id));
+        if self.demo_store.is_some() {
+            // Demo selection installs its page synchronously from the same synthetic store.
+            self.open_at_message_with_starred_chat(chat_id.clone(), message_id, Some(chat_id));
+            return;
+        }
+        let Some(scope) = self.starred_page_scope() else {
+            self.quote_jump = None;
+            self.toast_error = Some(NOT_FOUND.to_owned());
+            return;
+        };
+        self.select_chat_with_first_load(chat_id, move |state, id| {
+            let ticket = StarredPageTicket::issue();
+            state.quote_jump = Some(QuoteJump {
+                target: message_id,
+                starred_chat: Some(id.clone()),
+                first_page: Some(WaitingStarredPage {
+                    ticket: ticket.clone(),
+                    scope,
+                }),
+                measure_ticket: None,
+                phase: Phase::Opening,
+                now: None,
+            });
+            let queued = state.backend.as_ref().is_some_and(|backend| {
+                backend.try_send(BackendCommand::LoadStarredFirstPage {
+                    ticket,
+                    chat_id: id.clone(),
+                })
+            });
+            if !queued {
+                // A rejected command cannot produce a completion. A new click may retry.
+                state.quote_jump = None;
+                state.toast_error = Some(NOT_FOUND.to_owned());
+            }
+        });
+    }
+
+    pub(super) fn cancel_waiting_starred_page(&mut self) {
+        if self.quote_jump.as_ref().is_some_and(|jump| jump.first_page.is_some()) {
+            self.quote_jump = None;
+        }
+    }
+
+    pub(super) fn finish_starred_first_page(
+        &mut self,
+        ticket: StarredPageTicket,
+        chat_id: ChatId,
+        outcome: Result<(Vec<UiMessage>, bool), AppError>,
+    ) {
+        let Some(jump) = self.quote_jump.as_ref() else {
+            return;
+        };
+        let Some(waiting) = &jump.first_page else {
+            return;
+        };
+        if waiting.ticket != ticket || jump.starred_chat.as_ref() != Some(&chat_id) {
+            // Neither stale success nor stale failure may touch this visit's timeline or intent.
+            return;
+        }
+        if self.active_chat_id.as_ref() != Some(&chat_id)
+            || self.known_locked(&chat_id)
+            || !self.listed_starred_message(&chat_id, &jump.target)
+            || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+            || self.starred_page_scope().as_ref() != Some(&waiting.scope)
+        {
+            self.quote_jump = None;
+            return;
+        }
+        let target = Arc::clone(&jump.target);
+        let Ok((rows, more)) = outcome else {
+            self.quote_jump = None;
+            self.toast_error = Some(NOT_FOUND.to_owned());
+            return;
+        };
+        if rows.iter().any(|row| {
+            row.chat_id != chat_id || (row.id == target && !row.is_starred)
+        }) {
+            self.quote_jump = None;
+            self.toast_error = Some(NOT_FOUND.to_owned());
+            return;
+        }
+        if !self.install_message_page(&chat_id, rows, more, false) {
+            self.quote_jump = None;
+            return;
+        }
+        if let Some(jump) = &mut self.quote_jump {
+            jump.first_page = None;
+        }
+        self.quote_jump_chat_opened();
+        self.ask_group_sender_photos(&chat_id);
     }
 
     fn open_at_message_with_starred_chat(
@@ -249,6 +347,7 @@ impl AppState {
         self.quote_jump = Some(QuoteJump {
             target: message_id,
             starred_chat,
+            first_page: None,
             measure_ticket: None,
             phase: if loaded || self.demo_store.is_some() {
                 Phase::Loading { pages: 0 }
@@ -277,7 +376,7 @@ impl AppState {
         if self
             .quote_jump
             .as_ref()
-            .is_some_and(|jump| jump.phase == Phase::Opening)
+            .is_some_and(|jump| jump.phase == Phase::Opening && jump.first_page.is_none())
         {
             self.set_quote_phase(Phase::Loading { pages: 0 });
             self.continue_quote_jump();

@@ -1393,6 +1393,20 @@ impl BridgeContext {
                     .map(Box::new);
                 self.emit(BackendEvent::StarredChatResolved { ticket, chat });
             }
+            BackendCommand::LoadStarredFirstPage { ticket, chat_id } => {
+                self.media_cache.clear_chat_previews(None);
+                let cid = chat_id.clone();
+                let outcome = self
+                    .with_store(move |store| {
+                        store.query_messages(&cid, None, ACTIVE_MESSAGE_WINDOW_LIMIT)
+                    })
+                    .await;
+                self.emit(BackendEvent::StarredFirstPageLoaded {
+                    ticket,
+                    chat_id,
+                    outcome,
+                });
+            }
             BackendCommand::LoadChannels => {
                 let store = self.store.clone();
                 if let Ok(Ok(cached)) =

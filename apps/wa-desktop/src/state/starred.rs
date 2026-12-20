@@ -11,6 +11,12 @@ pub struct StarredTarget {
     message: Arc<str>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StarredPageScope {
+    owner: Arc<str>,
+    list: u64,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct StarredNavigation {
     serial: u64,
@@ -63,6 +69,20 @@ impl AppState {
         }
     }
 
+    pub(super) fn starred_page_scope(&self) -> Option<StarredPageScope> {
+        let owner = match &self.auth {
+            AuthState::Connected { self_jid, .. } => self_jid,
+            AuthState::Connecting | AuthState::Syncing { .. } | AuthState::Disconnected { .. } => {
+                self.starred_navigation.owner.as_ref()?
+            }
+            _ => return None,
+        };
+        Some(StarredPageScope {
+            owner: Arc::clone(owner),
+            list: self.starred_navigation.list,
+        })
+    }
+
     fn starred_available(&self) -> bool {
         crate::views::shows_shell(&self.auth, !self.chats.is_empty())
     }
@@ -112,17 +132,21 @@ impl AppState {
             .is_some_and(|chat| chat.is_locked)
     }
 
+    pub(super) fn listed_starred_message(&self, chat: &ChatId, id: &str) -> bool {
+        self.starred_messages.iter().any(|row| {
+            &row.chat_id == chat
+                && &row.message.chat_id == chat
+                && row.message.id.as_ref() == id
+                && row.message.is_starred
+        })
+    }
+
     fn current_starred(&self, target: &StarredTarget) -> bool {
         self.nav_tab == NavTab::Starred
             && self.starred_available()
             && self.starred_navigation.list == target.list
             && !self.known_locked(&target.chat)
-            && self.starred_messages.iter().any(|row| {
-                row.chat_id == target.chat
-                    && row.message.chat_id == target.chat
-                    && row.message.id == target.message
-                    && row.message.is_starred
-            })
+            && self.listed_starred_message(&target.chat, &target.message)
     }
 
     pub(super) fn open_starred(&mut self, target: StarredTarget) -> Task<Message> {
@@ -361,9 +385,16 @@ mod tests {
         assert!(state.starred_navigation.pending.is_none() && state.quote_jump.is_none());
     }
 
-    fn assert_starred_open_page(label: &str, lock_during_open: bool) {
+    type MarkerFixture = (
+        AppState,
+        ChatSummary,
+        crate::model::UiMessage,
+        async_channel::Receiver<BackendCommand>,
+    );
+
+    fn marker_fixture(label: &str) -> MarkerFixture {
         let mut state = demo_state(label);
-        let (_, mut chat) = listed(&mut state);
+        let (_, chat) = listed(&mut state);
         // Geometry marker only. This fixture never carries or renders chat text.
         let row = state
             .starred_messages
@@ -374,28 +405,72 @@ mod tests {
         row.message.quoted = None;
         row.message.reactions.clear();
         let marker = row.message.clone();
-        let target = Arc::clone(&marker.id);
-        let open = state
-            .starred_action(&state.starred_messages[0])
-            .expect("open synthetic marker");
-
         state.demo_store = None;
         let (backend, commands) =
             BackendHandle::with_command_receiver(&temp_dir(label)).expect("in-memory outbox");
         state.backend = Some(backend);
+        (state, chat, marker, commands)
+    }
+
+    fn open_marker(
+        state: &mut AppState,
+        commands: &async_channel::Receiver<BackendCommand>,
+        chat: &ChatSummary,
+    ) -> crate::model::StarredPageTicket {
+        let open = state.starred_action(&state.starred_messages[0]).expect("marker");
         let _ = state.update(open);
-        let BackendCommand::ResolveStarredChat { ticket, chat_id } =
-            commands.try_recv().expect("resolve synthetic chat")
-        else {
-            panic!("expected chat resolution");
-        };
-        assert_eq!(chat_id, chat.id);
+        let mut resolved = None;
+        while let Ok(cmd) = commands.try_recv() {
+            if let BackendCommand::ResolveStarredChat { ticket, chat_id } = cmd {
+                assert_eq!(chat_id, chat.id);
+                assert!(resolved.replace(ticket).is_none());
+            }
+        }
         let _ = state.update(Message::BackendEvent(Box::new(
             BackendEvent::StarredChatResolved {
-                ticket,
+                ticket: resolved.expect("one resolution request"),
                 chat: Some(Box::new(chat.clone())),
             },
         )));
+        let mut first = None;
+        while let Ok(cmd) = commands.try_recv() {
+            match cmd {
+                BackendCommand::LoadStarredFirstPage { ticket, chat_id } => {
+                    assert_eq!(chat_id, chat.id);
+                    assert!(first.replace(ticket).is_none(), "only one initial request");
+                }
+                BackendCommand::LoadMessages {
+                    chat_id,
+                    before: None,
+                    ..
+                } if chat_id == chat.id => {
+                    panic!("duplicate ordinary first-page request");
+                }
+                _ => {}
+            }
+        }
+        first.expect("one scoped initial request")
+    }
+
+    fn finish_marker(
+        state: &mut AppState,
+        chat: &ChatSummary,
+        ticket: crate::model::StarredPageTicket,
+        outcome: Result<(Vec<crate::model::UiMessage>, bool), crate::model::AppError>,
+    ) {
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::StarredFirstPageLoaded {
+                ticket,
+                chat_id: chat.id.clone(),
+                outcome,
+            },
+        )));
+    }
+
+    fn assert_starred_open_page(label: &str, lock_during_open: bool) {
+        let (mut state, mut chat, marker, commands) = marker_fixture(label);
+        let target = Arc::clone(&marker.id);
+        let first = open_marker(&mut state, &commands, &chat);
         assert_eq!(state.active_chat_id.as_ref(), Some(&chat.id));
         assert!(state.quote_jump_row(target.as_ref()).is_some());
         assert!(state.quote_measure_ticket_for_test().is_none());
@@ -411,14 +486,7 @@ mod tests {
             );
         }
 
-        let _ = state.update(Message::BackendEvent(Box::new(
-            BackendEvent::MessagesLoaded {
-                chat_id: chat.id,
-                messages: vec![marker],
-                has_more_local: false,
-                prepend: false,
-            },
-        )));
+        finish_marker(&mut state, &chat, first, Ok((vec![marker], false)));
         assert_eq!(
             state.quote_jump_row(target.as_ref()).is_some(),
             !lock_during_open,
@@ -431,55 +499,85 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_chat_refresh_cannot_authorize_a_starred_measurement() {
-        let label = "starred-unqualified-first-page";
-        let mut state = demo_state(label);
-        let (_, chat) = listed(&mut state);
-        // Geometry marker only. This fixture never carries or renders chat text.
-        let row = state
-            .starred_messages
-            .first_mut()
-            .expect("demo starred row");
-        row.message.id = Arc::from("fixture-starred-page-marker");
-        row.message.content = crate::model::MessageContent::Text(String::new());
-        row.message.quoted = None;
-        row.message.reactions.clear();
-        let marker = row.message.clone();
-        let target = Arc::clone(&marker.id);
-        let open = state
-            .starred_action(&state.starred_messages[0])
-            .expect("open synthetic marker");
+    fn the_active_chats_rail_keeps_the_pending_starred_page() {
+        use crate::model::Popup;
 
-        state.demo_store = None;
-        let (backend, commands) =
-            BackendHandle::with_command_receiver(&temp_dir(label)).expect("in-memory outbox");
-        state.backend = Some(backend);
-        let _ = state.update(open);
-        let BackendCommand::ResolveStarredChat { ticket, chat_id } =
-            commands.try_recv().expect("resolve synthetic chat")
-        else {
-            panic!("expected chat resolution");
-        };
-        assert_eq!(chat_id, chat.id);
-        let _ = state.update(Message::BackendEvent(Box::new(
-            BackendEvent::StarredChatResolved {
-                ticket,
-                chat: Some(Box::new(chat.clone())),
-            },
-        )));
-        assert_eq!(state.active_chat_id.as_ref(), Some(&chat.id));
-        assert!(state.quote_jump_row(target.as_ref()).is_some());
+        let (mut state, chat, marker, commands) = marker_fixture("starred-same-tab");
+        let first = open_marker(&mut state, &commands, &chat);
+        assert_eq!(state.nav_tab, NavTab::Chats);
         assert!(state.quote_measure_ticket_for_test().is_none());
 
+        // A rail click still dismisses the menu, but it is not a new visit.
+        state.popup = Popup::ListMenu;
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        assert_eq!(state.popup, Popup::None);
+        assert!(state.quote_measure_ticket_for_test().is_none());
+
+        finish_marker(&mut state, &chat, first, Ok((vec![marker.clone()], false)));
+        assert!(state.messages.iter().any(|row| row.id == marker.id));
+        assert!(state.quote_measure_ticket_for_test().is_some());
+    }
+
+    #[test]
+    fn only_the_new_starred_visit_can_install_its_first_page_and_measure_once() {
+        let (mut state, chat, marker, commands) = marker_fixture("starred-initial-visit");
+        let first = open_marker(&mut state, &commands, &chat);
+        let _ = state.update(Message::SelectNavTab(NavTab::Starred));
+        let second = open_marker(&mut state, &commands, &chat);
+        assert_ne!(first, second);
+
+        let page = || Ok((vec![marker.clone()], false));
+        finish_marker(&mut state, &chat, first.clone(), page());
+        assert!(!state.messages.iter().any(|row| row.id == marker.id));
+        finish_marker(
+            &mut state,
+            &chat,
+            first,
+            Err(crate::model::AppError::Backend("fixture".into())),
+        );
+        assert!(state.quote_measure_ticket_for_test().is_none());
+
+        finish_marker(&mut state, &chat, second.clone(), page());
+        let measured = state.quote_measure_ticket_for_test().expect("current visit");
+        finish_marker(&mut state, &chat, second, Ok((Vec::new(), false)));
+        assert!(state.messages.iter().any(|row| row.id == marker.id));
+        assert_eq!(state.quote_measure_ticket_for_test(), Some(measured));
+    }
+
+    #[test]
+    fn a_failed_starred_first_page_clears_only_its_visit_and_allows_a_new_click() {
+        let (mut state, chat, marker, commands) = marker_fixture("starred-initial-retry");
+        let first = open_marker(&mut state, &commands, &chat);
+        finish_marker(
+            &mut state,
+            &chat,
+            first.clone(),
+            Err(crate::model::AppError::Backend("fixture".into())),
+        );
+        assert!(state.quote_jump.is_none());
+        assert_eq!(state.toast_error.as_deref(), Some("Couldn't find message"));
+
+        let _ = state.update(Message::SelectNavTab(NavTab::Starred));
+        let second = open_marker(&mut state, &commands, &chat);
+        assert_ne!(first, second);
+        finish_marker(&mut state, &chat, second, Ok((vec![marker], false)));
+        assert!(state.quote_measure_ticket_for_test().is_some());
+    }
+
+    #[test]
+    fn an_ordinary_chat_refresh_cannot_authorize_a_starred_measurement() {
+        let (mut state, chat, marker, commands) = marker_fixture("starred-unqualified-first-page");
+        let _issued = open_marker(&mut state, &commands, &chat);
+        // An ordinary update may refresh this chat; it is not evidence for a Starred jump.
         let _ = state.update(Message::BackendEvent(Box::new(
             BackendEvent::MessagesLoaded {
                 chat_id: chat.id,
-                messages: vec![marker],
+                messages: vec![marker.clone()],
                 has_more_local: false,
                 prepend: false,
             },
         )));
-        assert!(state.messages.iter().any(|row| row.id == target));
+        assert!(state.messages.iter().any(|row| row.id == marker.id));
         assert!(
             state.quote_measure_ticket_for_test().is_none(),
             "ordinary refresh must not authorize a Starred measurement",

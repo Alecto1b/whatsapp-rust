@@ -744,6 +744,24 @@ impl From<&UiMessage> for MessagePageCursor {
     }
 }
 
+/// Opaque identity for one locally issued Starred initial-page request.
+#[derive(Debug, Clone)]
+pub struct StarredPageTicket(Arc<()>);
+
+impl StarredPageTicket {
+    pub(crate) fn issue() -> Self {
+        Self(Arc::new(()))
+    }
+}
+
+impl PartialEq for StarredPageTicket {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for StarredPageTicket {}
+
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
@@ -788,6 +806,10 @@ pub enum BackendCommand {
     },
     ResolveStarredChat {
         ticket: u64,
+        chat_id: ChatId,
+    },
+    LoadStarredFirstPage {
+        ticket: StarredPageTicket,
         chat_id: ChatId,
     },
     LoadChannels,
@@ -980,6 +1002,11 @@ pub enum BackendEvent {
     StarredChatResolved {
         ticket: u64,
         chat: Option<Box<ChatSummary>>,
+    },
+    StarredFirstPageLoaded {
+        ticket: StarredPageTicket,
+        chat_id: ChatId,
+        outcome: Result<(Vec<UiMessage>, bool), AppError>,
     },
     StatusesLoaded(Vec<StatusItem>),
     StatusUpserted(Box<StatusItem>),

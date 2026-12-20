@@ -1573,6 +1573,7 @@ impl AppState {
 
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
         if tab != self.nav_tab {
+            self.cancel_waiting_starred_page();
             self.voice_sequence.disarm();
         }
         self.nav_tab = tab;
@@ -1613,6 +1614,21 @@ impl AppState {
     }
 
     fn handle_select_chat(&mut self, chat_id: ChatId) {
+        self.cancel_waiting_starred_page();
+        self.select_chat_with_first_load(chat_id, |state, id| {
+            state.send_backend(BackendCommand::LoadMessages {
+                chat_id: id.clone(),
+                before: None,
+                limit: ACTIVE_MESSAGE_WINDOW_LIMIT,
+            });
+        });
+    }
+
+    fn select_chat_with_first_load(
+        &mut self,
+        chat_id: ChatId,
+        first_load: impl FnOnce(&mut Self, &ChatId),
+    ) {
         // The hub shows every chat, so what was opened from it must not outlive it:
         // the viewer would offer to reply into the chat being selected.
         if self.library.media_hub.take().is_some() {
@@ -1668,11 +1684,7 @@ impl AppState {
             return;
         }
 
-        self.send_backend(BackendCommand::LoadMessages {
-            chat_id: chat_id.clone(),
-            before: None,
-            limit: ACTIVE_MESSAGE_WINDOW_LIMIT,
-        });
+        first_load(self, &chat_id);
         self.send_backend(BackendCommand::LoadChatDetails {
             chat_id: chat_id.clone(),
         });
@@ -2622,6 +2634,27 @@ impl AppState {
         }
     }
 
+    fn install_message_page(
+        &mut self,
+        chat_id: &ChatId,
+        messages: Vec<UiMessage>,
+        has_more_local: bool,
+        prepend: bool,
+    ) -> bool {
+        if !prepend {
+            self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
+        }
+        let loaded =
+            self.with_chat_window(|win| win.load_page(chat_id, messages, has_more_local, prepend));
+        if loaded {
+            self.refresh_local_memory_stats();
+            if !prepend {
+                self.report_unread_on_open(chat_id.clone());
+            }
+        }
+        loaded
+    }
+
     fn handle_backend_event(&mut self, event: BackendEvent) -> Task<Message> {
         match event {
             BackendEvent::AuthChanged(auth) => {
@@ -2750,18 +2783,7 @@ impl AppState {
                 has_more_local,
                 prepend,
             } => {
-                if !prepend {
-                    self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
-                }
-                let loaded = self.with_chat_window(|win| {
-                    win.load_page(&chat_id, messages, has_more_local, prepend)
-                });
-                if loaded {
-                    self.refresh_local_memory_stats();
-                }
-                if loaded && !prepend {
-                    self.report_unread_on_open(chat_id.clone());
-                }
+                let loaded = self.install_message_page(&chat_id, messages, has_more_local, prepend);
                 if loaded && prepend {
                     self.continue_quote_jump();
                 } else if loaded {
@@ -2771,6 +2793,11 @@ impl AppState {
                     self.ask_group_sender_photos(&chat_id);
                 }
             }
+            BackendEvent::StarredFirstPageLoaded {
+                ticket,
+                chat_id,
+                outcome,
+            } => self.finish_starred_first_page(ticket, chat_id, outcome),
             BackendEvent::MessageUpserted(msg) => {
                 let incoming = *msg;
                 let chat_id = incoming.chat_id.clone();
