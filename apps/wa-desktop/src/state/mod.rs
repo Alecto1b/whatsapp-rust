@@ -14,6 +14,7 @@ pub mod demo_seed;
 pub mod desktop;
 mod drafts;
 pub mod edit_draft;
+mod favorites;
 mod feature_events;
 pub mod floating_date;
 pub mod group_info;
@@ -125,6 +126,7 @@ pub struct Library {
     pub media_hub: Option<media_hub::MediaHub>,
     media_hub_generation: u64,
     pub dialog: Option<LibraryDialog>,
+    favorites: favorites::FavoritePage,
 }
 
 async fn pick_attachments(send_as: SendAs) -> Vec<PathBuf> {
@@ -1345,11 +1347,13 @@ impl AppState {
         self.total_unread = unread;
     }
 
-    fn request_live_chats(&self) {
+    fn request_live_chats(&mut self) {
+        let favorites_ticket = self.begin_favorites_page();
         if self.is_demo_mode() {
             return;
         }
         self.send_backend(BackendCommand::LoadChats {
+            favorites_ticket,
             filter: self.chat_filter,
             search: self.search_query.clone(),
             include_archived: matches!(self.nav_tab, NavTab::Archived),
@@ -1577,6 +1581,7 @@ impl AppState {
 
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
         if tab != self.nav_tab {
+            self.close_favorite_picker();
             self.voice_sequence.disarm();
         }
         self.nav_tab = tab;
@@ -2357,7 +2362,11 @@ impl AppState {
         chat.is_favorite = !chat.is_favorite;
         let favorite = chat.is_favorite;
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SetFavorite { chat_id, favorite });
+            self.send_feature(FeatureCommand::SetFavorite {
+                chat_id,
+                favorite,
+                picker_scope: None,
+            });
         }
     }
 
@@ -2684,6 +2693,7 @@ impl AppState {
                 }
                 self.update_blocked_session(&auth);
                 self.auth = auth;
+                self.discard_outdated_favorite_scope();
                 if matches!(self.auth, AuthState::Connected { .. })
                     && (became_connected
                         || self.account.block_scope != self.connected_block_scope())
@@ -2705,10 +2715,14 @@ impl AppState {
                 }
             }
             BackendEvent::ChatsLoaded {
+                favorites_ticket,
                 mut chats,
                 archived_count,
                 total_unread,
             } => {
+                if let Some(ticket) = favorites_ticket {
+                    self.observe_favorites_page(ticket, chats.is_empty());
+                }
                 let open_chat = self
                     .active_chat()
                     .filter(|open| chats.iter().all(|c| c.id != open.id))
@@ -2724,6 +2738,9 @@ impl AppState {
                 self.preload_listed_chats();
             }
             BackendEvent::ChatUpserted(chat) => {
+                if !favorites::eligible(&chat) {
+                    self.forget_favorite_candidate(&chat.id);
+                }
                 let incoming = *chat;
                 if let Some(existing) = self.chats.iter_mut().find(|c| c.id == incoming.id) {
                     *existing = incoming;
@@ -2737,6 +2754,7 @@ impl AppState {
                 self.media_hub_outdated();
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                self.forget_favorite_candidate(&chat_id);
                 self.stop_mini_voice_in(&chat_id, None);
                 self.media_hub_outdated();
                 if self.active_chat_id.as_ref() == Some(&chat_id) {

@@ -302,6 +302,7 @@ impl BridgeContext {
                 self.emit_archive_setting().await;
                 self.queue_avatars(&page.chats);
                 self.emit(BackendEvent::ChatsLoaded {
+                    favorites_ticket: None,
                     chats: page.chats,
                     archived_count: page.archived_count,
                     total_unread: page.total_unread,
@@ -1180,6 +1181,7 @@ impl BridgeContext {
             }
             BackendCommand::LoadAvatars { people } => self.queue_people_avatars(people).await,
             BackendCommand::LoadChats {
+                favorites_ticket,
                 filter,
                 search,
                 include_archived,
@@ -1201,6 +1203,7 @@ impl BridgeContext {
                         }
                         self.queue_avatars(&page.chats);
                         self.emit(BackendEvent::ChatsLoaded {
+                            favorites_ticket,
                             chats: page.chats,
                             archived_count: page.archived_count,
                             total_unread: page.total_unread,

@@ -10,6 +10,24 @@ impl AppState {
                 message_id,
                 content,
             } => self.patch_content(&chat_id, &message_id, &content),
+            FeatureEvent::FavoriteSelectionFinished {
+                ticket,
+                scope,
+                applied,
+            } => {
+                if self.favorite_scope().as_ref() == Some(&scope) {
+                    self.finish_favorite_selection(ticket, applied);
+                }
+            }
+            FeatureEvent::FavoriteCandidates {
+                ticket,
+                scope,
+                rows,
+            } => {
+                if self.favorite_scope().as_ref() == Some(&scope) {
+                    self.receive_favorite_candidates(ticket, rows);
+                }
+            }
             FeatureEvent::StickersLoaded(stickers) => self.library.stickers = stickers,
             FeatureEvent::ReactorsLoaded {
                 chat_id,
@@ -18,7 +36,11 @@ impl AppState {
             } => self.reactors_loaded(&chat_id, &message_id, reactors),
             FeatureEvent::ContactsLoaded(contacts) => self.library.contacts = contacts,
             FeatureEvent::PersonChatsLoaded(pairs) => {
-                self.person_chats = super::person_chats::PersonChats::new(pairs);
+                let next = super::person_chats::PersonChats::new(pairs);
+                if self.person_chats != next {
+                    self.close_favorite_picker();
+                }
+                self.person_chats = next;
             }
             FeatureEvent::ArchiveSettingLoaded { unarchive_chats } => {
                 self.unarchive_chats = unarchive_chats;

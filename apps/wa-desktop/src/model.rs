@@ -756,6 +756,7 @@ pub enum BackendCommand {
         people: Vec<ChatId>,
     },
     LoadChats {
+        favorites_ticket: Option<u64>,
         filter: ChatFilter,
         search: String,
         include_archived: bool,
@@ -901,6 +902,7 @@ pub struct MessagePage {
 pub enum BackendEvent {
     AuthChanged(AuthState),
     ChatsLoaded {
+        favorites_ticket: Option<u64>,
         chats: Vec<ChatSummary>,
         archived_count: u32,
         total_unread: u32,

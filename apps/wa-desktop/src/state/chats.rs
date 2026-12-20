@@ -37,8 +37,16 @@ pub enum LibraryDialog {
     AssignLists(ChatId),
     NewList,
     EditList(Arc<str>),
-    PickChat { purpose: PickPurpose, query: String },
+    PickChat {
+        purpose: PickPurpose,
+        query: String,
+    },
     Mute(super::mute::MuteDialog),
+    FavoritePicker {
+        ticket: u64,
+        rows: Option<Vec<(ChatId, String)>>,
+        failed: bool,
+    },
     MessageAdmin,
     Theme(super::preferences::ThemeChoice),
 }
@@ -113,6 +121,9 @@ pub enum ChatsAction {
     OpenListDialog(ChatId),
     OpenNewList,
     OpenChatPicker(PickPurpose),
+    OpenFavoritePicker,
+    AddPickedFavorite(u64, ChatId),
+    FavoriteWriteTimeout(u64),
     PickerQueryChanged(String),
     PickChat(ChatId),
     CloseDialog,
@@ -259,6 +270,21 @@ impl AppState {
                 self.library.new_list_name.clear();
                 self.library.dialog = Some(LibraryDialog::NewList);
                 self.load_lists();
+            }
+            ChatsAction::OpenFavoritePicker => self.open_favorite_picker(),
+            ChatsAction::AddPickedFavorite(ticket, id) => {
+                self.add_picked_favorite(ticket, id);
+                if self.favorite_pending(ticket) {
+                    return Task::perform(
+                        async {
+                            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        },
+                        move |()| Message::Chats(ChatsAction::FavoriteWriteTimeout(ticket)),
+                    );
+                }
+            }
+            ChatsAction::FavoriteWriteTimeout(ticket) => {
+                self.finish_favorite_selection(ticket, false)
             }
             ChatsAction::OpenChatPicker(purpose) => {
                 self.library.dialog = Some(LibraryDialog::PickChat {
