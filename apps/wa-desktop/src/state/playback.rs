@@ -495,7 +495,12 @@ impl AppState {
         {
             return;
         }
-        let ordinary = claim.owner.is_some()
+        // A connected bridge can still supply only a display fallback, not an owner.
+        let has_owner = claim
+            .owner
+            .as_deref()
+            .is_some_and(|owner| !owner.is_empty() && owner != "me");
+        let ordinary = has_owner
             && self.playback.as_ref().is_some_and(|p| {
                 p.ordinary_voice
                     && self.messages.iter().any(|row| {
