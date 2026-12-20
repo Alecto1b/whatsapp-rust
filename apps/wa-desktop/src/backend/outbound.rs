@@ -266,6 +266,7 @@ pub fn rebuild_message(content: &MessageContent) -> Option<wa::Message> {
         | MessageContent::System(_)
         | MessageContent::Revoked
         | MessageContent::Unsupported(_)
+        | MessageContent::ReceivedEvent(_)
         | MessageContent::Withheld(_) => return None,
     };
     if attachment.kind == MediaKind::Sticker {

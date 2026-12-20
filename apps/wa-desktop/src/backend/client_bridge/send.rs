@@ -30,6 +30,18 @@ const VOICE_MIME: &str = "audio/ogg; codecs=opus";
 const STICKER_MIME: &str = "image/webp";
 const STICKER_PREVIEW_BATCH: usize = 12;
 
+fn reject_read_only_event_sources(sources: &[UiMessage]) -> Result<(), AppError> {
+    if sources
+        .iter()
+        .any(|source| matches!(&source.content, MessageContent::ReceivedEvent(_)))
+    {
+        return Err(AppError::Send(
+            "This message can't be forwarded".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) struct Outbound {
     pub chat_id: ChatId,
     pub message_id: Arc<str>,
@@ -178,6 +190,7 @@ impl BridgeContext {
         sources: Vec<UiMessage>,
         targets: Vec<ChatId>,
     ) -> Result<(), AppError> {
+        reject_read_only_event_sources(&sources)?;
         let client = self.connected()?;
         for target in &targets {
             let jid = parse_jid(target)?;
@@ -560,6 +573,127 @@ impl BridgeContext {
 #[cfg(test)]
 mod forward_download_tests {
     use super::*;
+
+    #[test]
+    fn received_event_sources_are_rejected_before_payload_lookup() {
+        use crate::model::{ReceivedEventCard, ReceivedEventSchedule};
+
+        let source = UiMessage {
+            id: Arc::from("fake-forward-source"),
+            chat_id: ChatId::from("15550100201@s.whatsapp.net"),
+            sender_jid: Arc::from("15550100201@s.whatsapp.net"),
+            sender_name: Arc::from("Fixture only"),
+            sender_color_idx: 0,
+            from_me: false,
+            timestamp: 1_700_000_000,
+            content: MessageContent::Text("Normal fake content".into()),
+            receipt: ReceiptStatus::Delivered,
+            is_edited: false,
+            is_starred: false,
+            is_forwarded: false,
+            quoted: None,
+            reactions: Vec::new(),
+        };
+        assert!(reject_read_only_event_sources(std::slice::from_ref(&source)).is_ok());
+
+        for schedule in [
+            Some(ReceivedEventSchedule {
+                name: "Fixture".into(),
+                start_ts: 1_797_780_600,
+                end_ts: None,
+            }),
+            None,
+        ] {
+            let event = UiMessage {
+                content: MessageContent::ReceivedEvent(Box::new(ReceivedEventCard {
+                    label: "Event: Fixture".into(),
+                    schedule,
+                })),
+                ..source.clone()
+            };
+            assert!(matches!(
+                reject_read_only_event_sources(&[source.clone(), event]),
+                Err(AppError::Send(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn received_event_unavailable_start_is_denied_by_the_offline_actor() {
+        use crate::backend::audio_devices::{AudioRouter, fake::FakeCatalog};
+        use crate::backend::media_cache::MediaCache;
+        use crate::backend::store::{
+            ExtractedProtoAction, ProtoMessageMeta, UiCacheStore, extract_proto_message,
+        };
+        use crate::model::{AppConfig, DemoMode, ThemeMode};
+        use waproto::protobuf::MessageField;
+
+        let dir = crate::backend::test_support::temp_dir("received-event-offline-actor");
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let chat_id = ChatId::from("15550000941@s.whatsapp.net");
+        let mut raw = wa::Message::default();
+        let mut event = wa::message::EventMessage::default();
+        event.name = Some("Fictional event without start".into());
+        raw.event_message = MessageField::some(event);
+        let extracted = extract_proto_message(
+            ProtoMessageMeta {
+                chat_id: chat_id.clone(),
+                message_id: Arc::from("fake-event-offline-actor"),
+                sender_jid: Arc::from(chat_id.as_str()),
+                sender_name: Arc::from("Fixture sender"),
+                from_me: false,
+                timestamp: 1_700_000_000,
+                receipt: ReceiptStatus::Delivered,
+                is_starred: false,
+            },
+            &raw,
+        );
+        let ExtractedProtoAction::Message(message) = extracted else {
+            panic!("synthetic message not extracted");
+        };
+        assert!(
+            matches!(&message.content, MessageContent::ReceivedEvent(card)
+            if card.schedule.is_none())
+        );
+        store
+            .upsert_message_with_cached_media(&message, false, Some(&raw))
+            .unwrap();
+        let config = AppConfig {
+            data_dir: dir.join("data"),
+            cache_dir: dir.join("cache"),
+            demo_mode: DemoMode::DemoChats,
+            initial_theme: ThemeMode::Dark,
+            phone_pair: None,
+        };
+        let media = MediaCache::new(&config.data_dir).unwrap();
+        let (evt_tx, events) = async_channel::bounded(1);
+        let (sdk_evt_tx, _sdk_events) = async_channel::bounded(1);
+        let ctx = BridgeContext::new(
+            config,
+            AudioRouter::new(Arc::new(FakeCatalog::new(&[], &[]))),
+            store,
+            media,
+            evt_tx,
+            sdk_evt_tx,
+        );
+        assert!(
+            ctx.client.is_none(),
+            "no connected account in the actor fixture"
+        );
+        let targets = vec![ChatId::from("15550000942@s.whatsapp.net")];
+        let mut plain = (*message).clone();
+        plain.id = Arc::from("fake-normal-offline-actor");
+        plain.content = MessageContent::Text("Fictional plain text".into());
+        assert!(matches!(
+            ctx.forward(vec![plain.clone()], targets.clone()).await,
+            Err(AppError::Backend(ref reason)) if reason == "Not connected"
+        ));
+        assert!(matches!(
+            ctx.forward(vec![plain, *message], targets).await,
+            Err(AppError::Send(ref reason)) if reason == "This message can't be forwarded"
+        ));
+        assert!(events.is_empty(), "a denied batch emits no backend event");
+    }
 
     #[test]
     fn forwarded_media_does_not_inherit_an_in_flight_download() {

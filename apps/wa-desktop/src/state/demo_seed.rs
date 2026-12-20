@@ -3,8 +3,8 @@ use crate::model::{
     AuthState, ChannelSummary, ChatDetails, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
     MediaThumbItem, MessageContent, MessagePageCursor, PollOptionView, PresenceState,
-    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
-    avatar_color_index_for,
+    QuotedMessage, ReactionSummary, ReceiptStatus, ReceivedEventCard, ReceivedEventSchedule,
+    StarredMessageItem, StatusItem, UiMessage, avatar_color_index_for,
 };
 use chrono::Timelike;
 use std::collections::{HashMap, HashSet};
@@ -57,6 +57,61 @@ pub struct DemoDataset {
 }
 
 impl DemoStore {
+    /// Decorate only the populated --demo chat store, not the shared pairing dataset.
+    pub(super) fn add_received_event_preview_examples(&mut self) {
+        let chat_id = ChatId::from(CHAT_OWEN);
+        let Some(messages) = self.messages_by_chat.get_mut(&chat_id) else {
+            return;
+        };
+        let Some(voice_index) = messages
+            .iter()
+            .position(|message| message.id.as_ref() == "ow-2")
+        else {
+            return;
+        };
+        let voice_ts = messages[voice_index].timestamp;
+        let start_ts = voice_ts + SECONDS_PER_HOUR;
+        let meetup = "Offline demo meetup (sample)";
+        let event_row = |id: &str, name: &str, timestamp, schedule| UiMessage {
+            content: MessageContent::ReceivedEvent(Box::new(ReceivedEventCard {
+                label: crate::backend::outbound::event_label(name),
+                schedule,
+            })),
+            ..text_msg(
+                &chat_id,
+                id,
+                CHAT_OWEN,
+                "Owen Brooks",
+                false,
+                timestamp,
+                "",
+                ReceiptStatus::Delivered,
+            )
+        };
+        // The preview refresh reads the raw tail; keep the latest voice note there.
+        drop(messages.splice(
+            voice_index..voice_index,
+            [
+                event_row(
+                    "ow-demo-event-no-start",
+                    "Schedule not provided (sample)",
+                    voice_ts - 120,
+                    None,
+                ),
+                event_row(
+                    "ow-demo-event-scheduled",
+                    meetup,
+                    voice_ts - 60,
+                    Some(ReceivedEventSchedule {
+                        name: meetup.to_string(),
+                        start_ts,
+                        end_ts: Some(start_ts + SECONDS_PER_HOUR),
+                    }),
+                ),
+            ],
+        ));
+    }
+
     pub fn initial_page(&self, chat_id: &ChatId) -> (Vec<UiMessage>, bool) {
         let Some(all) = self.messages_by_chat.get(chat_id) else {
             return (Vec::new(), false);
@@ -2183,6 +2238,7 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
         MessageContent::System(text) | MessageContent::Unsupported(text) => {
             text.to_lowercase().contains(needle_lower)
         }
+        MessageContent::ReceivedEvent(card) => card.label.to_lowercase().contains(needle_lower),
         MessageContent::Revoked | MessageContent::Withheld(_) => false,
     }
 }
@@ -2190,6 +2246,184 @@ pub fn message_matches_query(msg: &UiMessage, needle_lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn demo_event_preview_config(
+        label: &str,
+        mode: crate::model::DemoMode,
+    ) -> crate::model::AppConfig {
+        let dir = crate::backend::test_support::temp_dir(label);
+        crate::model::AppConfig {
+            data_dir: dir.join("data"),
+            cache_dir: dir.join("cache"),
+            demo_mode: mode,
+            initial_theme: crate::model::ThemeMode::Dark,
+            phone_pair: None,
+        }
+    }
+
+    #[test]
+    fn demo_received_event_examples_render_and_replay_without_changing_latest_voice() {
+        use crate::model::DemoMode;
+        use crate::state::{AppState, Message};
+        use crate::views::{conversation, test_support};
+
+        let config = demo_event_preview_config("demo-received-event-examples", DemoMode::DemoChats);
+        let (mut state, _) = AppState::boot(config);
+        assert!(state.backend.is_none());
+        assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_RUST_CORE)));
+        assert!(
+            !state
+                .messages
+                .iter()
+                .any(|message| matches!(message.content, MessageContent::ReceivedEvent(_)))
+        );
+        let owen = ChatId::from(CHAT_OWEN);
+        let summary = state.chats.iter().find(|chat| chat.id == owen).unwrap();
+        assert_eq!(summary.last_message_preview, "Voice message (0:37)");
+        assert_eq!(summary.last_message_media_tag, Some(MediaBadge::VoiceNote));
+        let voice_ts = summary.last_message_ts;
+
+        for _ in 0..2 {
+            let _ = state.update(Message::SelectChat(owen.clone()));
+            let ids: Vec<_> = state
+                .messages
+                .iter()
+                .map(|message| message.id.as_ref())
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    "ow-1",
+                    "ow-demo-event-no-start",
+                    "ow-demo-event-scheduled",
+                    "ow-2"
+                ]
+            );
+            let voice = state.messages.last().unwrap();
+            assert_eq!(voice.timestamp, voice_ts);
+            assert!(
+                matches!(&voice.content, MessageContent::Media { attachment, .. } if attachment.kind == MediaKind::VoiceNote)
+            );
+            let mut samples = state
+                .messages
+                .iter()
+                .filter_map(|message| match &message.content {
+                    MessageContent::ReceivedEvent(card) => {
+                        assert!(!message.from_me);
+                        assert!(!crate::backend::outbound::can_forward(&message.content));
+                        Some(card)
+                    }
+                    _ => None,
+                });
+            assert!(samples.next().unwrap().schedule.is_none());
+            let sample = samples
+                .next()
+                .unwrap()
+                .schedule
+                .as_ref()
+                .expect("valid example");
+            assert_eq!(sample.start_ts, voice_ts + SECONDS_PER_HOUR);
+            assert_eq!(sample.end_ts, Some(voice_ts + 2 * SECONDS_PER_HOUR));
+            assert!(samples.next().is_none());
+
+            let local_start = crate::timefmt::wall_clock(sample.start_ts);
+            let start_label = format!("Starts: {}", local_start.format("%b %-d, %Y at %H:%M"));
+            let local_end = crate::timefmt::wall_clock(sample.end_ts.unwrap());
+            let end_label = format!("Ends: {}", local_end.format("%b %-d, %Y at %H:%M"));
+            test_support::interact(&mut state, conversation::view, |ui| {
+                ui.find("Event: Offline demo meetup (sample)")
+                    .expect("demo schedule title");
+                ui.find("Event: Schedule not provided (sample)")
+                    .expect("demo fallback title");
+                ui.find(start_label.as_str()).expect("local demo start");
+                ui.find(end_label.as_str()).expect("local demo end");
+            });
+            let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+        }
+        assert!(state.backend.is_none());
+    }
+
+    #[test]
+    fn demo_received_event_raw_tail_stays_voice_after_editing_an_older_message() {
+        use crate::model::DemoMode;
+        use crate::state::{AppState, Message};
+
+        let config = demo_event_preview_config("demo-event-raw-tail", DemoMode::DemoChats);
+        let (mut state, _) = AppState::boot(config);
+        assert!(state.backend.is_none());
+        let owen = ChatId::from(CHAT_OWEN);
+        let _ = state.update(Message::SelectChat(owen.clone()));
+        let voice_ts = state
+            .messages
+            .iter()
+            .find(|message| message.id.as_ref() == "ow-2")
+            .expect("original voice note")
+            .timestamp;
+
+        // Force the offline edit of a deliberately old fake row; the public
+        // editor's age window is unrelated to this raw storage-tail regression.
+        state.apply_edit(
+            owen.clone(),
+            Arc::from("ow-1"),
+            "Edited demo history".into(),
+        );
+
+        let summary = state.chats.iter().find(|chat| chat.id == owen).unwrap();
+        assert_eq!(
+            summary.last_message_preview, "Voice message (0:37)",
+            "local raw-tail summary must still use Owen's newest voice note"
+        );
+        assert_eq!(summary.last_message_ts, voice_ts);
+        assert_eq!(summary.last_message_media_tag, Some(MediaBadge::VoiceNote));
+
+        let store = state.demo_store.as_ref().expect("offline demo data");
+        let raw = store.messages_by_chat.get(&owen).expect("raw Owen history");
+        let ids: Vec<_> = raw.iter().map(|message| message.id.as_ref()).collect();
+        assert_eq!(
+            ids,
+            [
+                "ow-1",
+                "ow-demo-event-no-start",
+                "ow-demo-event-scheduled",
+                "ow-2"
+            ],
+        );
+        assert_eq!(raw.last().unwrap().id.as_ref(), "ow-2");
+        assert_eq!(raw.last().unwrap().timestamp, voice_ts);
+        assert!(raw[0].is_edited);
+        assert_eq!(
+            raw[0].content,
+            MessageContent::Text("Edited demo history".into())
+        );
+        assert!(state.backend.is_none());
+    }
+
+    #[test]
+    fn demo_received_event_examples_are_absent_from_shared_and_pairing_datasets() {
+        use crate::model::DemoMode;
+        use crate::state::AppState;
+
+        let owen = ChatId::from(CHAT_OWEN);
+        let shared = build_demo_dataset();
+        let (pairing, _) = AppState::boot(demo_event_preview_config(
+            "pairing-no-received-event-examples",
+            DemoMode::DemoPairing,
+        ));
+        assert!(pairing.backend.is_none());
+        for store in [
+            &shared.store,
+            pairing.demo_store.as_ref().expect("offline pairing store"),
+        ] {
+            let (messages, _) = store.initial_page(&owen);
+            let ids: Vec<_> = messages.iter().map(|message| message.id.as_ref()).collect();
+            assert_eq!(ids, ["ow-1", "ow-2"]);
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| matches!(message.content, MessageContent::ReceivedEvent(_)))
+            );
+        }
+    }
 
     fn shuffled_history() -> (DemoStore, ChatId) {
         let chat_id = ChatId::from(CHAT_RUST_CORE);

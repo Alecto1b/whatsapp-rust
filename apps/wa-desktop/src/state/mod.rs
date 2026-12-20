@@ -664,7 +664,10 @@ impl AppState {
     }
 
     fn init_demo_chats(&mut self) {
-        let dataset = demo_seed::build_demo_dataset();
+        let mut dataset = demo_seed::build_demo_dataset();
+        if matches!(self.config.demo_mode, DemoMode::DemoChats) {
+            dataset.store.add_received_event_preview_examples();
+        }
         if let AuthState::Connected {
             self_name,
             self_about,
@@ -3459,6 +3462,7 @@ fn summarize_message_content(content: &MessageContent) -> (String, Option<MediaB
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(label) => (label.clone(), None),
+        MessageContent::ReceivedEvent(card) => (card.label.clone(), None),
         MessageContent::Withheld(reason) => (reason.label().to_string(), reason.badge()),
     }
 }

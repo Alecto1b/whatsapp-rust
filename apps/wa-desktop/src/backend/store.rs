@@ -28,6 +28,9 @@ mod link_preview;
 mod media_hub;
 mod message_limits;
 mod reactions;
+mod received_event_cache;
+#[cfg(test)]
+mod received_event_cache_tests;
 mod voice_sequence;
 
 pub use archive_setting::ArchiveRevision;
@@ -2710,11 +2713,15 @@ fn row_to_ui_message(
     reactions_map: &HashMap<String, Vec<ReactionSummary>>,
 ) -> UiMessage {
     let reactions = reactions_map.get(&row.id).cloned().unwrap_or_default();
-    let content = decode_message_content(
+    let from_me = row.from_me != 0;
+    let mut content = decode_message_content(
         &row.content_kind,
         row.body_text.as_deref(),
         row.content_json.as_deref(),
     );
+    if from_me && let MessageContent::ReceivedEvent(card) = &mut content {
+        card.schedule = None;
+    }
     let quoted = row
         .quoted_json
         .as_deref()
@@ -2727,7 +2734,7 @@ fn row_to_ui_message(
         sender_jid: Arc::from(row.sender_jid),
         sender_name: Arc::from(row.sender_name),
         sender_color_idx,
-        from_me: row.from_me != 0,
+        from_me,
         timestamp: row.timestamp,
         content,
         receipt: receipt_from_str(&row.receipt).unwrap_or(ReceiptStatus::Sent),
@@ -2764,11 +2771,18 @@ fn encode_message_content(
         MessageContent::System(text) => ("system", Some(text.clone()), None),
         MessageContent::Revoked => ("revoked", None, None),
         MessageContent::Unsupported(label) => ("unsupported", Some(label.clone()), None),
+        MessageContent::ReceivedEvent(card) => received_event_cache::encode(card),
         MessageContent::Withheld(reason) => {
             let json = serde_json::to_string(content).ok();
             ("withheld", Some(reason.label().to_string()), json)
         }
     }
+}
+
+fn decode_ordinary_cache_json(raw: &str) -> Option<MessageContent> {
+    serde_json::from_str(raw)
+        .ok()
+        .filter(|content| !matches!(content, MessageContent::ReceivedEvent(_)))
 }
 
 fn decode_message_content(
@@ -2777,12 +2791,13 @@ fn decode_message_content(
     content_json: Option<&str>,
 ) -> MessageContent {
     match kind {
+        received_event_cache::KIND => received_event_cache::decode(body_text, content_json),
         "text" => MessageContent::Text(body_text.unwrap_or_default().to_string()),
         "link" => content_json
-            .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
+            .and_then(decode_ordinary_cache_json)
             .unwrap_or_else(|| MessageContent::Text(body_text.unwrap_or_default().to_string())),
         "media" | "poll" | "withheld" => content_json
-            .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
+            .and_then(decode_ordinary_cache_json)
             .unwrap_or_else(|| {
                 MessageContent::Unsupported(body_text.unwrap_or("Attachment").to_string())
             }),
@@ -2825,6 +2840,7 @@ pub fn preview_and_badge_for(content: &MessageContent) -> (String, Option<MediaB
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(label) => (truncate_preview(label), None),
+        MessageContent::ReceivedEvent(card) => (truncate_preview(&card.label), None),
         MessageContent::Withheld(reason) => (truncate_preview(reason.label()), reason.badge()),
     }
 }
@@ -3020,6 +3036,7 @@ pub fn extract_proto_message(
     let Some(content) = content else {
         return ExtractedProtoAction::Ignore;
     };
+    let content = received_event_cache::project(content, message, from_me);
 
     let is_forwarded = ctx_info.is_some_and(|ctx| {
         ctx.is_forwarded.unwrap_or(false) || ctx.forwarding_score.unwrap_or(0) > 0
