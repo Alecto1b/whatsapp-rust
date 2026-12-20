@@ -27,6 +27,8 @@ pub(crate) use poll_order::poll_option_id;
 pub const POLL_QUESTION_ID: &str = "poll-question";
 pub const EVENT_NAME_ID: &str = "event-name";
 pub const CONTACT_SEARCH_ID: &str = "contact-picker-search";
+const MAX_EVENT_DESCRIPTION_CHARS: usize = 2_048;
+const EVENT_DESCRIPTION_LIMIT_ERROR: &str = "Event descriptions can have up to 2,048 characters";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExpressionTab {
@@ -67,6 +69,8 @@ pub struct EventDraft {
     pub location: String,
     pub date: String,
     pub time: String,
+    pub end_date: String,
+    pub end_time: String,
 }
 
 impl EventDraft {
@@ -88,16 +92,43 @@ impl EventDraft {
         if start_ts <= now_secs {
             return Err(invalid("The event has to start in the future"));
         }
-        let optional = |value: &str| {
-            let value = value.trim();
-            (!value.is_empty()).then(|| value.to_string())
+        let end_ts = match (self.end_date.trim(), self.end_time.trim()) {
+            ("", "") => None,
+            ("", _) | (_, "") => {
+                return Err(invalid("Enter both the end date and time, or clear both"));
+            }
+            (date, time) => {
+                let date = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .map_err(|_| invalid("Enter the end date as YYYY-MM-DD"))?;
+                let time = NaiveTime::parse_from_str(time, "%H:%M")
+                    .map_err(|_| invalid("Enter the end time as HH:MM"))?;
+                let end = Local
+                    .from_local_datetime(&date.and_time(time))
+                    .earliest()
+                    .ok_or_else(|| invalid("That end time does not exist on this date"))?
+                    .timestamp();
+                if end <= start_ts {
+                    return Err(invalid("The event must end after it starts"));
+                }
+                Some(end)
+            }
         };
+        let description = self.description.trim();
+        // Like other local composer limits, count Unicode scalar values.
+        if description
+            .chars()
+            .nth(MAX_EVENT_DESCRIPTION_CHARS)
+            .is_some()
+        {
+            return Err(invalid(EVENT_DESCRIPTION_LIMIT_ERROR));
+        }
+        let present = |value: &str| (!value.is_empty()).then(|| value.to_string());
         Ok(EventRequest {
             name: name.to_string(),
-            description: optional(&self.description),
-            location: optional(&self.location),
+            description: present(description),
+            location: present(self.location.trim()),
             start_ts,
-            end_ts: None,
+            end_ts,
         })
     }
 }
@@ -141,6 +172,8 @@ pub enum ComposeAction {
     EventLocationChanged(String),
     EventDateChanged(String),
     EventTimeChanged(String),
+    EventEndDateChanged(String),
+    EventEndTimeChanged(String),
     SubmitEvent,
     OpenContactPicker,
     ContactQueryChanged(String),
@@ -308,6 +341,8 @@ impl AppState {
                     location: String::new(),
                     date: String::new(),
                     time: String::new(),
+                    end_date: String::new(),
+                    end_time: String::new(),
                 });
                 return iced::widget::operation::focus(EVENT_NAME_ID);
             }
@@ -318,6 +353,8 @@ impl AppState {
             ComposeAction::EventLocationChanged(value) => self.edit_event(|e| e.location = value),
             ComposeAction::EventDateChanged(value) => self.edit_event(|e| e.date = value),
             ComposeAction::EventTimeChanged(value) => self.edit_event(|e| e.time = value),
+            ComposeAction::EventEndDateChanged(value) => self.edit_event(|e| e.end_date = value),
+            ComposeAction::EventEndTimeChanged(value) => self.edit_event(|e| e.end_time = value),
             ComposeAction::SubmitEvent => {
                 self.submit_event();
                 if self.drafts.event.is_none() {
@@ -492,13 +529,31 @@ impl AppState {
             }
         };
         let chat_id = draft.chat_id.clone();
-        self.drafts.event = None;
         if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendEvent { chat_id, event });
+            let queued = self.backend.as_ref().is_some_and(|backend| {
+                let command = FeatureCommand::SendEvent { chat_id, event };
+                backend.try_send(crate::model::BackendCommand::Feature(Box::new(command)))
+            });
+            if queued {
+                self.drafts.event = None;
+                self.clear_event_description_limit_toast();
+            } else {
+                let hint = "Couldn't queue the event. Your draft is still here.";
+                self.toast_error = Some(hint.into());
+            }
             return;
         }
+        self.drafts.event = None;
         let content = MessageContent::Unsupported(event_label(&event.name));
-        self.deliver_demo(chat_id, content, false);
+        if self.deliver_demo(chat_id, content, false).is_some() {
+            self.clear_event_description_limit_toast();
+        }
+    }
+
+    fn clear_event_description_limit_toast(&mut self) {
+        let _ = self.toast_error.take_if(|toast| {
+            *toast == AppError::Send(EVENT_DESCRIPTION_LIMIT_ERROR.to_owned()).to_string()
+        });
     }
 
     fn send_contacts(&mut self) {

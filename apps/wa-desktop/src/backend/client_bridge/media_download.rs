@@ -311,7 +311,7 @@ mod tests {
                 "switch chat during download",
                 account.ctx.handle_command(BackendCommand::LoadMessages {
                     chat_id: other_chat.clone(),
-                    before_ts: None,
+                    before: None,
                     limit: 10,
                 }),
             )

@@ -942,6 +942,8 @@ mod tests {
                 chats,
                 archived_count: 0,
                 total_unread: 0,
+                active_pinned_chat_ids: Some(Vec::new()),
+                pin_stamp: None,
             },
         );
     }

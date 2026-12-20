@@ -91,7 +91,31 @@ pub fn contacts_message(cards: &[ContactCard]) -> Option<wa::Message> {
     Some(message)
 }
 
+/// Count Unicode scalar values in the trimmed text that will actually be sent.
+/// The documented limits are in characters, not UTF-8 bytes.
+pub(crate) fn poll_length_error(question: &str, options: &[String]) -> Option<String> {
+    const QUESTION_LIMIT: usize = 255;
+    const OPTION_LIMIT: usize = 100;
+    if question.trim().chars().nth(QUESTION_LIMIT).is_some() {
+        return Some(format!(
+            "Shorten the question to {QUESTION_LIMIT} characters or fewer."
+        ));
+    }
+    options
+        .iter()
+        .position(|option| option.trim().chars().nth(OPTION_LIMIT).is_some())
+        .map(|index| {
+            format!(
+                "Shorten option {} to {OPTION_LIMIT} characters or fewer.",
+                index + 1
+            )
+        })
+}
+
 pub fn validate_poll(poll: &PollRequest) -> Result<PollRequest, AppError> {
+    if let Some(message) = poll_length_error(&poll.question, &poll.options) {
+        return Err(AppError::Send(message));
+    }
     let question = poll.question.trim().to_string();
     let options: Vec<String> = poll
         .options
@@ -242,6 +266,7 @@ pub fn rebuild_message(content: &MessageContent) -> Option<wa::Message> {
         | MessageContent::System(_)
         | MessageContent::Revoked
         | MessageContent::Unsupported(_)
+        | MessageContent::ReceivedEvent(_)
         | MessageContent::Withheld(_) => return None,
     };
     if attachment.kind == MediaKind::Sticker {
@@ -538,6 +563,47 @@ mod tests {
 
         let withdrawn = apply_own_vote(&options, &toggle_selection(&[0], 0, false));
         assert_eq!((withdrawn[0].votes, withdrawn[1].votes), (2, 1));
+    }
+
+    #[test]
+    fn poll_character_limits_accept_boundaries_and_preserve_trim_order_and_mode() {
+        let mut poll = PollRequest {
+            question: format!(" {} ", "q".repeat(255)),
+            options: vec!["a".repeat(100), " ".into(), " b ".into()],
+            allow_multiple: false,
+        };
+        let valid = validate_poll(&poll).expect("boundary");
+        assert_eq!(valid.question, "q".repeat(255));
+        assert_eq!(valid.options, ["a".repeat(100), "b".to_owned()]);
+        assert!(!valid.allow_multiple);
+
+        poll.question = "q".repeat(256);
+        assert!(
+            matches!(validate_poll(&poll), Err(AppError::Send(message)) if message.contains("question") && message.contains("255"))
+        );
+        poll.question = "Choice?".into();
+        poll.options[2] = "b".repeat(101);
+        assert!(
+            matches!(validate_poll(&poll), Err(AppError::Send(message)) if message.contains("option 3") && message.contains("100"))
+        );
+    }
+
+    #[test]
+    fn poll_character_limits_count_unicode_scalars_not_bytes() {
+        let mut poll = PollRequest {
+            question: "🍐".repeat(255),
+            options: vec!["é".repeat(100), "b".into()],
+            allow_multiple: true,
+        };
+        assert!(validate_poll(&poll).is_ok());
+        // This project's local counting rule, not an assertion about the official client.
+        poll.options[0] = "e\u{301}".repeat(50);
+        assert!(validate_poll(&poll).is_ok());
+        poll.options[0].push('x');
+        assert!(validate_poll(&poll).is_err());
+        poll.options[0] = "a".into();
+        poll.question.push('🍐');
+        assert!(validate_poll(&poll).is_err());
     }
 
     #[test]

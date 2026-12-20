@@ -464,7 +464,55 @@ pub struct ChatSummary {
 
 const FIRST_MILLISECOND_TIMESTAMP: i64 = 100_000_000_000;
 
+pub(crate) const ACTIVE_CHAT_PIN_LIMIT: usize = 3;
+pub(crate) const CHAT_PIN_LIMIT_NOTICE: &str =
+    "You can pin up to three chats. Unpin a chat to pin another.";
+pub(crate) const CHAT_PIN_SYNC_NOTICE: &str = "Chat pins are still syncing. Try again in a moment.";
+
+/// Local UI/actor correlation only; never sent to WhatsApp.
+#[derive(Debug, Clone)]
+pub struct ChatPinTicket {
+    account: Arc<()>,
+    request: Arc<()>,
+}
+
+impl ChatPinTicket {
+    pub(crate) fn new(account: &Arc<()>) -> Self {
+        Self {
+            account: Arc::clone(account),
+            request: Arc::new(()),
+        }
+    }
+
+    pub(crate) fn in_account(&self, account: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.account, account)
+    }
+
+    pub(crate) fn same_request(&self, other: &Self) -> bool {
+        self.in_account(&other.account) && Arc::ptr_eq(&self.request, &other.request)
+    }
+}
+
+/// Actor order for pin facts only. Ordinary page content is not gated by revision.
+#[derive(Debug, Clone)]
+pub struct ChatPinStamp {
+    pub(crate) scope: Arc<()>,
+    pub(crate) revision: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatPinReply {
+    pub stamp: Option<ChatPinStamp>,
+    pub active_pinned_chat_ids: Option<Vec<ChatId>>,
+    pub target_pinned: Option<bool>,
+    pub error: Option<AppError>,
+}
+
 impl ChatSummary {
+    pub(crate) fn in_active_chat_pin_scope(&self) -> bool {
+        !self.is_archived && !self.id.is_newsletter()
+    }
+
     /// Mute end times arrive in seconds from history sync and in milliseconds from app-state
     /// sync. A negative value means the chat is muted with no end.
     pub fn is_muted_at(&self, now_secs: i64) -> bool {
@@ -559,6 +607,22 @@ impl LinkPreview {
     }
 }
 
+/// Validated scheduling fields for a received, read-only event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedEventSchedule {
+    pub name: String,
+    pub start_ts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ts: Option<i64>,
+}
+
+/// A received event remains non-forwardable even if its cache metadata is invalid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedEventCard {
+    pub label: String,
+    pub schedule: Option<ReceivedEventSchedule>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MessageContent {
     Text(String),
@@ -578,6 +642,7 @@ pub enum MessageContent {
     System(String),
     Revoked,
     Unsupported(String),
+    ReceivedEvent(Box<ReceivedEventCard>),
     Withheld(Withheld),
 }
 
@@ -728,6 +793,22 @@ pub struct ChatSearchKey {
     pub generation: u64,
 }
 
+/// Exclusive page anchor in the same order as the local transcript index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePageCursor {
+    pub timestamp: i64,
+    pub message_id: Arc<str>,
+}
+
+impl From<&UiMessage> for MessagePageCursor {
+    fn from(message: &UiMessage) -> Self {
+        Self {
+            timestamp: message.timestamp,
+            message_id: Arc::clone(&message.id),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
     StartSession,
@@ -748,7 +829,7 @@ pub enum BackendCommand {
     },
     LoadMessages {
         chat_id: ChatId,
-        before_ts: Option<i64>,
+        before: Option<MessagePageCursor>,
         limit: usize,
     },
     PreloadMessages {
@@ -830,6 +911,8 @@ pub enum BackendCommand {
     TogglePin {
         chat_id: ChatId,
         pinned: bool,
+        ticket: ChatPinTicket,
+        reply: async_channel::Sender<ChatPinReply>,
     },
     SetMute {
         chat_id: ChatId,
@@ -888,6 +971,21 @@ pub enum BackendEvent {
         chats: Vec<ChatSummary>,
         archived_count: u32,
         total_unread: u32,
+        /// All active chat pins in the local cache, independent of this page.
+        active_pinned_chat_ids: Option<Vec<ChatId>>,
+        pin_stamp: Option<ChatPinStamp>,
+    },
+    /// Actor-observed pin fact; None means the chat was removed.
+    ChatPinFacts {
+        active_pinned_chat_ids: Vec<ChatId>,
+        removed_chat: Option<ChatId>,
+        stamp: ChatPinStamp,
+    },
+    ChatPinSettled {
+        chat_id: ChatId,
+        pinned: bool,
+        ticket: ChatPinTicket,
+        reply: ChatPinReply,
     },
     ChatUpserted(Box<ChatSummary>),
     ChatRemoved(ChatId),

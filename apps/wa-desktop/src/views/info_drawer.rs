@@ -283,9 +283,10 @@ fn searchable_text(content: &MessageContent) -> Option<&str> {
             .or(attachment.file_name.as_deref()),
         MessageContent::Poll { question, .. } => Some(question.as_str()),
         MessageContent::System(s) => Some(s.as_str()),
-        MessageContent::Revoked | MessageContent::Unsupported(_) | MessageContent::Withheld(_) => {
-            None
-        }
+        MessageContent::Revoked
+        | MessageContent::Unsupported(_)
+        | MessageContent::ReceivedEvent(_)
+        | MessageContent::Withheld(_) => None,
     }
 }
 

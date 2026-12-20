@@ -472,6 +472,8 @@ mod lifecycle_tests {
                 chats: vec![chat.clone()],
                 archived_count: 0,
                 total_unread: 0,
+                active_pinned_chat_ids: None,
+                pin_stamp: None,
             },
         );
         let _ = state.update(Message::SelectChat(chat.id));

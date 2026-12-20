@@ -3,8 +3,8 @@ use crate::backend::outbound::{contacts_label, event_label};
 use crate::model::{
     CHAT_PAGE_SIZE, ChannelSummary, ChatDetails, ChatFilter, ChatId, ChatSummary, CommunitySummary,
     GroupParticipantInfo, MediaAttachment, MediaBadge, MediaDownloadState, MediaKind,
-    MediaThumbItem, MessageContent, PeerIdentity, PollOptionView, PresenceState, QuotedMessage,
-    ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
+    MediaThumbItem, MessageContent, MessagePageCursor, PeerIdentity, PollOptionView, PresenceState,
+    QuotedMessage, ReactionSummary, ReceiptStatus, StarredMessageItem, StatusItem, UiMessage,
     avatar_color_index_for,
 };
 use diesel::connection::SimpleConnection;
@@ -28,6 +28,9 @@ mod link_preview;
 mod media_hub;
 mod message_limits;
 mod reactions;
+mod received_event_cache;
+#[cfg(test)]
+mod received_event_cache_tests;
 mod voice_sequence;
 
 pub use archive_setting::ArchiveRevision;
@@ -178,6 +181,7 @@ pub struct ChatsPage {
     pub chats: Vec<ChatSummary>,
     pub archived_count: u32,
     pub total_unread: u32,
+    pub active_pinned_chat_ids: Option<Vec<ChatId>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -984,11 +988,76 @@ impl UiCacheStore {
             .collect::<QueryResult<Vec<_>>>()
             .map_err(|e| crate::model::AppError::Database(format!("query_chats identity: {e}")))?;
 
+        let active_pinned_chat_ids = match Self::query_active_pinned_chat_ids(&mut conn) {
+            Ok(ids) => Some(ids),
+            Err(err) => {
+                log::warn!("could not read active chat pins: {err}");
+                None
+            }
+        };
         Ok(ChatsPage {
             chats,
             archived_count: archived_count.max(0) as u32,
             total_unread: total_unread.max(0) as u32,
+            active_pinned_chat_ids,
         })
+    }
+
+    fn query_active_pinned_chat_ids(conn: &mut SqliteConnection) -> QueryResult<Vec<ChatId>> {
+        // Keep the quota independent of search, folder, filter and page offset.
+        sql_query(
+            "SELECT jid AS val FROM chats
+             WHERE is_archived = 0 AND is_pinned != 0 AND jid NOT LIKE '%@newsletter'
+             ORDER BY jid",
+        )
+        .load::<TextRow>(conn)
+        .map(|rows| rows.into_iter().map(|row| ChatId::from(row.val)).collect())
+    }
+
+    pub(crate) fn active_pinned_chat_ids(&self) -> Result<Vec<ChatId>, crate::model::AppError> {
+        let mut conn = self.conn()?;
+        Self::query_active_pinned_chat_ids(&mut conn)
+            .map_err(|err| crate::model::AppError::Database(format!("active chat pins: {err}")))
+    }
+
+    pub(crate) fn chat_pin_reply_facts(
+        &self,
+        chat_id: &ChatId,
+    ) -> Result<(Vec<ChatId>, Option<bool>), crate::model::AppError> {
+        let mut conn = self.conn()?;
+        // Pair the persisted target and canonical pin facts in one read snapshot.
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let ids = Self::query_active_pinned_chat_ids(conn)?;
+            let pinned = sql_query("SELECT is_pinned AS val FROM chats WHERE jid = ?1")
+                .bind::<Text, _>(chat_id.as_str())
+                .get_result::<IntRow>(conn)
+                .optional()?
+                .map(|row| row.val != 0);
+            Ok((ids, pinned))
+        })
+        .map_err(|err| crate::model::AppError::Database(format!("chat pin reply: {err}")))
+    }
+
+    /// Recheck against SQLite when the command reaches the actor. A phone may
+    /// have changed the pin set since the UI checked its last snapshot.
+    pub(crate) fn check_chat_pin_admission(
+        &self,
+        chat_id: &ChatId,
+    ) -> Result<(), crate::model::AppError> {
+        use crate::model::{
+            ACTIVE_CHAT_PIN_LIMIT, AppError, CHAT_PIN_LIMIT_NOTICE, CHAT_PIN_SYNC_NOTICE,
+        };
+
+        let chat = self
+            .get_chat_summary(chat_id)?
+            .ok_or_else(|| AppError::Protocol(CHAT_PIN_SYNC_NOTICE.into()))?;
+        if chat.in_active_chat_pin_scope()
+            && !chat.is_pinned
+            && self.active_pinned_chat_ids()?.len() >= ACTIVE_CHAT_PIN_LIMIT
+        {
+            return Err(AppError::Protocol(CHAT_PIN_LIMIT_NOTICE.into()));
+        }
+        Ok(())
     }
 
     pub fn get_chat_summary(
@@ -1019,39 +1088,80 @@ impl UiCacheStore {
         before_ts: Option<i64>,
         limit: usize,
     ) -> Result<(Vec<UiMessage>, bool), crate::model::AppError> {
+        self.query_message_page(chat_id, before_ts, None, limit)
+    }
+
+    pub(super) fn query_messages_before(
+        &self,
+        chat_id: &ChatId,
+        before: &MessagePageCursor,
+        limit: usize,
+    ) -> Result<(Vec<UiMessage>, bool), crate::model::AppError> {
+        self.query_message_page(
+            chat_id,
+            Some(before.timestamp),
+            Some(before.message_id.as_ref()),
+            limit,
+        )
+    }
+
+    fn query_message_page(
+        &self,
+        chat_id: &ChatId,
+        before_ts: Option<i64>,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<UiMessage>, bool), crate::model::AppError> {
         let mut conn = self.conn()?;
         let effective_limit = limit.max(1);
         let fetch_limit = (effective_limit + 1) as i64;
 
-        let mut rows: Vec<MessageRow> = if let Some(cursor_ts) = before_ts {
-            sql_query(
-                "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
+        let mut rows: Vec<MessageRow> =
+            if let (Some(cursor_ts), Some(cursor_id)) = (before_ts, before_id) {
+                // The ID breaks timestamp ties at the page cut, matching the composite index order.
+                sql_query(
+                    "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
+                        content_kind, body_text, content_json, receipt, is_edited,
+                        is_starred, is_forwarded, quoted_json
+                 FROM messages
+                 WHERE chat_jid = ?1 AND (timestamp, id) < (?2, ?3)
+                 ORDER BY timestamp DESC, id DESC
+                 LIMIT ?4",
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(cursor_ts)
+                .bind::<Text, _>(cursor_id)
+                .bind::<BigInt, _>(fetch_limit)
+                .load(&mut conn)
+            } else if let Some(cursor_ts) = before_ts {
+                sql_query(
+                    "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
                         content_kind, body_text, content_json, receipt, is_edited,
                         is_starred, is_forwarded, quoted_json
                  FROM messages
                  WHERE chat_jid = ?1 AND timestamp < ?2
                  ORDER BY timestamp DESC, id DESC
                  LIMIT ?3",
-            )
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<BigInt, _>(cursor_ts)
-            .bind::<BigInt, _>(fetch_limit)
-            .load(&mut conn)
-        } else {
-            sql_query(
-                "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(cursor_ts)
+                .bind::<BigInt, _>(fetch_limit)
+                .load(&mut conn)
+            } else {
+                sql_query(
+                    "SELECT chat_jid, id, sender_jid, sender_name, from_me, timestamp,
                         content_kind, body_text, content_json, receipt, is_edited,
                         is_starred, is_forwarded, quoted_json
                  FROM messages
                  WHERE chat_jid = ?1
                  ORDER BY timestamp DESC, id DESC
                  LIMIT ?2",
-            )
-            .bind::<Text, _>(chat_id.as_str())
-            .bind::<BigInt, _>(fetch_limit)
-            .load(&mut conn)
-        }
-        .map_err(|e| crate::model::AppError::Database(format!("query_messages: {e}")))?;
+                )
+                .bind::<Text, _>(chat_id.as_str())
+                .bind::<BigInt, _>(fetch_limit)
+                .load(&mut conn)
+            }
+            .map_err(|e| crate::model::AppError::Database(format!("query_messages: {e}")))?;
 
         let has_more = rows.len() > effective_limit;
         if has_more {
@@ -2603,11 +2713,15 @@ fn row_to_ui_message(
     reactions_map: &HashMap<String, Vec<ReactionSummary>>,
 ) -> UiMessage {
     let reactions = reactions_map.get(&row.id).cloned().unwrap_or_default();
-    let content = decode_message_content(
+    let from_me = row.from_me != 0;
+    let mut content = decode_message_content(
         &row.content_kind,
         row.body_text.as_deref(),
         row.content_json.as_deref(),
     );
+    if from_me && let MessageContent::ReceivedEvent(card) = &mut content {
+        card.schedule = None;
+    }
     let quoted = row
         .quoted_json
         .as_deref()
@@ -2620,7 +2734,7 @@ fn row_to_ui_message(
         sender_jid: Arc::from(row.sender_jid),
         sender_name: Arc::from(row.sender_name),
         sender_color_idx,
-        from_me: row.from_me != 0,
+        from_me,
         timestamp: row.timestamp,
         content,
         receipt: receipt_from_str(&row.receipt).unwrap_or(ReceiptStatus::Sent),
@@ -2657,11 +2771,18 @@ fn encode_message_content(
         MessageContent::System(text) => ("system", Some(text.clone()), None),
         MessageContent::Revoked => ("revoked", None, None),
         MessageContent::Unsupported(label) => ("unsupported", Some(label.clone()), None),
+        MessageContent::ReceivedEvent(card) => received_event_cache::encode(card),
         MessageContent::Withheld(reason) => {
             let json = serde_json::to_string(content).ok();
             ("withheld", Some(reason.label().to_string()), json)
         }
     }
+}
+
+fn decode_ordinary_cache_json(raw: &str) -> Option<MessageContent> {
+    serde_json::from_str(raw)
+        .ok()
+        .filter(|content| !matches!(content, MessageContent::ReceivedEvent(_)))
 }
 
 fn decode_message_content(
@@ -2670,12 +2791,13 @@ fn decode_message_content(
     content_json: Option<&str>,
 ) -> MessageContent {
     match kind {
+        received_event_cache::KIND => received_event_cache::decode(body_text, content_json),
         "text" => MessageContent::Text(body_text.unwrap_or_default().to_string()),
         "link" => content_json
-            .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
+            .and_then(decode_ordinary_cache_json)
             .unwrap_or_else(|| MessageContent::Text(body_text.unwrap_or_default().to_string())),
         "media" | "poll" | "withheld" => content_json
-            .and_then(|raw| serde_json::from_str::<MessageContent>(raw).ok())
+            .and_then(decode_ordinary_cache_json)
             .unwrap_or_else(|| {
                 MessageContent::Unsupported(body_text.unwrap_or("Attachment").to_string())
             }),
@@ -2718,6 +2840,7 @@ pub fn preview_and_badge_for(content: &MessageContent) -> (String, Option<MediaB
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(label) => (truncate_preview(label), None),
+        MessageContent::ReceivedEvent(card) => (truncate_preview(&card.label), None),
         MessageContent::Withheld(reason) => (truncate_preview(reason.label()), reason.badge()),
     }
 }
@@ -2913,6 +3036,7 @@ pub fn extract_proto_message(
     let Some(content) = content else {
         return ExtractedProtoAction::Ignore;
     };
+    let content = received_event_cache::project(content, message, from_me);
 
     let is_forwarded = ctx_info.is_some_and(|ctx| {
         ctx.is_forwarded.unwrap_or(false) || ctx.forwarding_score.unwrap_or(0) > 0
@@ -3711,6 +3835,169 @@ mod tests {
             .unwrap();
         assert_eq!(searched.chats.len(), 1);
         assert_eq!(searched.chats[0].title.as_ref(), "Alice Smith");
+    }
+
+    #[test]
+    fn pin_chat_limit_cache_is_independent_of_page_filters_and_excludes_archived() {
+        let store = UiCacheStore::open_in_memory().unwrap();
+        let active_pins = [
+            ChatId::from("15550001001@s.whatsapp.net"),
+            ChatId::from("15550001002@s.whatsapp.net"),
+            ChatId::from("15550001003@s.whatsapp.net"),
+        ];
+        let visible = ChatId::from("15550001004@s.whatsapp.net");
+        let archived = ChatId::from("15550001005@s.whatsapp.net");
+        for (index, chat) in active_pins.iter().chain([&visible, &archived]).enumerate() {
+            let body = if chat == &visible {
+                "only visible"
+            } else {
+                "hidden"
+            };
+            store
+                .upsert_message(
+                    &sample_msg(
+                        chat.as_str(),
+                        &format!("m{index}"),
+                        100 + index as i64,
+                        true,
+                        body,
+                    ),
+                    false,
+                )
+                .unwrap();
+        }
+        for chat in &active_pins {
+            store.update_chat_pin(chat, true).unwrap();
+        }
+        store.update_chat_archive(&archived, true, None).unwrap();
+        // Simulate an independently synced stale pin on an archived row.
+        store.update_chat_pin(&archived, true).unwrap();
+        store.update_chat_favorite(&visible, true).unwrap();
+
+        let filtered = store
+            .query_chats(ChatFilter::Favorites, "only", false, 1, 0)
+            .unwrap();
+        assert_eq!(
+            filtered
+                .chats
+                .iter()
+                .map(|chat| &chat.id)
+                .collect::<Vec<_>>(),
+            [&visible]
+        );
+        assert_eq!(
+            filtered.active_pinned_chat_ids.as_deref(),
+            Some(active_pins.as_slice())
+        );
+        let offset = store.query_chats(ChatFilter::All, "", false, 1, 3).unwrap();
+        assert_eq!(
+            offset.active_pinned_chat_ids.as_deref(),
+            Some(active_pins.as_slice())
+        );
+        assert!(store.check_chat_pin_admission(&visible).is_err());
+        assert!(
+            store
+                .check_chat_pin_admission(&ChatId::from("15550001006@s.whatsapp.net"))
+                .is_err()
+        );
+        store.update_chat_pin(&active_pins[0], false).unwrap();
+        assert!(store.check_chat_pin_admission(&visible).is_ok());
+    }
+
+    #[test]
+    fn reopening_preserves_every_message_across_a_same_timestamp_page_boundary() {
+        let dir = crate::backend::test_support::temp_dir("same-timestamp-paging");
+        let path = dir.join("ui_cache.db");
+        let chat = ChatId::new("15550002011@s.whatsapp.net");
+        let control = ChatId::new("15550002012@s.whatsapp.net");
+
+        {
+            let store = UiCacheStore::open(&path).unwrap();
+            for (id, stamp) in [
+                ("same-b", 100),
+                ("after", 101),
+                ("before", 99),
+                ("same-c", 100),
+                ("same-a", 100),
+                ("same-b", 100),
+            ] {
+                store
+                    .upsert_message(&sample_msg(chat.as_str(), id, stamp, false, id), true)
+                    .unwrap();
+            }
+            store
+                .upsert_message(
+                    &sample_msg(control.as_str(), "same-b", 100, false, "control"),
+                    true,
+                )
+                .unwrap();
+            let mut conn = store.conn().unwrap();
+            let aborted = conn.immediate_transaction::<(), _, _>(|conn| {
+                upsert_message_row_tx(
+                    conn,
+                    &sample_msg(chat.as_str(), "aborted", 102, false, "rolled back"),
+                    None,
+                )?;
+                Err(diesel::result::Error::RollbackTransaction)
+            });
+            assert!(matches!(
+                aborted,
+                Err(diesel::result::Error::RollbackTransaction)
+            ));
+        }
+
+        let store = UiCacheStore::open(&path).unwrap();
+        assert_eq!(
+            store.get_chat_summary(&chat).unwrap().unwrap().unread_count,
+            5
+        );
+        let ids = |page: Vec<UiMessage>| page.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        let (all, more) = store.query_messages(&chat, None, 8).unwrap();
+        assert!(!more);
+        let persisted = ids(all);
+        assert_eq!(
+            persisted.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            ["before", "same-a", "same-b", "same-c", "after"]
+        );
+
+        let (control_rows, more) = store.query_messages(&control, None, 2).unwrap();
+        assert!(!more);
+        assert_eq!(control_rows.len(), 1);
+        assert_eq!(control_rows[0].id.as_ref(), "same-b");
+        assert_eq!(
+            control_rows[0].content,
+            MessageContent::Text("control".into())
+        );
+
+        let (newest, more) = store.query_messages(&chat, None, 2).unwrap();
+        assert!(more);
+        assert_eq!(newest.len(), 2);
+        let (legacy, legacy_more) = store.query_messages(&chat, Some(100), 2).unwrap();
+        assert!(!legacy_more);
+        assert_eq!(ids(legacy), [Arc::<str>::from("before")]);
+        let mut before = MessagePageCursor::from(&newest[0]);
+        let mut pages = ids(newest);
+        let mut exhausted = false;
+        for _ in 0..4 {
+            let (page, more) = store.query_messages_before(&chat, &before, 2).unwrap();
+            assert!(page.len() <= 2);
+            if let Some(next) = page.first() {
+                before = MessagePageCursor::from(next);
+            }
+            pages.splice(..0, ids(page));
+            if !more {
+                exhausted = true;
+                break;
+            }
+        }
+        assert!(
+            exhausted,
+            "the tiny probe should never use unbounded paging"
+        );
+        assert_eq!(
+            pages, persisted,
+            "paging skipped persisted rows at a tied timestamp"
+        );
     }
 
     #[test]

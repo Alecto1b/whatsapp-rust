@@ -8,14 +8,14 @@ use super::recording::{CameraState, CaptureAction, VoiceState};
 use super::selection::{ForwardAction, SelectionAction};
 use super::shortcuts::Shortcut;
 use super::updates::UpdatesAction;
-use super::{AppState, Message, OLDER_HISTORY_TIMEOUT};
+use super::{AppState, Message, OLDER_HISTORY_PAGE_SIZE, OLDER_HISTORY_TIMEOUT};
 use crate::backend::BackendHandle;
 use crate::backend::api::{MAX_FORWARD_TARGETS, VoiceClip};
 use crate::backend::capture::fake::FakeLauncher;
 use crate::backend::test_support::temp_dir;
 use crate::model::{
-    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent, PeerIdentity,
-    ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
+    AppConfig, AttachKind, ChatId, ChatSummary, DemoMode, MediaKind, MessageContent,
+    MessagePageCursor, PeerIdentity, ReceiptStatus, RightDrawerMode, SendAs, ThemeMode, UiMessage,
 };
 use crate::model::{AuthState, BackendCommand, BackendEvent, StatusItem};
 use std::path::PathBuf;
@@ -334,6 +334,292 @@ fn fresh_poll_defaults_to_multiple_and_explicit_off_survives_reorder_and_send() 
     compose(&mut state, ComposeAction::Cancel);
     assert!(state.drafts.poll.is_none());
     assert!(commands.try_recv().is_err(), "cancel must not send");
+}
+
+#[test]
+fn event_enqueue_refusal_keeps_the_editable_draft() {
+    let mut state = demo_state("event-rejected-outbox");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-rejected-outbox")).unwrap();
+    assert!(commands.close(), "fixture must close the local outbox");
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    for action in [
+        ComposeAction::OpenEvent,
+        ComposeAction::EventNameChanged("Meeting".into()),
+        ComposeAction::EventDateChanged("2099-06-15".into()),
+        ComposeAction::EventTimeChanged("18:00".into()),
+    ] {
+        let _ = state.update(Message::Compose(action));
+    }
+    let previous = state.drafts.event.clone().expect("editable draft");
+    let _ = state.update(Message::Compose(ComposeAction::SubmitEvent));
+    assert_eq!(state.drafts.event.as_ref(), Some(&previous));
+    assert!(state.toast_error.is_some());
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn optional_event_end_round_trips_through_one_explicit_local_send() {
+    use crate::backend::api::FeatureCommand;
+    use chrono::{Local, TimeZone};
+
+    let mut state = demo_state("event-end-boundaries");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-end-boundaries")).unwrap();
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    let active = state.active_chat_id.clone().unwrap();
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    let start = Local
+        .with_ymd_and_hms(2099, 6, 15, 18, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let bound = |day, hour| {
+        Local
+            .with_ymd_and_hms(2099, 6, day, hour, 30, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+    for (end_date, end_time, expected_end) in [
+        ("", "", None),
+        ("2099-06-15", "18:30", Some(bound(15, 18))),
+        ("2099-06-16", "09:30", Some(bound(16, 9))),
+    ] {
+        compose(&mut state, ComposeAction::OpenEvent);
+        compose(
+            &mut state,
+            ComposeAction::EventNameChanged("Meeting".into()),
+        );
+        compose(
+            &mut state,
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+        );
+        compose(&mut state, ComposeAction::EventTimeChanged("18:00".into()));
+        for (date, time) in [
+            ("", "18:30"),
+            ("2099-06-16", ""),
+            ("2099-02-30", "18:30"),
+            ("2099-06-15", "24:72"),
+            ("2099-06-15", "17:59"),
+            ("2099-06-15", "18:00"),
+        ] {
+            compose(&mut state, ComposeAction::EventEndDateChanged(date.into()));
+            compose(&mut state, ComposeAction::EventEndTimeChanged(time.into()));
+            let draft = state.drafts.event.clone().unwrap();
+            state.toast_error = None;
+            compose(&mut state, ComposeAction::SubmitEvent);
+            assert_eq!(state.drafts.event.as_ref(), Some(&draft));
+            assert!(state.toast_error.is_some());
+            assert!(commands.try_recv().is_err());
+        }
+        compose(
+            &mut state,
+            ComposeAction::EventEndDateChanged(end_date.into()),
+        );
+        compose(
+            &mut state,
+            ComposeAction::EventEndTimeChanged(end_time.into()),
+        );
+        assert!(commands.try_recv().is_err(), "editing must not dispatch");
+        compose(&mut state, ComposeAction::SubmitEvent);
+        compose(&mut state, ComposeAction::SubmitEvent);
+        let received = commands.try_recv().expect("one local command");
+        let BackendCommand::Feature(command) = received else {
+            panic!("expected event command");
+        };
+        let FeatureCommand::SendEvent { chat_id, event } = *command else {
+            panic!("expected event");
+        };
+        assert_eq!(chat_id, active);
+        assert_eq!((event.start_ts, event.end_ts), (start, expected_end));
+        assert!(commands.try_recv().is_err());
+        assert!(state.drafts.event.is_none());
+    }
+    compose(&mut state, ComposeAction::OpenEvent);
+    compose(&mut state, ComposeAction::Cancel);
+    compose(&mut state, ComposeAction::SubmitEvent);
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn event_description_cap_blocks_dispatch_without_losing_draft() {
+    use crate::backend::api::FeatureCommand;
+
+    let mut state = demo_state("event-description-cap");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-description-cap")).unwrap();
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    let draft = |state: &mut AppState, description: String| {
+        for action in [
+            ComposeAction::OpenEvent,
+            ComposeAction::EventNameChanged("Meeting".into()),
+            ComposeAction::EventDescriptionChanged(description),
+            ComposeAction::EventLocationChanged("Meeting Room".into()),
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+            ComposeAction::EventTimeChanged("18:00".into()),
+        ] {
+            compose(state, action);
+        }
+    };
+    let next_event = || {
+        let BackendCommand::Feature(command) = commands.try_recv().expect("one local command")
+        else {
+            panic!("expected a feature command");
+        };
+        let FeatureCommand::SendEvent { event, .. } = *command else {
+            panic!("expected an event");
+        };
+        event
+    };
+
+    for length in [0, 2_047, 2_048] {
+        let description = "a".repeat(length);
+        draft(&mut state, description.clone());
+        assert!(commands.try_recv().is_err(), "editing must not dispatch");
+        compose(&mut state, ComposeAction::SubmitEvent);
+        let expected = (length > 0).then_some(description.as_str());
+        assert_eq!(next_event().description.as_deref(), expected);
+        assert!(commands.try_recv().is_err());
+        assert!(state.drafts.event.is_none());
+    }
+
+    // Pasting includes edge spaces, which the draft should retain verbatim.
+    let raw = format!(" {} ", "a".repeat(2_049));
+    draft(&mut state, raw.clone());
+    let previous = state.drafts.event.clone().expect("editable event");
+    assert_eq!(previous.description, raw);
+    for _ in 0..2 {
+        state.toast_error = None;
+        compose(&mut state, ComposeAction::SubmitEvent);
+        assert_eq!(
+            state.drafts.event.as_ref(),
+            Some(&previous),
+            "2,049 description characters must remain editable"
+        );
+        assert!(
+            state
+                .toast_error
+                .as_deref()
+                .is_some_and(|hint| hint.contains("2,048"))
+        );
+        assert!(commands.try_recv().is_err());
+    }
+
+    let corrected = "a".repeat(2_048);
+    compose(
+        &mut state,
+        ComposeAction::EventDescriptionChanged(format!(" {corrected} ")),
+    );
+    compose(&mut state, ComposeAction::SubmitEvent);
+    compose(&mut state, ComposeAction::SubmitEvent);
+    let event = next_event();
+    assert_eq!(event.name, previous.name);
+    assert_eq!(event.location.as_deref(), Some("Meeting Room"));
+    assert_eq!(event.description.as_deref(), Some(corrected.as_str()));
+    assert!(commands.try_recv().is_err());
+    assert!(state.drafts.event.is_none());
+    assert!(
+        state.toast_error.is_none(),
+        "successful retry must clear the event description error"
+    );
+
+    draft(&mut state, "Acceptable description".into());
+    state.toast_error = Some("Unrelated notice".into());
+    compose(&mut state, ComposeAction::SubmitEvent);
+    let _ = next_event();
+    assert_eq!(state.toast_error.as_deref(), Some("Unrelated notice"));
+    assert!(state.drafts.event.is_none());
+
+    draft(&mut state, "a".repeat(2_049));
+    compose(&mut state, ComposeAction::SubmitEvent);
+    compose(
+        &mut state,
+        ComposeAction::EventDescriptionChanged(corrected),
+    );
+    let previous = state.drafts.event.clone().expect("corrected draft");
+    assert!(commands.close(), "fixture must close the local outbox");
+    compose(&mut state, ComposeAction::SubmitEvent);
+    assert_eq!(state.drafts.event.as_ref(), Some(&previous));
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some("Couldn't queue the event. Your draft is still here.")
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn event_description_cap_demo_clears_only_its_own_toast_on_insertion() {
+    for unrelated in [None, Some("Unrelated notice")] {
+        let mut state = demo_state("event-description-demo");
+        let before = state.messages.len();
+        let compose = |state: &mut AppState, action| {
+            let _ = state.update(Message::Compose(action));
+        };
+        for action in [
+            ComposeAction::OpenEvent,
+            ComposeAction::EventNameChanged("Meeting".into()),
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+            ComposeAction::EventTimeChanged("18:00".into()),
+            ComposeAction::EventDescriptionChanged("a".repeat(2_049)),
+            ComposeAction::SubmitEvent,
+            ComposeAction::EventDescriptionChanged("a".repeat(2_048)),
+        ] {
+            compose(&mut state, action);
+        }
+        assert_eq!(state.messages.len(), before);
+        if let Some(unrelated) = unrelated {
+            state.toast_error = Some(unrelated.into());
+        } else {
+            assert!(
+                state
+                    .toast_error
+                    .as_deref()
+                    .is_some_and(|hint| hint.contains("2,048"))
+            );
+        }
+        compose(&mut state, ComposeAction::SubmitEvent);
+        assert_eq!(state.messages.len(), before + 1);
+        assert_eq!(
+            state.toast_error.as_deref(),
+            unrelated,
+            "demo insertion clears only the event description error"
+        );
+    }
+}
+
+#[test]
+fn event_description_cap_uses_trimmed_unicode_scalars_locally() {
+    let make = |description| super::compose::EventDraft {
+        chat_id: ChatId::from(CHAT_MAYA),
+        name: "Meeting".into(),
+        description,
+        location: String::new(),
+        date: "2099-06-15".into(),
+        time: "18:00".into(),
+        end_date: String::new(),
+        end_time: String::new(),
+    };
+    let accepted = "😀".repeat(2_048);
+    let draft = make(format!("\t{accepted}\u{2003}"));
+    assert_eq!(
+        draft.request(0).unwrap().description.as_deref(),
+        Some(accepted.as_str())
+    );
+
+    let decomposed = "e\u{0301}".repeat(1_024);
+    assert!(make(decomposed.clone()).request(0).is_ok());
+    assert!(make(format!("{decomposed}e")).request(0).is_err());
+    assert!(make("😀".repeat(2_049)).request(0).is_err());
 }
 
 #[test]
@@ -950,10 +1236,12 @@ fn the_timeout_does_not_cut_short_a_page_loaded_from_local_storage() {
     let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("backend");
     state.backend = Some(backend);
 
+    let expected = MessagePageCursor::from(&state.messages[0]);
     let _ = state.update(Message::LoadOlderMessages);
     assert!(matches!(
         commands.try_recv(),
-        Ok(BackendCommand::LoadMessages { .. })
+        Ok(BackendCommand::LoadMessages { before: Some(cursor), limit, .. })
+            if cursor == expected && limit == OLDER_HISTORY_PAGE_SIZE
     ));
     state.handle_spinner_tick(Instant::now() + OLDER_HISTORY_TIMEOUT * 2);
 
@@ -1042,4 +1330,679 @@ fn escape_from_edit_without_a_chat_does_not_queue_composer_focus() {
     let focus = state.update(Message::Shortcut(Shortcut::Escape));
     assert!(state.edit_draft.is_none());
     assert_eq!(focus.units(), 0);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PinLimitRoute {
+    Menu,
+    Shortcut,
+}
+
+fn pin_limit_route(
+    state: &mut AppState,
+    commands: &async_channel::Receiver<BackendCommand>,
+    route: PinLimitRoute,
+    target: &ChatId,
+) {
+    use crate::backend::api::FeatureCommand;
+    use crate::model::Popup;
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::{self, Key, Location, Modifiers};
+
+    match route {
+        PinLimitRoute::Menu => {
+            let _ = state.update(Message::TogglePopup(Popup::ChatMenu));
+            assert_eq!(state.popup, Popup::ChatMenu);
+            // Opening the menu can fetch contact labels. Isolate the Pin action's
+            // outbox from that legitimate menu-open side effect.
+            while let Ok(command) = commands.try_recv() {
+                assert!(
+                    matches!(&command, BackendCommand::Feature(feature) if matches!(**feature, FeatureCommand::LoadContacts)),
+                    "unexpected command before menu action: {command:?}"
+                );
+            }
+            let _ = state.update(Message::PopupAction(Box::new(Message::TogglePinChat(
+                target.clone(),
+            ))));
+            assert_eq!(state.popup, Popup::None);
+        }
+        PinLimitRoute::Shortcut => {
+            assert_eq!(state.active_chat_id.as_ref(), Some(target));
+            let key = Key::Character("p".into());
+            let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: Physical::Code(Code::KeyP),
+                location: Location::Standard,
+                modifiers: Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+                repeat: false,
+                text: None,
+            });
+            let message = super::shortcuts::from_event(
+                event,
+                iced::event::Status::Ignored,
+                iced::window::Id::unique(),
+            )
+            .expect("Ctrl+Alt+Shift+P must resolve to the existing chat pin shortcut");
+            assert!(matches!(message, Message::Shortcut(Shortcut::PinChat)));
+            let _ = state.update(message);
+        }
+    }
+}
+
+fn pin_limit_cached_ids(all: &[ChatSummary]) -> Vec<ChatId> {
+    all.iter()
+        .filter(|chat| chat.is_pinned && chat.in_active_chat_pin_scope())
+        .map(|chat| chat.id.clone())
+        .collect()
+}
+
+fn pin_limit_stamp(state: &AppState) -> crate::model::ChatPinStamp {
+    state
+        .backend
+        .as_ref()
+        .unwrap()
+        .account_session
+        .next_pin_stamp()
+        .unwrap()
+}
+
+fn pin_limit_load(state: &mut AppState, chats: Vec<ChatSummary>, all: &[ChatSummary]) {
+    let pin_stamp = Some(pin_limit_stamp(state));
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatsLoaded {
+        chats,
+        archived_count: 0,
+        total_unread: 1,
+        active_pinned_chat_ids: Some(pin_limit_cached_ids(all)),
+        pin_stamp,
+    })));
+}
+
+fn pin_limit_take_request(
+    commands: &async_channel::Receiver<BackendCommand>,
+    target: &ChatId,
+    expected_pinned: bool,
+) -> (
+    crate::model::ChatPinTicket,
+    async_channel::Sender<crate::model::ChatPinReply>,
+) {
+    match commands.try_recv() {
+        Ok(BackendCommand::TogglePin {
+            chat_id,
+            pinned,
+            ticket,
+            reply,
+        }) => {
+            assert_eq!(&chat_id, target);
+            assert_eq!(pinned, expected_pinned);
+            (ticket, reply)
+        }
+        other => panic!("expected a pin action for {target}, got {other:?}"),
+    }
+}
+
+fn pin_limit_take_command(
+    commands: &async_channel::Receiver<BackendCommand>,
+    target: &ChatId,
+    expected_pinned: bool,
+) -> crate::model::ChatPinTicket {
+    pin_limit_take_request(commands, target, expected_pinned).0
+}
+
+fn pin_limit_settle(
+    state: &mut AppState,
+    chat_id: ChatId,
+    pinned: bool,
+    ticket: crate::model::ChatPinTicket,
+    all: Option<&[ChatSummary]>,
+) {
+    let stamp = Some(pin_limit_stamp(state));
+    let target_pinned = all
+        .and_then(|rows| rows.iter().find(|chat| chat.id == chat_id))
+        .map(|chat| chat.is_pinned);
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::ChatPinSettled {
+            chat_id,
+            pinned,
+            ticket,
+            reply: crate::model::ChatPinReply {
+                stamp,
+                active_pinned_chat_ids: all.map(pin_limit_cached_ids),
+                target_pinned,
+                error: None,
+            },
+        },
+    )));
+}
+
+fn pin_limit_observe(state: &mut AppState, all: &[ChatSummary], removed_chat: Option<ChatId>) {
+    let stamp = pin_limit_stamp(state);
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::ChatPinFacts {
+            active_pinned_chat_ids: pin_limit_cached_ids(all),
+            removed_chat,
+            stamp,
+        },
+    )));
+}
+
+fn pin_limit_push_row(state: &mut AppState, chat: ChatSummary) {
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatUpserted(
+        Box::new(chat),
+    ))));
+}
+
+fn pin_limit_upsert(state: &mut AppState, chat: ChatSummary, all: &[ChatSummary]) {
+    pin_limit_observe(state, all, None);
+    pin_limit_push_row(state, chat);
+}
+
+fn pin_limit_rows(state: &AppState) -> Vec<(ChatId, bool)> {
+    state
+        .chats
+        .iter()
+        .map(|chat| (chat.id.clone(), chat.is_pinned))
+        .collect()
+}
+
+fn pin_limit_drain(commands: &async_channel::Receiver<BackendCommand>) {
+    while commands.try_recv().is_ok() {}
+}
+
+fn pin_limit_fixture(
+    label: &str,
+) -> (
+    AppState,
+    async_channel::Receiver<BackendCommand>,
+    Vec<ChatSummary>,
+    ChatId,
+) {
+    let mut state = demo_state(label);
+    let mut fourth = state.active_chat().cloned().expect("selected sample chat");
+    let target = fourth.id.clone();
+    let mut full: Vec<_> = state
+        .chats
+        .iter()
+        .filter(|chat| chat.id != target && !chat.is_archived && !chat.id.is_newsletter())
+        .take(3)
+        .cloned()
+        .collect();
+    assert_eq!(full.len(), 3);
+    for chat in &mut full {
+        chat.is_pinned = true;
+        chat.unread_count = 0;
+    }
+    fourth.is_pinned = false;
+    fourth.is_archived = false;
+    fourth.unread_count = 1;
+    fourth.last_message_ts = full
+        .iter()
+        .map(|chat| chat.last_message_ts)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    full.push(fourth);
+
+    // Only the synthetic command channel is live; no linked device or actual bridge.
+    let (backend, commands) = BackendHandle::with_command_receiver(&temp_dir(label)).unwrap();
+    state.config.demo_mode = DemoMode::Live;
+    backend
+        .account_session
+        .observe_pin_owner(state.self_identity().map(|(owner, _, _)| owner));
+    state.backend = Some(backend);
+    pin_limit_load(&mut state, full.clone(), &full);
+    state.type_draft("leave this unsent");
+    pin_limit_drain(&commands);
+    (state, commands, full, target)
+}
+
+fn pin_limit_assert_denied(
+    state: &mut AppState,
+    commands: &async_channel::Receiver<BackendCommand>,
+    route: PinLimitRoute,
+    target: &ChatId,
+) {
+    let before = pin_limit_rows(state);
+    pin_limit_route(state, commands, route, target);
+    let sent = commands.try_recv().ok();
+    assert_eq!(
+        pin_limit_rows(state),
+        before,
+        "{route:?} must not change the pin set or reorder the page; outbox: {sent:?}"
+    );
+    assert!(sent.is_none(), "{route:?} leaked to the outbox: {sent:?}");
+    assert_eq!(state.composer.text(), "leave this unsent");
+    assert!(
+        state
+            .toast_error
+            .as_deref()
+            .is_some_and(|hint| hint.contains("three") && hint.to_lowercase().contains("unpin")),
+        "the local feedback should explain the limit and how to free a slot: {:?}",
+        state.toast_error
+    );
+}
+
+#[test]
+fn pin_chat_limit_blocks_fourth_from_menu_and_keyboard_without_reordering_or_sending() {
+    for route in [PinLimitRoute::Menu, PinLimitRoute::Shortcut] {
+        let (mut state, commands, _, target) = pin_limit_fixture("pin-limit-fourth");
+        pin_limit_assert_denied(&mut state, &commands, route, &target);
+    }
+}
+
+#[test]
+fn pin_chat_limit_is_not_reopened_by_a_filtered_page_and_remote_unpin_reopens_it() {
+    use crate::model::ChatFilter;
+
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-filter");
+    let _ = state.update(Message::SelectChatFilter(ChatFilter::Unread));
+    let fourth = full.last().expect("fourth chat").clone();
+    pin_limit_load(&mut state, vec![fourth], &full);
+    pin_limit_drain(&commands);
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+
+    // The phone unpins a row that the active filter still hides.
+    full[0].is_pinned = false;
+    pin_limit_upsert(&mut state, full[0].clone(), &full);
+    pin_limit_load(
+        &mut state,
+        vec![full.last().expect("fourth chat").clone()],
+        &full,
+    );
+    pin_limit_drain(&commands);
+
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &target);
+    let _ = pin_limit_take_command(&commands, &target, true);
+    assert!(commands.try_recv().is_err());
+    assert!(!state.active_chat().unwrap().is_pinned);
+    assert_eq!(state.composer.text(), "leave this unsent");
+}
+
+#[test]
+fn pin_chat_limit_does_not_block_unpin_and_a_confirmed_slot_can_be_used() {
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-free-slot");
+    let first = full[0].id.clone();
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &first);
+    let unpin_ticket = pin_limit_take_command(&commands, &first, false);
+    assert!(commands.try_recv().is_err());
+    assert!(
+        !state
+            .chats
+            .iter()
+            .find(|chat| chat.id == first)
+            .unwrap()
+            .is_pinned
+    );
+
+    // The unpin still uses the existing immediate UI update; an available quota
+    // slot is not known until the actor confirms the cache change.
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    full[0].is_pinned = false;
+    pin_limit_upsert(&mut state, full[0].clone(), &full);
+    pin_limit_settle(&mut state, first, false, unpin_ticket, Some(&full));
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    let pin_ticket = pin_limit_take_command(&commands, &target, true);
+    assert!(commands.try_recv().is_err());
+    assert!(!state.active_chat().unwrap().is_pinned);
+    assert_eq!(state.chats.iter().filter(|chat| chat.is_pinned).count(), 2);
+
+    full.last_mut().unwrap().is_pinned = true;
+    pin_limit_upsert(&mut state, full.last().unwrap().clone(), &full);
+    pin_limit_settle(&mut state, target, true, pin_ticket, Some(&full));
+    assert!(state.active_chat().unwrap().is_pinned);
+    assert_eq!(state.chats.iter().filter(|chat| chat.is_pinned).count(), 3);
+    assert_eq!(state.composer.text(), "leave this unsent");
+}
+
+#[test]
+fn pin_chat_limit_unknown_snapshot_does_not_imply_capacity_but_allows_unpin() {
+    let (mut state, commands, full, target) = pin_limit_fixture("pin-limit-unknown");
+    let pin_stamp = Some(pin_limit_stamp(&state));
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatsLoaded {
+        chats: vec![full.last().unwrap().clone()],
+        archived_count: 0,
+        total_unread: 1,
+        active_pinned_chat_ids: None,
+        pin_stamp,
+    })));
+    pin_limit_drain(&commands);
+
+    let before = pin_limit_rows(&state);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    assert_eq!(pin_limit_rows(&state), before);
+    assert!(commands.try_recv().is_err());
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some(crate::model::CHAT_PIN_SYNC_NOTICE)
+    );
+
+    pin_limit_push_row(&mut state, full[0].clone());
+    let first = full[0].id.clone();
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &first);
+    let _ = pin_limit_take_command(&commands, &first, false);
+    assert!(commands.try_recv().is_err());
+    assert_eq!(state.composer.text(), "leave this unsent");
+}
+
+#[test]
+fn pin_chat_limit_pending_request_reserves_capacity_and_failure_releases_it() {
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-pending");
+    let other = full[0].id.clone();
+    full[0].is_pinned = false;
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+
+    // Two committed plus one pending. Neither a fresh page nor another
+    // activation of the pending row opens a slot or changes the visible order.
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    let first = pin_limit_take_command(&commands, &target, true);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    assert!(commands.try_recv().is_err());
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Menu, &other);
+
+    pin_limit_settle(&mut state, target.clone(), true, first.clone(), Some(&full));
+    let before = pin_limit_rows(&state);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    let retry = pin_limit_take_command(&commands, &target, true);
+    // A duplicate failure from before this retry must not free the retry's slot.
+    pin_limit_settle(&mut state, target.clone(), true, first, Some(&full));
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Menu, &other);
+    pin_limit_settle(&mut state, target, true, retry, Some(&full));
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &other);
+    let _ = pin_limit_take_command(&commands, &other, true);
+    assert_eq!(pin_limit_rows(&state), before);
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn pin_chat_limit_remote_overflow_is_observed_without_rewriting_any_pins() {
+    let (mut state, commands, mut full, _) = pin_limit_fixture("pin-limit-remote-overflow");
+    let mut extra = full.last().unwrap().clone();
+    extra.id = ChatId::from("15550001234@s.whatsapp.net");
+    extra.is_pinned = true;
+    full.push(extra.clone());
+    pin_limit_upsert(&mut state, extra, &full);
+    assert_eq!(state.chats.iter().filter(|chat| chat.is_pinned).count(), 4);
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn pin_chat_limit_old_unpin_settle_cannot_consume_a_repin_reservation() {
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-repin");
+    let same_row = full[0].id.clone();
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &same_row);
+    let old_unpin = pin_limit_take_command(&commands, &same_row, false);
+
+    // The store upsert is delivered before the old unpin's settlement.
+    full[0].is_pinned = false;
+    pin_limit_upsert(&mut state, full[0].clone(), &full);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &same_row);
+    let _repin = pin_limit_take_command(&commands, &same_row, true);
+
+    pin_limit_settle(&mut state, same_row, false, old_unpin, Some(&full));
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+}
+
+#[test]
+fn pin_chat_limit_removed_rows_old_settle_cannot_free_a_reappeared_rows_pin() {
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-reappeared");
+    full[0].is_pinned = false;
+    let reappeared = full[0].clone();
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &reappeared.id);
+    let old_pin = pin_limit_take_command(&commands, &reappeared.id, true);
+
+    pin_limit_observe(&mut state, &full, Some(reappeared.id.clone()));
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatRemoved(
+        reappeared.id.clone(),
+    ))));
+    pin_limit_upsert(&mut state, reappeared.clone(), &full);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Menu, &reappeared.id);
+    let _replacement = pin_limit_take_command(&commands, &reappeared.id, true);
+
+    pin_limit_settle(&mut state, reappeared.id, true, old_pin, Some(&full));
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+}
+
+#[test]
+fn pin_chat_limit_owner_a_b_a_ignores_old_settlement_snapshot_and_pin_fact() {
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-owner-epoch");
+    let other = full[0].id.clone();
+    full[0].is_pinned = false;
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+
+    let owner_a = state.self_identity().unwrap().0.to_owned();
+    let old_stamp = pin_limit_stamp(&state);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    let old_ticket = pin_limit_take_command(&commands, &target, true);
+    let backend = state.backend.as_ref().unwrap().clone();
+    assert!(backend.account_session.accepts_chat_pin_ticket(&old_ticket));
+
+    for owner in ["15550009999@s.whatsapp.net", owner_a.as_str()] {
+        backend.account_session.observe_pin_owner(Some(owner));
+        let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+            AuthState::Connected {
+                self_jid: Arc::from(owner),
+                self_name: "Synthetic account".into(),
+                self_about: String::new(),
+            },
+        ))));
+    }
+    assert!(!backend.account_session.accepts_chat_pin_ticket(&old_ticket));
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    let new_ticket = pin_limit_take_command(&commands, &target, true);
+    assert!(backend.account_session.accepts_chat_pin_ticket(&new_ticket));
+
+    // Old A appears identical by JID but these packets predate B and the fresh A.
+    pin_limit_settle(&mut state, target.clone(), true, old_ticket, Some(&[]));
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatsLoaded {
+        chats: full.clone(),
+        archived_count: 0,
+        total_unread: 1,
+        active_pinned_chat_ids: Some(Vec::new()),
+        pin_stamp: Some(old_stamp.clone()),
+    })));
+    let _ = state.update(Message::BackendEvent(Box::new(
+        BackendEvent::ChatPinFacts {
+            active_pinned_chat_ids: Vec::new(),
+            removed_chat: Some(full[1].id.clone()),
+            stamp: old_stamp,
+        },
+    )));
+    pin_limit_drain(&commands);
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Menu, &other);
+}
+
+#[test]
+fn pin_chat_limit_full_outbox_reserves_nothing() {
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-full-outbox");
+    full[0].is_pinned = false;
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+    let backend = state.backend.as_ref().unwrap().clone();
+    for _ in 0..commands.capacity().expect("bounded fixture receiver") {
+        assert!(backend.try_send(BackendCommand::RequestMemoryStats));
+    }
+    let before = pin_limit_rows(&state);
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    assert_eq!(pin_limit_rows(&state), before);
+    assert!(!state.chat_pin_requests.contains_key(&target));
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some("Couldn't pin this chat. Try again.")
+    );
+    while let Ok(command) = commands.try_recv() {
+        assert!(matches!(command, BackendCommand::RequestMemoryStats));
+    }
+
+    pin_limit_route(&mut state, &commands, PinLimitRoute::Shortcut, &target);
+    let _ = pin_limit_take_command(&commands, &target, true);
+}
+
+#[test]
+fn pin_chat_limit_task_reply_reconciles_the_row_while_idle() {
+    use crate::model::ChatPinReply;
+    use futures::StreamExt;
+
+    let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-idle-reply");
+    full[0].is_pinned = false;
+    pin_limit_load(&mut state, full.clone(), &full);
+    pin_limit_drain(&commands);
+
+    // This ordinary page was produced before the dedicated reply, but the
+    // independently delivered reply will be handled first.
+    let delayed_stamp = pin_limit_stamp(&state);
+    let mut delayed_page = full.clone();
+    let delayed_ids = pin_limit_cached_ids(&full);
+    let other_id = delayed_page[0].id.clone();
+    delayed_page[0].unread_count = 7;
+    let task = state.update(Message::TogglePinChat(target.clone()));
+    let (_, reply) = pin_limit_take_request(&commands, &target, true);
+    let before = pin_limit_rows(&state);
+    assert!(!state.active_chat().unwrap().is_pinned);
+    assert!(state.chat_pin_requests.contains_key(&target));
+
+    full.last_mut().unwrap().is_pinned = true;
+    reply
+        .try_send(ChatPinReply {
+            stamp: Some(pin_limit_stamp(&state)),
+            active_pinned_chat_ids: Some(pin_limit_cached_ids(&full)),
+            target_pinned: Some(true),
+            error: None,
+        })
+        .unwrap();
+
+    // Deliver only the Iced task result. No actor upsert, page, or user input
+    // is delivered between the queued command and its acknowledgement.
+    let mut stream = iced_test::runtime::task::into_stream(task).expect("waiting reply task");
+    let message = futures::executor::block_on(async {
+        while let Some(action) = stream.next().await {
+            if let iced_test::runtime::Action::Output(message) = action
+                && matches!(&message, Message::BackendEvent(event) if matches!(event.as_ref(), BackendEvent::ChatPinSettled { .. }))
+            {
+                return message;
+            }
+        }
+        panic!("pin reply task did not produce a settlement");
+    });
+    assert_eq!(pin_limit_rows(&state), before);
+    let _ = state.update(message);
+    assert!(state.active_chat().unwrap().is_pinned);
+    assert_eq!(state.chats[0].id, target);
+    assert!(!state.chat_pin_requests.contains_key(&target));
+
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::ChatsLoaded {
+        chats: delayed_page,
+        archived_count: 0,
+        total_unread: 7,
+        active_pinned_chat_ids: Some(delayed_ids),
+        pin_stamp: Some(delayed_stamp),
+    })));
+    pin_limit_drain(&commands);
+    assert!(state.active_chat().unwrap().is_pinned);
+    assert_eq!(state.chats[0].id, target);
+    assert_eq!(state.total_unread, 7);
+    assert_eq!(
+        state
+            .chats
+            .iter()
+            .find(|chat| chat.id == other_id)
+            .unwrap()
+            .unread_count,
+        7,
+    );
+    pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Menu, &other_id);
+}
+
+#[test]
+fn pin_chat_limit_full_outbox_unpin_keeps_row_and_can_retry() {
+    let (mut state, commands, full, _) = pin_limit_fixture("pin-limit-unpin-full");
+    let target = full[0].id.clone();
+    let backend = state.backend.as_ref().unwrap().clone();
+    for _ in 0..commands.capacity().expect("bounded fixture receiver") {
+        assert!(backend.try_send(BackendCommand::RequestMemoryStats));
+    }
+    let before = pin_limit_rows(&state);
+    let _ = state.update(Message::TogglePinChat(target.clone()));
+    assert_eq!(pin_limit_rows(&state), before);
+    assert!(!state.chat_pin_requests.contains_key(&target));
+    assert_eq!(
+        state.toast_error.as_deref(),
+        Some("Couldn't unpin this chat. Try again.")
+    );
+    while let Ok(command) = commands.try_recv() {
+        assert!(matches!(command, BackendCommand::RequestMemoryStats));
+    }
+
+    let _ = state.update(Message::TogglePinChat(target.clone()));
+    let _ = pin_limit_take_command(&commands, &target, false);
+    assert!(
+        !state
+            .chats
+            .iter()
+            .find(|chat| chat.id == target)
+            .unwrap()
+            .is_pinned
+    );
+    assert_eq!(state.composer.text(), "leave this unsent");
+}
+
+#[test]
+fn pin_chat_limit_later_unrelated_observation_keeps_earlier_reliable_pin() {
+    for complete_observation in [false, true] {
+        let (mut state, commands, mut full, target) = pin_limit_fixture("pin-limit-unrelated-fact");
+        full[0].is_pinned = false;
+        let other = full[0].id.clone();
+        pin_limit_load(&mut state, full.clone(), &full);
+        pin_limit_drain(&commands);
+
+        let _ = state.update(Message::TogglePinChat(target.clone()));
+        let ticket = pin_limit_take_command(&commands, &target, true);
+        full.last_mut().unwrap().is_pinned = true;
+        let reply = crate::model::ChatPinReply {
+            stamp: Some(pin_limit_stamp(&state)),
+            active_pinned_chat_ids: Some(pin_limit_cached_ids(&full)),
+            target_pinned: Some(true),
+            error: None,
+        };
+
+        // A's ordinary upsert and page are both lost. A later event for B is
+        // either metadata-only, or starts with a full SQLite pin sample.
+        let mut unrelated = full[1].clone();
+        unrelated.unread_count = 7;
+        if complete_observation {
+            pin_limit_upsert(&mut state, unrelated.clone(), &full);
+        } else {
+            pin_limit_push_row(&mut state, unrelated.clone());
+        }
+        let _ = state.update(Message::BackendEvent(Box::new(
+            BackendEvent::ChatPinSettled {
+                chat_id: target.clone(),
+                pinned: true,
+                ticket,
+                reply,
+            },
+        )));
+        pin_limit_assert_denied(&mut state, &commands, PinLimitRoute::Menu, &other);
+        assert!(state.active_chat().unwrap().is_pinned);
+        assert!(!state.chat_pin_requests.contains_key(&target));
+        assert_eq!(
+            state
+                .chats
+                .iter()
+                .find(|chat| chat.id == unrelated.id)
+                .unwrap()
+                .unread_count,
+            7,
+        );
+    }
 }

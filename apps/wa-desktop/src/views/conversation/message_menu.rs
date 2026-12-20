@@ -250,6 +250,7 @@ pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
             Some(MediaBadge::Deleted),
         ),
         MessageContent::Unsupported(u) => (truncate_preview(u, 96), None),
+        MessageContent::ReceivedEvent(card) => (truncate_preview(&card.label, 96), None),
         MessageContent::Withheld(reason) => (truncate_preview(reason.label(), 96), reason.badge()),
     };
 
