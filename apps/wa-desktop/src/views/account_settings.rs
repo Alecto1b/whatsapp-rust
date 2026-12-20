@@ -36,7 +36,7 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 34] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 35] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
     (CTRL_ALT_SHIFT, Press::Letter('n'), Shortcut::NewGroup),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
@@ -57,6 +57,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 34] = [
     (CTRL_SHIFT, Press::Letter('b'), Shortcut::BlockContact),
     (Modifiers::ALT, Press::Letter('a'), Shortcut::Attach),
     (CTRL_ALT, Press::Letter('e'), Shortcut::EmojiPanel),
+    (CTRL_ALT, Press::Letter('s'), Shortcut::StickerPanel),
     (
         Modifiers::empty(),
         Press::Named(Named::ArrowUp),
@@ -136,6 +137,7 @@ fn describe(shortcut: Shortcut) -> &'static str {
         Shortcut::Settings => "Settings",
         Shortcut::Profile => "Profile",
         Shortcut::EmojiPanel => "Emoji panel",
+        Shortcut::StickerPanel => "Sticker panel",
         Shortcut::ChatInfo => "Chat info",
         Shortcut::BlockContact => "Block contact",
         Shortcut::Attach => "Attach",

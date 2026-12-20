@@ -963,6 +963,110 @@ fn adjacent_chat_shortcut_keeps_non_edit_popup_behavior() {
     assert_eq!(state.popup, Popup::None);
 }
 
+fn sticker_panel_shortcut() -> Message {
+    let event = key_character("s", Code::KeyS, Modifiers::CTRL | Modifiers::ALT, false);
+    from_event(
+        event,
+        iced::event::Status::Captured,
+        iced::window::Id::unique(),
+    )
+    .expect("Ctrl+Alt+S must reach the chat's sticker picker")
+}
+
+#[test]
+fn sticker_shortcut_opens_from_closed_or_emoji_without_sending() {
+    use crate::model::Popup;
+    use crate::views::test_support::shows_label;
+    use iced::widget::text_editor::Action;
+
+    for open_emoji_first in [false, true] {
+        let mut state = demo_state("keyboard-sticker-picker");
+        state.type_draft("Keep my selection");
+        let _ = state.update(Message::ComposerAction(Action::SelectAll));
+        let active = state.active_chat_id.clone();
+        let messages = state.messages.len();
+        if open_emoji_first {
+            let _ = state.update(emoji_panel_shortcut());
+            assert!(shows_label(&state, "Search emoji"));
+        }
+        let _ = state.update(sticker_panel_shortcut());
+        assert_eq!(state.popup, Popup::EmojiPanel);
+        assert!(shows_label(&state, "Stickers"));
+        assert!(!shows_label(&state, "Search emoji"));
+        let _ = state.update(sticker_panel_shortcut());
+        assert!(shows_label(&state, "Stickers"));
+        let _ = state.update(Message::EscapePressed);
+        assert_eq!(state.popup, Popup::None);
+        assert_eq!(state.active_chat_id, active);
+        assert_eq!(state.messages.len(), messages);
+        assert_eq!(state.composer.text(), "Keep my selection");
+        state.composer.insert("replacement");
+        assert_eq!(state.composer.text(), "replacement");
+
+        let _ = state.update(emoji_panel_shortcut());
+        assert!(shows_label(&state, "Search emoji"));
+    }
+}
+
+#[test]
+fn sticker_shortcut_leaves_foreground_layers_and_no_chat_alone() {
+    use crate::model::Popup;
+    use crate::state::compose::ExpressionTab;
+
+    let mut state = demo_state("keyboard-sticker-foreground");
+    let _ = state.update(Message::TogglePopup(Popup::AttachMenu));
+    let _ = state.update(sticker_panel_shortcut());
+    assert_eq!(state.popup, Popup::AttachMenu);
+    assert_eq!(state.expression_tab, ExpressionTab::Emoji);
+    let _ = state.update(Message::ClosePopup);
+
+    send_text(&mut state, "Editable fixture");
+    let _ = state.update(Message::Edit(EditAction::OpenLast));
+    assert!(state.edit_draft.is_some());
+    let _ = state.update(sticker_panel_shortcut());
+    assert_eq!(state.popup, Popup::None);
+    assert!(state.edit_draft.is_some());
+    let _ = state.update(Message::Edit(EditAction::Cancel));
+
+    let _ = state.update(Message::CloseActiveChat);
+    let _ = state.update(sticker_panel_shortcut());
+    assert!(state.active_chat_id.is_none());
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(state.expression_tab, ExpressionTab::Emoji);
+}
+
+#[test]
+fn sticker_shortcut_waits_for_the_active_voice_encoding_bar() {
+    use crate::model::Popup;
+    use crate::state::compose::ExpressionTab;
+    use crate::state::recording::VoiceState;
+    use crate::views::test_support::shows_label;
+
+    let mut state = demo_state("keyboard-sticker-encoding");
+    let active = state.active_chat_id.clone().expect("active demo chat");
+    let other = state
+        .chats
+        .iter()
+        .find(|chat| chat.id != active)
+        .expect("another demo chat")
+        .id
+        .clone();
+    state.voice = VoiceState::Encoding { chat_id: active };
+    let _ = state.update(sticker_panel_shortcut());
+    assert_eq!(state.popup, Popup::None);
+    assert_eq!(state.expression_tab, ExpressionTab::Emoji);
+
+    // Returning the composer must not surface a picker from the ignored keypress.
+    state.voice = VoiceState::Idle;
+    assert!(!shows_label(&state, "Stickers"));
+
+    // Encoding a different note does not replace this chat's composer.
+    state.voice = VoiceState::Encoding { chat_id: other };
+    let _ = state.update(sticker_panel_shortcut());
+    assert_eq!(state.popup, Popup::EmojiPanel);
+    assert!(shows_label(&state, "Stickers"));
+}
+
 fn emoji_panel_shortcut() -> Message {
     let event = key_character("e", Code::KeyE, Modifiers::CTRL | Modifiers::ALT, false);
     from_event(
