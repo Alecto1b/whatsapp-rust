@@ -67,6 +67,23 @@ pub fn view<'a>(mode: ThemeMode, draft: &'a EventDraft) -> Element<'a, Message> 
                 .width(Length::FillPortion(2)),
             ]
             .spacing(spacing::SM),
+            row![
+                input(
+                    None,
+                    "End date (optional, YYYY-MM-DD)",
+                    &draft.end_date,
+                    ComposeAction::EventEndDateChanged,
+                )
+                .width(Length::FillPortion(3)),
+                input(
+                    None,
+                    "End time (HH:MM)",
+                    &draft.end_time,
+                    ComposeAction::EventEndTimeChanged,
+                )
+                .width(Length::FillPortion(2)),
+            ]
+            .spacing(spacing::SM),
             footer(
                 mode,
                 Message::Compose(ComposeAction::Cancel),

@@ -1435,8 +1435,11 @@ impl AppState {
 
     /// Whether something that takes keyboard input sits above the conversation.
     fn has_modal(&self) -> bool {
-        self.popup != Popup::None
-            || self.confirm.is_some()
+        self.popup != Popup::None || self.has_non_popup_modal()
+    }
+
+    fn has_non_popup_modal(&self) -> bool {
+        self.confirm.is_some()
             || self.selection.is_some()
             || self.forward.is_some()
             || self.edit_draft.is_some()
