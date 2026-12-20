@@ -173,15 +173,20 @@ mod tests {
 
 #[cfg(test)]
 mod lifecycle_tests {
-    use super::SearchStatus;
+    use super::{SearchStatus, fixture_with_backend};
     use crate::backend::BackendHandle;
+    use crate::backend::account_session::AccountSession;
+    use crate::backend::api::{BlockedContact, FeatureCommand, FeatureEvent};
     use crate::backend::test_support::temp_dir;
     use crate::model::{
-        AuthState, BackendCommand, BackendEvent, ChatSearchKey, NavTab, RightDrawerMode,
+        AuthState, BackendCommand, BackendEvent, ChatId, ChatSearchKey, MessageContent, NavTab,
+        RightDrawerMode, UiMessage,
     };
+    use crate::state::account::{AccountAction, BlockedPhase};
     use crate::state::{AppState, Message};
     use crate::views::test_support::demo_state;
     use async_channel::Receiver;
+    use std::sync::Arc;
 
     fn submit(state: &mut AppState, commands: &Receiver<BackendCommand>) -> ChatSearchKey {
         let _ = state.update(Message::SearchInChatChanged("same query".into()));
@@ -345,5 +350,160 @@ mod lifecycle_tests {
             expect_fresh_attempt(&mut state, &commands, old);
             let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
         }
+    }
+
+    fn link(state: &mut AppState, owner: &str, generation: u64) {
+        let owner: Arc<str> = owner.into();
+        state
+            .backend
+            .as_ref()
+            .expect("fake backend")
+            .account_session
+            .fixture(Arc::clone(&owner), generation);
+        backend(
+            state,
+            BackendEvent::AuthChanged(AuthState::Connected {
+                self_jid: owner,
+                self_name: String::new(),
+                self_about: String::new(),
+            }),
+        );
+    }
+
+    fn requests(
+        state: &mut AppState,
+        commands: &Receiver<BackendCommand>,
+        owner: &str,
+        generation: u64,
+    ) -> (ChatSearchKey, u64) {
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::SearchInChat));
+        let search = submit(state, commands);
+        let _ = state.update(Message::Account(AccountAction::LoadBlocked));
+        let ticket = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                BackendCommand::Feature(command) => match *command {
+                    FeatureCommand::LoadBlocked { ticket, session } => {
+                        assert_eq!(
+                            session,
+                            AccountSession::Fixture {
+                                owner: owner.into(),
+                                generation,
+                            },
+                        );
+                        Some(ticket)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("current blocklist request");
+        (search, ticket)
+    }
+
+    fn replies(
+        state: &mut AppState,
+        request: &(ChatSearchKey, u64),
+        message: &UiMessage,
+        contact: &BlockedContact,
+    ) {
+        backend(
+            state,
+            BackendEvent::SearchResults {
+                key: request.0.clone(),
+                outcome: Ok(vec![message.clone()]),
+            },
+        );
+        backend(
+            state,
+            BackendEvent::Feature(Box::new(FeatureEvent::BlockedLoaded {
+                ticket: request.1,
+                contacts: Some(vec![contact.clone()]),
+            })),
+        );
+    }
+
+    #[test]
+    fn account_removal_and_distinct_relink_do_not_deliver_old_search_or_blocklist_rows() {
+        let (mut state, commands) = fixture_with_backend();
+        let owner_a = "15550100070@s.whatsapp.net";
+        let owner_b = "15550100071@s.whatsapp.net";
+        let chat = state.active_chat().expect("fake shared contact").clone();
+        let mut row_a = state.messages[0].clone();
+        row_a.id = "old-account-row".into();
+        row_a.content = MessageContent::Text("same query: old account".into());
+        let mut row_b = row_a.clone();
+        row_b.id = "new-account-row".into();
+        row_b.content = MessageContent::Text("same query: new account".into());
+        let contact_a = BlockedContact {
+            jid: ChatId::from("15550100072@s.whatsapp.net"),
+            name: "Old fake blocked contact".into(),
+        };
+        let contact_b = BlockedContact {
+            jid: ChatId::from("15550100073@s.whatsapp.net"),
+            name: "New fake blocked contact".into(),
+        };
+
+        link(&mut state, owner_a, 10);
+        let request_a = requests(&mut state, &commands, owner_a, 10);
+        assert!(matches!(
+            state.search_in_chat_status(),
+            SearchStatus::Pending
+        ));
+        assert_eq!(state.blocked_display_phase(), BlockedPhase::Loading);
+
+        // This is the device-removal event order, not just a drawer reset.
+        backend(&mut state, BackendEvent::AccountRemoved);
+        replies(&mut state, &request_a, &row_a, &contact_a);
+        assert!(matches!(state.search_in_chat_status(), SearchStatus::Idle));
+        assert_eq!(state.blocked_display_phase(), BlockedPhase::NotRequested);
+        assert!(state.account.blocked.contacts().is_empty());
+        backend(
+            &mut state,
+            BackendEvent::AuthChanged(AuthState::LoggedOut {
+                reason: "fake remote unlink".into(),
+            }),
+        );
+        assert!(state.chats.is_empty());
+
+        link(&mut state, owner_b, 20);
+        backend(
+            &mut state,
+            BackendEvent::ChatsLoaded {
+                chats: vec![chat.clone()],
+                archived_count: 0,
+                total_unread: 0,
+                active_pinned_chat_ids: None,
+                pin_stamp: None,
+            },
+        );
+        let _ = state.update(Message::SelectChat(chat.id));
+        let request_b = requests(&mut state, &commands, owner_b, 20);
+        assert_eq!(request_a.0.chat_id, request_b.0.chat_id);
+        assert_eq!(request_a.0.query, request_b.0.query);
+        assert!(request_a.0.generation < request_b.0.generation);
+        assert!(request_a.1 < request_b.1);
+
+        replies(&mut state, &request_a, &row_a, &contact_a);
+        assert!(matches!(
+            state.search_in_chat_status(),
+            SearchStatus::Pending
+        ));
+        assert_eq!(state.blocked_display_phase(), BlockedPhase::Loading);
+        assert!(state.account.blocked.contacts().is_empty());
+        assert_eq!(state.blocked_action_ticket(), None);
+
+        replies(&mut state, &request_b, &row_b, &contact_b);
+        replies(&mut state, &request_a, &row_a, &contact_a);
+        assert!(matches!(
+            state.search_in_chat_status(),
+            SearchStatus::Complete(rows) if rows.as_slice() == std::slice::from_ref(&row_b)
+        ));
+        assert_eq!(state.blocked_display_phase(), BlockedPhase::Ready);
+        assert_eq!(state.account.blocked.contacts(), &[contact_b]);
+        assert_eq!(state.blocked_action_ticket(), Some(request_b.1));
+        assert!(
+            commands.try_recv().is_err(),
+            "read-only replies send no command"
+        );
     }
 }
