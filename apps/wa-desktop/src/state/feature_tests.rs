@@ -391,8 +391,14 @@ fn optional_event_end_round_trips_through_one_explicit_local_send() {
         ("2099-06-16", "09:30", Some(bound(16, 9))),
     ] {
         compose(&mut state, ComposeAction::OpenEvent);
-        compose(&mut state, ComposeAction::EventNameChanged("Meeting".into()));
-        compose(&mut state, ComposeAction::EventDateChanged("2099-06-15".into()));
+        compose(
+            &mut state,
+            ComposeAction::EventNameChanged("Meeting".into()),
+        );
+        compose(
+            &mut state,
+            ComposeAction::EventDateChanged("2099-06-15".into()),
+        );
         compose(&mut state, ComposeAction::EventTimeChanged("18:00".into()));
         for (date, time) in [
             ("", "18:30"),
@@ -411,8 +417,14 @@ fn optional_event_end_round_trips_through_one_explicit_local_send() {
             assert!(state.toast_error.is_some());
             assert!(commands.try_recv().is_err());
         }
-        compose(&mut state, ComposeAction::EventEndDateChanged(end_date.into()));
-        compose(&mut state, ComposeAction::EventEndTimeChanged(end_time.into()));
+        compose(
+            &mut state,
+            ComposeAction::EventEndDateChanged(end_date.into()),
+        );
+        compose(
+            &mut state,
+            ComposeAction::EventEndTimeChanged(end_time.into()),
+        );
         assert!(commands.try_recv().is_err(), "editing must not dispatch");
         compose(&mut state, ComposeAction::SubmitEvent);
         compose(&mut state, ComposeAction::SubmitEvent);
