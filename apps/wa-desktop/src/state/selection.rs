@@ -6,6 +6,9 @@ use crate::timefmt;
 use iced::Task;
 use std::sync::Arc;
 
+#[cfg(test)]
+mod forward_limit_tests;
+
 pub const FORWARD_SEARCH_ID: &str = "forward-search";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +42,44 @@ pub struct ForwardDraft {
     pub sources: Vec<UiMessage>,
     pub targets: Vec<ChatId>,
     pub query: String,
+}
+
+// A batch containing any source already marked forwarded must fit that
+// source's group limit. False does not distinguish original from missing
+// provenance, and the current model cannot identify frequent forwards.
+fn forward_target_error(
+    draft: &ForwardDraft,
+    chats: &[ChatSummary],
+    added: Option<&ChatId>,
+) -> Option<String> {
+    if draft.targets.len() + usize::from(added.is_some()) > MAX_FORWARD_TARGETS {
+        return Some(format!(
+            "You can only share with up to {MAX_FORWARD_TARGETS} chats"
+        ));
+    }
+    if !draft.sources.iter().any(|source| source.is_forwarded) {
+        return None;
+    }
+    let mut groups = 0;
+    let mut unknown = false;
+    for target in draft.targets.iter().chain(added) {
+        let summary = chats.iter().find(|chat| &chat.id == target);
+        if target.is_group() || summary.is_some_and(|chat| chat.is_group) {
+            groups += 1;
+            if groups > 1 {
+                return Some(
+                    "You can choose only one group when forwarding an already-forwarded message"
+                        .to_string(),
+                );
+            }
+        } else if summary.is_none() {
+            unknown = true;
+        }
+    }
+    unknown.then(|| {
+        "A recipient is no longer in the chat list. Remove it or reopen the forward picker"
+            .to_string()
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -229,12 +270,11 @@ impl AppState {
                 };
                 if draft.targets.contains(&chat_id) {
                     draft.targets.retain(|target| *target != chat_id);
-                } else if draft.targets.len() < MAX_FORWARD_TARGETS {
-                    draft.targets.push(chat_id);
+                } else if let Some(error) = forward_target_error(draft, &self.chats, Some(&chat_id))
+                {
+                    self.toast_error = Some(error);
                 } else {
-                    self.toast_error = Some(format!(
-                        "You can only share with up to {MAX_FORWARD_TARGETS} chats"
-                    ));
+                    draft.targets.push(chat_id);
                 }
             }
             ForwardAction::QueryChanged(query) => {
@@ -257,7 +297,16 @@ impl AppState {
     }
 
     fn send_forward(&mut self) {
-        let Some(draft) = self.forward.take_if(|draft| !draft.targets.is_empty()) else {
+        let Some(draft) = self.forward.take_if(|draft| {
+            if draft.targets.is_empty() {
+                return false;
+            }
+            if let Some(error) = forward_target_error(draft, &self.chats, None) {
+                self.toast_error = Some(error);
+                return false;
+            }
+            true
+        }) else {
             return;
         };
         self.selection = None;
