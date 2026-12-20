@@ -43,14 +43,7 @@ impl Probe {
         let gpu = std::fs::read_dir(root.join("fdinfo")).ok().map(|files| {
             drm_counters(files.filter_map(|file| std::fs::read_to_string(file.ok()?.path()).ok()))
         });
-        let gpu = gpu.filter(|counters| !counters.is_empty());
-        let prev = std::mem::replace(&mut self.last_gpu, gpu.map(|v| (now, v)));
-        let gpu_3d_pct =
-            prev.zip(self.last_gpu.as_ref())
-                .and_then(|((before, previous), (at, current))| {
-                    let secs = at.saturating_duration_since(before).as_secs_f64();
-                    gpu_interval(&previous, current, secs)
-                });
+        let gpu_3d_pct = observe_gpu(&mut self.last_gpu, now, gpu);
         let required = |value: Option<u64>, label: &'static str| {
             value.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, label))
         };
@@ -129,6 +122,32 @@ fn drm_counters(records: impl IntoIterator<Item = String>) -> HashMap<Engine, u6
     counters
 }
 
+fn observe_gpu(
+    last: &mut Option<(Instant, HashMap<Engine, u64>)>,
+    now: Instant,
+    gpu: Option<HashMap<Engine, u64>>,
+) -> Option<f64> {
+    let Some(mut current) = gpu.filter(|counters| !counters.is_empty()) else {
+        *last = None;
+        return None;
+    };
+    let measured = last.as_ref().and_then(|(before, previous)| {
+        let secs = now.saturating_duration_since(*before).as_secs_f64();
+        let interval = gpu_interval(previous, &current, secs);
+        // DRM busy counters can temporarily fall. Keep a floor per surviving
+        // engine, even when another client appears or disappears. Do not
+        // invent a percentage for a partial or regressed interval.
+        for (engine, value) in &mut current {
+            if let Some(floor) = previous.get(engine) {
+                *value = (*value).max(*floor);
+            }
+        }
+        interval
+    });
+    *last = Some((now, current));
+    measured
+}
+
 fn gpu_interval(
     before: &HashMap<Engine, u64>,
     after: &HashMap<Engine, u64>,
@@ -194,5 +213,97 @@ mod tests {
         );
         assert_eq!(gpu_interval(&HashMap::new(), &HashMap::new(), 2.0), None);
         assert!(drm_counters(["drm-client-id: 1\n".to_owned()]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod drm_history_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn trace(samples: &[&[(&str, u64)]]) -> Vec<Option<f64>> {
+        let mut last = None;
+        let start = Instant::now();
+        samples
+            .iter()
+            .enumerate()
+            .map(|(sec, counters)| {
+                let records = counters.iter().map(|(client, ms)| {
+                    format!(
+                        "drm-client-id: {client}\ndrm-pdev: 0000:01:00.0\ndrm-engine-render: {} ns",
+                        ms * 1_000_000
+                    )
+                });
+                observe_gpu(
+                    &mut last,
+                    start + Duration::from_secs(sec as u64),
+                    Some(drm_counters(records)),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lower_counter_is_not_recounted_even_after_partial_catch_up() {
+        let samples: &[&[(&str, u64)]] =
+            &[&[("1", 1000)], &[("1", 700)], &[("1", 900)], &[("1", 1100)]];
+        assert_eq!(trace(samples), [None, None, None, Some(10.0)]);
+    }
+
+    #[test]
+    fn surviving_counter_keeps_watermark_across_join_replace_and_leave() {
+        let samples: &[&[(&str, u64)]] = &[
+            &[("1", 1000)],
+            &[("1", 700), ("2", 0)],
+            &[("1", 800), ("2", 10)],
+            &[("1", 850), ("3", 100)],
+            &[("1", 900), ("3", 110)],
+            &[("1", 950)],
+            &[("1", 975)],
+            &[("1", 1100)],
+        ];
+        assert_eq!(
+            trace(samples),
+            [None, None, None, None, None, None, None, Some(10.0)]
+        );
+    }
+
+    #[test]
+    fn absent_client_restarts_even_when_another_client_stays_visible() {
+        let samples: &[&[(&str, u64)]] = &[
+            &[("1", 1000), ("2", 0)],
+            &[("2", 100)],
+            &[("1", 10), ("2", 200)],
+            &[("1", 20), ("2", 250)],
+            &[],
+            &[("1", 5)],
+            &[("1", 35)],
+        ];
+        assert_eq!(
+            trace(samples),
+            [None, None, None, Some(6.0), None, None, Some(3.0)]
+        );
+    }
+
+    #[test]
+    fn engine_names_have_independent_floors_for_the_same_client() {
+        let start = Instant::now();
+        let mut last = None;
+        let samples = [(1000, 1000), (700, 1200), (1100, 1250)];
+        for (i, (render, gfx)) in samples.into_iter().enumerate() {
+            let counters = drm_counters([format!(
+                "drm-client-id: 3\ndrm-pdev: 0000:01:00.0\ndrm-engine-render: {} ns\ndrm-engine-gfx: {} ns",
+                render * 1_000_000u64,
+                gfx * 1_000_000u64
+            )]);
+            assert_eq!(
+                observe_gpu(
+                    &mut last,
+                    start + Duration::from_secs(i as u64),
+                    Some(counters),
+                ),
+                [None, None, Some(15.0)][i]
+            );
+        }
     }
 }
