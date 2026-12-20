@@ -337,6 +337,29 @@ fn fresh_poll_defaults_to_multiple_and_explicit_off_survives_reorder_and_send() 
 }
 
 #[test]
+fn event_enqueue_refusal_keeps_the_editable_draft() {
+    let mut state = demo_state("event-rejected-outbox");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-rejected-outbox")).unwrap();
+    commands.close();
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    for action in [
+        ComposeAction::OpenEvent,
+        ComposeAction::EventNameChanged("Meeting".into()),
+        ComposeAction::EventDateChanged("2099-06-15".into()),
+        ComposeAction::EventTimeChanged("18:00".into()),
+    ] {
+        let _ = state.update(Message::Compose(action));
+    }
+    let previous = state.drafts.event.clone().expect("editable draft");
+    let _ = state.update(Message::Compose(ComposeAction::SubmitEvent));
+    assert_eq!(state.drafts.event.as_ref(), Some(&previous));
+    assert!(state.toast_error.is_some());
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
 fn events_need_a_future_start() {
     let mut state = demo_state("event");
     let compose = |state: &mut AppState, action| {
