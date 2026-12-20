@@ -39,6 +39,29 @@ in `LICENSE-ZEUS-MIT`. For the stock media, retain Zeus's
   GPU result. Collect the same startup, frame, open-chat and playback
   timings on all builds or mark the unmatched metrics unavailable.
 
+
+## Diagnostic report timing (schema 2)
+
+- `phases[].samples[].t` is seconds on the parent sampler's monotonic clock,
+  from just before spawning the child to just after a probe returns. It is not
+  the child's tour timestamp. The sampler polls the child's marks nominally
+  every 250 ms and records a closing reading for each phase when it sees the
+  next phase (or the final end mark). The first phase has no opening probe;
+  cadence readings are scheduled 2 s apart after observing a phase, but
+  sampling delays and off-cadence closing readings can make intervals unequal.
+- `phases[].cpu_pct` is process CPU-time delta divided by elapsed sampler
+  wall time between the prior phase's last reading and this phase's last
+  reading (from the first to the last reading in the first phase). It is not
+  an arithmetic mean of the displayed CPU samples. 100% is one full core.
+- `avg_mb` is the unweighted mean of all recorded PSS readings. Each
+  `phases[].gpu_pct` is the unweighted mean of its non-null process DRM 3D
+  readings, including the closing reading when available. Each point is a
+  capped 0–100% process counter delta over the probe's own interval between
+  pre-fdinfo timestamps, not the elapsed time obtained from the JSON `t`
+  fields. A phase with no available reading has null GPU data. This is not an
+  elapsed-time-weighted mean or whole-device utilization. Do not compare it
+  against a differently aggregated GPU metric.
+
 ## Scroll and search blockers
 
 - The timed scroll driver integrates the elapsed interval inside the current

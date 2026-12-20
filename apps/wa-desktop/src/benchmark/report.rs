@@ -249,7 +249,18 @@ impl Report {
     pub fn to_markdown(&self) -> String {
         let cell = |num: Option<f64>| num.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.1}"));
         let mut out = format!(
-            "## Desktop benchmark\n\nStatus: **{}**\n\n{}\n\nLaunch to observed tour start: {} ms. Mean sampled PSS: {} MB. Peak sampled PSS: {} MB. Final idle PSS: {} MB.\n\n| Phase | End PSS (MB) | Peak PSS (MB) | CPU (%) | 3D GPU (%) |\n|---|---:|---:|---:|---:|\n",
+            concat!(
+                "## Desktop benchmark\n\nStatus: **{}**\n\n{}\n\n",
+                "Launch to observed tour start: {} ms. Mean sampled PSS: {} MB. ",
+                "Peak sampled PSS: {} MB. Final idle PSS: {} MB.\n\n",
+                "CPU uses elapsed wall time between the previous phase's last reading and this ",
+                "phase's last reading (from the first reading in the first phase; 100% = one core). ",
+                "Mean PSS weights each reading equally. Mean process 3D weights each available, ",
+                "capped DRM interval reading equally, not by interval duration; it is not ",
+                "whole-device GPU utilization. Phase boundaries are observed by polling.\n\n",
+                "| Phase | End PSS (MB) | Peak PSS (MB) | CPU over sampled span (%) | ",
+                "Mean sampled process 3D (%) |\n|---|---:|---:|---:|---:|\n",
+            ),
             self.status,
             self.reason,
             cell(self.startup_ms),
@@ -478,5 +489,38 @@ mod tests {
         assert_eq!(r["startup_ms"], 250.0);
         assert!(r["os_peak_mb"].is_null());
         assert_eq!(r["phases"][1]["cpu_pct"], 150.0);
+    }
+
+    #[test]
+    fn markdown_distinguishes_elapsed_cpu_and_unweighted_sample_means() {
+        let mut recorder = Recorder::default();
+        for (ms, cpu, pss, gpu, end) in [
+            (100, 0.0, 5_000_000, None, false),
+            (1100, 1000.0, 7_000_000, Some(80.0), false),
+            (4100, 2000.0, 6_000_000, Some(0.0), true),
+        ] {
+            let mut sample = reading(cpu);
+            sample.pss_bytes = pss;
+            sample.gpu_3d_pct = gpu;
+            recorder
+                .record("settle", Duration::from_millis(ms), sample, end)
+                .unwrap();
+        }
+        let report = recorder.finish(meta());
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["schema"], 2);
+        assert_eq!(json["avg_mb"], 6.0);
+        assert_eq!(json["phases"][0]["cpu_pct"], 50.0);
+        // The two GPU readings span one and three seconds. The sample mean
+        // is 40%, not the elapsed-time-weighted 20%.
+        assert_eq!(json["phases"][0]["gpu_pct"], 40.0);
+        assert!(json["phases"][0]["samples"][0]["gpu_pct"].is_null());
+        let markdown = report.to_markdown();
+        assert!(markdown.contains("Mean sampled PSS: 6.0 MB"));
+        assert!(markdown.contains("| settle | 6.0 | 7.0 | 50.0 | 40.0 |"));
+        assert!(markdown.contains("CPU over sampled span (%)"));
+        assert!(markdown.contains("Mean sampled process 3D (%)"));
+        assert!(markdown.contains("not by interval duration"));
+        assert!(markdown.contains("not whole-device GPU utilization"));
     }
 }
