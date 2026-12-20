@@ -341,7 +341,7 @@ fn event_enqueue_refusal_keeps_the_editable_draft() {
     let mut state = demo_state("event-rejected-outbox");
     let (backend, commands) =
         BackendHandle::with_command_receiver(&temp_dir("event-rejected-outbox")).unwrap();
-    commands.close();
+    assert!(commands.close(), "fixture must close the local outbox");
     state.config.demo_mode = DemoMode::Live;
     state.backend = Some(backend);
     for action in [
@@ -356,6 +356,81 @@ fn event_enqueue_refusal_keeps_the_editable_draft() {
     let _ = state.update(Message::Compose(ComposeAction::SubmitEvent));
     assert_eq!(state.drafts.event.as_ref(), Some(&previous));
     assert!(state.toast_error.is_some());
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn optional_event_end_round_trips_through_one_explicit_local_send() {
+    use crate::backend::api::FeatureCommand;
+    use chrono::{Local, TimeZone};
+
+    let mut state = demo_state("event-end-boundaries");
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("event-end-boundaries")).unwrap();
+    state.config.demo_mode = DemoMode::Live;
+    state.backend = Some(backend);
+    let active = state.active_chat_id.clone().unwrap();
+    let compose = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    let start = Local
+        .with_ymd_and_hms(2099, 6, 15, 18, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let bound = |day, hour| {
+        Local
+            .with_ymd_and_hms(2099, 6, day, hour, 30, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+    for (end_date, end_time, expected_end) in [
+        ("", "", None),
+        ("2099-06-15", "18:30", Some(bound(15, 18))),
+        ("2099-06-16", "09:30", Some(bound(16, 9))),
+    ] {
+        compose(&mut state, ComposeAction::OpenEvent);
+        compose(&mut state, ComposeAction::EventNameChanged("Meeting".into()));
+        compose(&mut state, ComposeAction::EventDateChanged("2099-06-15".into()));
+        compose(&mut state, ComposeAction::EventTimeChanged("18:00".into()));
+        for (date, time) in [
+            ("", "18:30"),
+            ("2099-06-16", ""),
+            ("2099-02-30", "18:30"),
+            ("2099-06-15", "24:72"),
+            ("2099-06-15", "17:59"),
+            ("2099-06-15", "18:00"),
+        ] {
+            compose(&mut state, ComposeAction::EventEndDateChanged(date.into()));
+            compose(&mut state, ComposeAction::EventEndTimeChanged(time.into()));
+            let draft = state.drafts.event.clone().unwrap();
+            state.toast_error = None;
+            compose(&mut state, ComposeAction::SubmitEvent);
+            assert_eq!(state.drafts.event.as_ref(), Some(&draft));
+            assert!(state.toast_error.is_some());
+            assert!(commands.try_recv().is_err());
+        }
+        compose(&mut state, ComposeAction::EventEndDateChanged(end_date.into()));
+        compose(&mut state, ComposeAction::EventEndTimeChanged(end_time.into()));
+        assert!(commands.try_recv().is_err(), "editing must not dispatch");
+        compose(&mut state, ComposeAction::SubmitEvent);
+        compose(&mut state, ComposeAction::SubmitEvent);
+        let received = commands.try_recv().expect("one local command");
+        let BackendCommand::Feature(command) = received else {
+            panic!("expected event command");
+        };
+        let FeatureCommand::SendEvent { chat_id, event } = *command else {
+            panic!("expected event");
+        };
+        assert_eq!(chat_id, active);
+        assert_eq!((event.start_ts, event.end_ts), (start, expected_end));
+        assert!(commands.try_recv().is_err());
+        assert!(state.drafts.event.is_none());
+    }
+    compose(&mut state, ComposeAction::OpenEvent);
+    compose(&mut state, ComposeAction::Cancel);
+    compose(&mut state, ComposeAction::SubmitEvent);
     assert!(commands.try_recv().is_err());
 }
 
