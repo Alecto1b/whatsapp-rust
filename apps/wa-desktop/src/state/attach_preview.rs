@@ -395,7 +395,13 @@ fn append(preview: &mut AttachPreview, items: Vec<PreviewItem>, quality: MediaQu
     if items.is_empty() {
         return;
     }
-    preview.selected = preview.items.len();
+    // Keep the target of an open quality control even when a load completes.
+    if !matches!(
+        preview.prompt,
+        Some(PreviewPrompt::Quality | PreviewPrompt::NotHd)
+    ) {
+        preview.selected = preview.items.len();
+    }
     let sent_as_media = preview.send_as == SendAs::Detect;
     preview
         .items

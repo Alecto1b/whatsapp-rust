@@ -455,6 +455,82 @@ fn with_hd_uploads_chosen_every_hd_sized_photo_starts_in_hd() {
 }
 
 #[test]
+fn completing_add_more_keeps_the_open_quality_choice_on_its_photo() {
+    let mut live = live_chat("add_more_quality_target");
+    live.state.account.chats.hd_uploads = false;
+    let first = live.photo("first.png", (2560, 4));
+    let second = live.photo("second.png", (2560, 4));
+    live.load(SendAs::Detect, vec![first.clone()]);
+    let request = live.begin_add();
+    live.act(PreviewAction::QualityButton);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::Quality));
+
+    live.finish_add(CHAT_MAYA, &request, SendAs::Detect, vec![second.clone()]);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::Quality));
+    live.act(PreviewAction::SetQuality(MediaQuality::Hd));
+
+    let preview = live.state.active_attach_preview().expect("preview");
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.selected, 0);
+    assert_eq!(preview.items[0].path, first);
+    assert_eq!(preview.items[0].quality, MediaQuality::Hd);
+    assert_eq!(preview.items[1].path, second);
+    assert_eq!(preview.items[1].quality, MediaQuality::Standard);
+    assert_eq!(preview.prompt, None);
+    assert!(live.sends().is_empty());
+}
+
+#[test]
+fn completing_add_more_normally_selects_the_first_new_photo() {
+    let mut live = live_chat("add_more_no_quality_prompt");
+    live.state.account.chats.hd_uploads = false;
+    let first = live.photo("first.png", (2560, 4));
+    let second = live.photo("second.png", (2560, 4));
+    let third = live.photo("third.png", (2560, 4));
+    live.load(SendAs::Detect, vec![first.clone()]);
+    let request = live.begin_add();
+    assert_eq!(prompt(&live), None);
+
+    live.finish_add(
+        CHAT_MAYA,
+        &request,
+        SendAs::Detect,
+        vec![second.clone(), third],
+    );
+    let preview = live.state.active_attach_preview().expect("preview");
+    assert_eq!(preview.items.len(), 3);
+    assert_eq!(preview.selected, 1);
+    assert_eq!(preview.items[0].path, first);
+    assert_eq!(preview.items[1].path, second);
+    assert_eq!(preview.items[1].quality, MediaQuality::Standard);
+    assert_eq!(preview.prompt, None);
+    assert!(live.sends().is_empty());
+}
+
+#[test]
+fn completing_add_more_does_not_move_an_open_hd_unavailable_notice() {
+    let mut live = live_chat("add_more_not_hd_target");
+    live.state.account.chats.hd_uploads = true;
+    let small = live.photo("small.png", (2559, 4));
+    let large = live.photo("large.png", (2560, 4));
+    live.load(SendAs::Detect, vec![small.clone()]);
+    let request = live.begin_add();
+    live.act(PreviewAction::QualityButton);
+    assert_eq!(prompt(&live), Some(PreviewPrompt::NotHd));
+
+    live.finish_add(CHAT_MAYA, &request, SendAs::Detect, vec![large.clone()]);
+    let preview = live.state.active_attach_preview().expect("preview");
+    assert_eq!(preview.selected, 0);
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.items[0].path, small);
+    assert_eq!(preview.items[0].quality, MediaQuality::Standard);
+    assert_eq!(preview.items[1].path, large);
+    assert_eq!(preview.items[1].quality, MediaQuality::Hd);
+    assert_eq!(preview.prompt, Some(PreviewPrompt::NotHd));
+    assert!(live.sends().is_empty());
+}
+
+#[test]
 fn files_from_the_document_menu_preview_as_documents() {
     let live = live_chat("preview_documents");
     let photo = live.photo("scan.png", (10, 10));
