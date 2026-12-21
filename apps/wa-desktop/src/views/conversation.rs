@@ -197,6 +197,25 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             let body = column![message_timeline(state, chat), composer::view(state)]
                 .width(Length::Fill)
                 .height(Length::Fill);
+            let body = if let Some(action) = state.demo_delete_undo_action() {
+                body.push(
+                    container(
+                        row![
+                            text("Message hidden"),
+                            button("Undo")
+                                .style(styles::secondary_pill_button(mode))
+                                .on_press(action),
+                        ]
+                        .spacing(spacing::SM)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .padding(spacing::XS),
+                )
+            } else {
+                body
+            };
             stack![theme::wallpaper::view(mode), body]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -576,7 +595,11 @@ fn message_timeline<'a>(state: &'a AppState, chat: &'a ChatSummary) -> Element<'
     let mut prev_sender: Option<(&str, bool)> = None;
     let mut above_divider = None;
 
+    let hidden = state.demo_delete_hidden();
     for msg in &state.messages {
+        if hidden.is_some_and(|id| std::sync::Arc::ptr_eq(id, &msg.id)) {
+            continue;
+        }
         let msg_time = timefmt::wall_clock(msg.timestamp);
         let msg_day = msg_time.date();
         if prev_day != Some(msg_day) {

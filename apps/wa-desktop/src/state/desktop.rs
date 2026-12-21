@@ -295,6 +295,7 @@ impl AppState {
             WindowChange::Moved => query_placement(id),
             WindowChange::CloseRequested => self.close_window(),
             WindowChange::Closed => {
+                self.cancel_demo_delete();
                 self.desktop.window = None;
                 self.handle_window_focus(false);
                 match self.desktop.host {
@@ -314,6 +315,7 @@ impl AppState {
     }
 
     fn hide_window(&mut self) -> Task<Message> {
+        self.cancel_demo_delete();
         let Some(id) = self.desktop.window.take() else {
             return Task::none();
         };
@@ -323,6 +325,7 @@ impl AppState {
     }
 
     fn quit(&mut self) -> Task<Message> {
+        self.cancel_demo_delete();
         self.save_window_prefs();
         self.save_drafts_now();
         iced::exit()
@@ -464,6 +467,49 @@ mod tests {
         act(&mut state, DesktopAction::Launched(LaunchRequest::Show));
         assert!(visible(&state));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn demo_delete_pending_timer_aborts_on_tray_hide_close_and_closed_events() {
+        use crate::model::MessageContent;
+        use crate::state::demo_delete::tests::{BODY, abort_probe, click_delete, row, seed, tick};
+        use crate::views::test_support::shows_label;
+
+        for scenario in ["tray-toggle", "close-request", "closed-event"] {
+            let dir = temp_dir(scenario);
+            let mut state = launch(dir, false);
+            act(
+                &mut state,
+                DesktopAction::Tray(TrayEvent::HostAvailable(true)),
+            );
+            let _ = update(&mut state, Message::SelectChat(ChatId::from(CHAT_MAYA)));
+            let (chat, id) = seed(&mut state);
+            let ticket = click_delete(&mut state, &id);
+            let probe = abort_probe(&state);
+            assert!(visible(&state), "{scenario}");
+            assert!(!probe.is_aborted(), "{scenario}");
+            let id_window = state.desktop.window.expect("fake window");
+            let action = match scenario {
+                "tray-toggle" => DesktopAction::Tray(TrayEvent::ToggleWindow),
+                "close-request" => DesktopAction::Window(id_window, WindowChange::CloseRequested),
+                _ => DesktopAction::Window(id_window, WindowChange::Closed),
+            };
+            act(&mut state, action);
+            assert!(!visible(&state), "{scenario}");
+            assert!(!shows_label(&state, "Undo"), "{scenario}");
+            assert!(probe.is_aborted(), "{scenario}");
+
+            act(&mut state, DesktopAction::Tray(TrayEvent::Show));
+            let _ = update(&mut state, Message::SelectChat(chat.clone()));
+            assert!(visible(&state), "{scenario}");
+            assert!(!shows_label(&state, "Undo"), "{scenario}");
+            tick(&mut state, &ticket, 5_000);
+            assert_eq!(
+                row(&state, &chat, &id),
+                Some(&MessageContent::Text(BODY.into())),
+                "{scenario}"
+            );
+        }
     }
 
     #[test]

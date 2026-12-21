@@ -33,12 +33,15 @@ const MORE_REACTIONS_ID: &str = "more-reactions";
 pub enum MenuLayer<'a> {
     Closed,
     Menu,
+    DemoUndo(Message),
     ReactionPicker(Element<'a, Message>),
 }
 
 pub fn layer_for<'a>(state: &'a AppState, message_id: &'a Arc<str>) -> MenuLayer<'a> {
     match &state.popup {
-        Popup::MessageMenu(id) if id == message_id => MenuLayer::Menu,
+        Popup::MessageMenu(id) if id == message_id => state
+            .demo_delete_menu_action(message_id)
+            .map_or(MenuLayer::Menu, MenuLayer::DemoUndo),
         Popup::ReactionPicker(id) if id == message_id => {
             MenuLayer::ReactionPicker(emoji_panel::reaction_picker(state, message_id))
         }
@@ -80,7 +83,14 @@ pub fn with_message_menu<'a>(
     };
     let (panel, width) = match layer_state {
         MenuLayer::Closed => (None, REACTION_MENU_WIDTH),
-        MenuLayer::Menu => (Some(message_menu(mode, msg, motion)), REACTION_MENU_WIDTH),
+        MenuLayer::Menu => (
+            Some(message_menu(mode, msg, motion, None)),
+            REACTION_MENU_WIDTH,
+        ),
+        MenuLayer::DemoUndo(action) => (
+            Some(message_menu(mode, msg, motion, Some(action))),
+            REACTION_MENU_WIDTH,
+        ),
         MenuLayer::ReactionPicker(picker) => (Some(picker), emoji_panel::REACTION_PICKER_WIDTH),
     };
 
@@ -90,7 +100,12 @@ pub fn with_message_menu<'a>(
         .into()
 }
 
-fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Element<'a, Message> {
+fn message_menu<'a>(
+    mode: ThemeMode,
+    msg: &'a UiMessage,
+    motion: &Motion,
+    delete_offer: Option<Message>,
+) -> Element<'a, Message> {
     let more = container(
         button(icon(Icon::Plus, 20.0, palette(mode).text_secondary))
             .padding(Padding::from([5.0, 6.0]))
@@ -129,13 +144,17 @@ fn message_menu<'a>(mode: ThemeMode, msg: &'a UiMessage, motion: &Motion) -> Ele
                 styles::menu_panel(mode),
                 crate::theme::motion::dropdown(motion.menu()).opacity,
             )),
-        menus::menu_panel(mode, entries(msg, wacore::time::now_secs()), motion.menu()),
+        menus::menu_panel(
+            mode,
+            entries(msg, wacore::time::now_secs(), delete_offer),
+            motion.menu()
+        ),
     ]
     .spacing(spacing::XS)
     .into()
 }
 
-fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
+fn entries(msg: &UiMessage, now_secs: i64, delete_offer: Option<Message>) -> Vec<MenuEntry> {
     let copyable = match &msg.content {
         MessageContent::Text(body) => Some(body.clone()),
         MessageContent::Media { caption, .. } => caption.clone(),
@@ -191,11 +210,14 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
             "Select messages",
             Message::Selection(SelectionAction::Start(Some(Arc::clone(&msg.id)))),
         )),
-        Some(MenuEntry::new(
-            Icon::Trash,
-            "Delete for me",
-            Message::DeleteMessageForMe(msg.id.clone()),
-        )),
+        Some(match delete_offer {
+            Some(action) => MenuEntry::new(Icon::Trash, "Delete for me (Undo)", action),
+            None => MenuEntry::new(
+                Icon::Trash,
+                "Delete for me",
+                Message::DeleteMessageForMe(msg.id.clone()),
+            ),
+        }),
         msg.from_me.then(|| {
             MenuEntry::new(
                 Icon::Block,
@@ -536,7 +558,7 @@ mod tests {
             from_me,
             ..state.messages[0].clone()
         };
-        entries(&message, message.timestamp)
+        entries(&message, message.timestamp, None)
             .iter()
             .any(|entry| entry.label() == "Reply privately")
     }
