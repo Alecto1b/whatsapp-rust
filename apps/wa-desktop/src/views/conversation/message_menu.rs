@@ -12,8 +12,8 @@ use crate::state::compose::ComposeAction;
 use crate::state::edit_draft::{EditAction, is_editable};
 use crate::state::motion::Motion;
 use crate::state::selection::{ForwardAction, SelectionAction};
-use crate::state::{AppState, Message};
-use crate::theme::{EMOJI_FONT, Icon, icon, palette, spacing, styles};
+use crate::state::{AppState, DemoDeleteOffer, Message};
+use crate::theme::{EMOJI_FONT, Icon, icon, palette, spacing, styles, typography};
 use iced::advanced::Renderer as _;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer};
@@ -33,14 +33,14 @@ const MORE_REACTIONS_ID: &str = "more-reactions";
 pub enum MenuLayer<'a> {
     Closed,
     Menu,
-    DemoUndo(Message),
+    DemoUndo(DemoDeleteOffer),
     ReactionPicker(Element<'a, Message>),
 }
 
 pub fn layer_for<'a>(state: &'a AppState, message_id: &'a Arc<str>) -> MenuLayer<'a> {
     match &state.popup {
         Popup::MessageMenu(id) if id == message_id => state
-            .demo_delete_menu_action(message_id)
+            .demo_delete_menu_offer(message_id)
             .map_or(MenuLayer::Menu, MenuLayer::DemoUndo),
         Popup::ReactionPicker(id) if id == message_id => {
             MenuLayer::ReactionPicker(emoji_panel::reaction_picker(state, message_id))
@@ -104,7 +104,7 @@ fn message_menu<'a>(
     mode: ThemeMode,
     msg: &'a UiMessage,
     motion: &Motion,
-    delete_offer: Option<Message>,
+    delete_offer: Option<DemoDeleteOffer>,
 ) -> Element<'a, Message> {
     let more = container(
         button(icon(Icon::Plus, 20.0, palette(mode).text_secondary))
@@ -135,6 +135,39 @@ fn message_menu<'a>(
     .spacing(spacing::XXS)
     .align_y(Alignment::Center);
 
+    let notice = match &delete_offer {
+        Some(DemoDeleteOffer::Waiting {
+            undo_available: true,
+        }) => Some("Undo the first deletion or wait."),
+        Some(DemoDeleteOffer::Waiting {
+            undo_available: false,
+        }) => Some("The first deletion is finishing. Try again shortly."),
+        _ => None,
+    };
+    let panel = menus::menu_panel(
+        mode,
+        entries(msg, wacore::time::now_secs(), delete_offer),
+        motion.menu(),
+    );
+    let panel = if let Some(notice) = notice {
+        column![
+            container(
+                text(notice)
+                    .size(typography::CHAT_PREVIEW)
+                    .color(palette(mode).text_secondary)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .width(Length::Fill)
+            .padding(spacing::SM)
+            .style(styles::menu_panel(mode)),
+            panel,
+        ]
+        .spacing(spacing::XS)
+        .into()
+    } else {
+        panel
+    };
+
     column![
         container(reactions)
             .width(Length::Fill)
@@ -144,17 +177,17 @@ fn message_menu<'a>(
                 styles::menu_panel(mode),
                 crate::theme::motion::dropdown(motion.menu()).opacity,
             )),
-        menus::menu_panel(
-            mode,
-            entries(msg, wacore::time::now_secs(), delete_offer),
-            motion.menu()
-        ),
+        panel,
     ]
     .spacing(spacing::XS)
     .into()
 }
 
-fn entries(msg: &UiMessage, now_secs: i64, delete_offer: Option<Message>) -> Vec<MenuEntry> {
+fn entries(
+    msg: &UiMessage,
+    now_secs: i64,
+    delete_offer: Option<DemoDeleteOffer>,
+) -> Vec<MenuEntry> {
     let copyable = match &msg.content {
         MessageContent::Text(body) => Some(body.clone()),
         MessageContent::Media { caption, .. } => caption.clone(),
@@ -210,14 +243,17 @@ fn entries(msg: &UiMessage, now_secs: i64, delete_offer: Option<Message>) -> Vec
             "Select messages",
             Message::Selection(SelectionAction::Start(Some(Arc::clone(&msg.id)))),
         )),
-        Some(match delete_offer {
-            Some(action) => MenuEntry::new(Icon::Trash, "Delete for me (Undo)", action),
-            None => MenuEntry::new(
+        match delete_offer {
+            Some(DemoDeleteOffer::Ready(action)) => {
+                Some(MenuEntry::new(Icon::Trash, "Delete for me (Undo)", action))
+            }
+            Some(DemoDeleteOffer::Waiting { .. }) => None,
+            None => Some(MenuEntry::new(
                 Icon::Trash,
                 "Delete for me",
                 Message::DeleteMessageForMe(msg.id.clone()),
-            ),
-        }),
+            )),
+        },
         msg.from_me.then(|| {
             MenuEntry::new(
                 Icon::Block,

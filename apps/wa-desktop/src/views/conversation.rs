@@ -201,10 +201,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 body.push(
                     container(
                         row![
-                            text("Message hidden"),
-                            button("Undo")
+                            text("Message hidden for you. Undo within 5 seconds.")
+                                .size(typography::CHAT_PREVIEW)
+                                .width(Length::Fill)
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                            button(row![text("Undo"), text("deletion")].spacing(spacing::XXS))
                                 .style(styles::secondary_pill_button(mode))
                                 .on_press(action),
+                            text("F8").size(typography::CHAT_PREVIEW),
                         ]
                         .spacing(spacing::SM)
                         .align_y(Alignment::Center),

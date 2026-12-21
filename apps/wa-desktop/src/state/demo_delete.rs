@@ -12,6 +12,11 @@ struct Target {
     id: Arc<str>,
 }
 
+pub(crate) enum DemoDeleteOffer {
+    Ready(Message),
+    Waiting { undo_available: bool },
+}
+
 struct MenuOffer {
     target: Target,
     token: Arc<()>,
@@ -171,10 +176,18 @@ impl AppState {
         }
     }
 
-    pub(crate) fn demo_delete_menu_action(&self, id: &Arc<str>) -> Option<Message> {
+    pub(crate) fn demo_delete_menu_offer(&self, id: &Arc<str>) -> Option<DemoDeleteOffer> {
         let offer = self.demo_delete.offer.as_ref()?;
-        (Arc::ptr_eq(&offer.target.id, id) && self.eligible_demo_delete(&offer.target))
-            .then(|| Message::BeginDemoDelete(Arc::clone(&offer.token)))
+        if !Arc::ptr_eq(&offer.target.id, id) || !self.eligible_demo_delete(&offer.target) {
+            return None;
+        }
+        Some(match &self.demo_delete.pending {
+            // Waiting is not the legacy immediate-delete fallback.
+            Some(current) => DemoDeleteOffer::Waiting {
+                undo_available: self.demo_delete.now() < current.deadline,
+            },
+            None => DemoDeleteOffer::Ready(Message::BeginDemoDelete(Arc::clone(&offer.token))),
+        })
     }
 
     pub(super) fn begin_demo_delete(&mut self, token: &Arc<()>) -> Task<Message> {
@@ -186,16 +199,15 @@ impl AppState {
         {
             return Task::none();
         }
-        let valid = self.demo_delete.pending.is_none() && self.eligible_demo_delete(&offer.target);
-        let target = offer.target.clone();
-        self.demo_delete.offer = None;
-        self.popup = Popup::None;
-        if !valid {
+        if self.demo_delete.pending.is_some() || !self.eligible_demo_delete(&offer.target) {
             return Task::none();
         }
         let Some(deadline) = self.demo_delete.now().checked_add(GRACE) else {
             return Task::none();
         };
+        let target = offer.target.clone();
+        self.demo_delete.offer = None;
+        self.popup = Popup::None;
         let ticket = Arc::new(());
         let (task, timer) = schedule(Arc::clone(&ticket), deadline);
         self.demo_delete.pending = Some(Pending {
@@ -313,6 +325,13 @@ pub(super) mod tests {
 
     pub(in crate::state) const BODY: &str = "🦦🦝🦡";
 
+    fn ready_action(state: &AppState, id: &Arc<str>) -> Option<Message> {
+        match state.demo_delete_menu_offer(id)? {
+            DemoDeleteOffer::Ready(action) => Some(action),
+            DemoDeleteOffer::Waiting { .. } => None,
+        }
+    }
+
     fn setup(label: &str) -> (AppState, ChatId, Arc<str>) {
         let mut state = demo_state(label);
         let (chat, id) = seed(&mut state);
@@ -355,10 +374,10 @@ pub(super) mod tests {
             .map(|row| &row.content)
     }
 
-    pub(in crate::state) fn click_delete(state: &mut AppState, id: &Arc<str>) -> Arc<()> {
+    fn open_pointer_menu(state: &mut AppState, id: &Arc<str>, body: &str) {
         interact(state, view, |ui| {
             let at = ui
-                .find(BODY)
+                .find(body)
                 .expect("ordinary fixture bubble")
                 .bounds()
                 .center();
@@ -369,6 +388,10 @@ pub(super) mod tests {
             ]);
         });
         assert_eq!(state.popup, Popup::MessageMenu(Arc::clone(id)));
+    }
+
+    pub(in crate::state) fn click_delete(state: &mut AppState, id: &Arc<str>) -> Arc<()> {
+        open_pointer_menu(state, id, BODY);
         click_label(state, "Delete for me (Undo)");
         assert_eq!(state.popup, Popup::None);
         assert!(shows_label(state, "Undo"));
@@ -488,13 +511,13 @@ pub(super) mod tests {
         let (mut state, _, id) = setup("demo_runtime_mode_gate");
         let tail = Arc::clone(&state.messages.last().unwrap().id);
         let _ = state.update(Message::TogglePopup(Popup::MessageMenu(tail.clone())));
-        assert!(state.demo_delete_menu_action(&tail).is_none());
+        assert!(ready_action(&state, &tail).is_none());
         let _ = state.update(Message::TogglePopup(Popup::MessageMenu(id.clone())));
-        let action = state.demo_delete_menu_action(&id).expect("demo offer");
+        let action = ready_action(&state, &id).expect("demo offer");
         for mode in [DemoMode::Live, DemoMode::DemoPairing] {
             state.config.demo_mode = mode;
             let _ = state.update(Message::PopupAction(Box::new(action.clone())));
-            assert!(state.demo_delete_menu_action(&id).is_none());
+            assert!(ready_action(&state, &id).is_none());
             assert!(state.demo_delete.pending.is_none());
         }
     }
@@ -502,12 +525,12 @@ pub(super) mod tests {
     fn stale_click_does_not_consume_new_menu_offer_and_selection_footer_stays() {
         let (mut state, chat, id) = setup("demo_runtime_offer_lease");
         let _ = state.update(Message::TogglePopup(Popup::MessageMenu(Arc::clone(&id))));
-        let old = state.demo_delete_menu_action(&id).expect("first offer");
+        let old = ready_action(&state, &id).expect("first offer");
         let _ = state.update(Message::ClosePopup);
         let _ = state.update(Message::TogglePopup(Popup::MessageMenu(Arc::clone(&id))));
         let _ = state.update(Message::PopupAction(Box::new(old)));
         assert!(state.demo_delete.pending.is_none());
-        assert!(state.demo_delete_menu_action(&id).is_some());
+        assert!(ready_action(&state, &id).is_some());
         click_label(&mut state, "Delete for me (Undo)");
         let timer = Arc::clone(&state.demo_delete.pending.as_ref().expect("pending").ticket);
         let _ = state.update(Message::Selection(SelectionAction::Start(Some(
@@ -599,5 +622,134 @@ pub(super) mod tests {
             row(&state, &chat, &id),
             Some(&MessageContent::Text(BODY.into()))
         );
+    }
+    const SECOND_BODY: &str = "🦜🦙🐙";
+    const UNFINISHED_DRAFT: &str = "Fictional unfinished draft";
+
+    fn setup_two(label: &str) -> (AppState, ChatId, Arc<str>, Arc<str>, Arc<str>) {
+        let mut state = demo_state(label);
+        assert!(state.backend.is_none());
+        let chat = state.active_chat_id.clone().expect("fixture chat");
+        let first = send_text(&mut state, BODY);
+        let second = send_text(&mut state, SECOND_BODY);
+        let tail = send_text(&mut state, "Fictional sidebar preview");
+        state
+            .messages
+            .retain(|row| row.id == first || row.id == second || row.id == tail);
+        state.demo_delete.clock = Some(Instant::ZERO);
+        state.type_draft(UNFINISHED_DRAFT);
+        (state, chat, first, second, tail)
+    }
+
+    #[test]
+    fn demo_delete_second_pointer_menu_waits_without_replacing_first_or_losing_draft() {
+        let (mut state, chat, first, second, _) = setup_two("demo_delete_second_menu");
+        let ticket = click_delete(&mut state, &first);
+        let probe = abort_probe(&state);
+        let deadline = state.demo_delete.pending.as_ref().unwrap().deadline;
+        open_pointer_menu(&mut state, &second, SECOND_BODY);
+        assert!(shows_label(&state, "Undo the first deletion or wait."));
+        assert!(!shows_label(&state, "Delete for me (Undo)"));
+        assert!(!shows_label(&state, "Delete for me"));
+
+        // The explanation can be hit by a pointer, but publishes no action.
+        interact(&mut state, crate::views::root, |ui| {
+            assert!(ui.click("Undo the first deletion or wait.").is_ok());
+        });
+        assert_eq!(state.popup, Popup::MessageMenu(Arc::clone(&second)));
+        let token = Arc::clone(&state.demo_delete.offer.as_ref().unwrap().token);
+        let _ = state.update(Message::PopupAction(Box::new(Message::BeginDemoDelete(
+            token,
+        ))));
+        assert_eq!(state.popup, Popup::MessageMenu(Arc::clone(&second)));
+        assert!(!probe.is_aborted());
+        let pending = state.demo_delete.pending.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&pending.ticket, &ticket));
+        assert_eq!(pending.deadline, deadline);
+        assert_eq!(state.composer.text().trim(), UNFINISHED_DRAFT);
+        assert!(row(&state, &chat, &first).is_some());
+        assert!(row(&state, &chat, &second).is_some());
+
+        // Once Undo expires, the menu must no longer suggest Undo while the
+        // genuine due callback is still queued.
+        tick(&mut state, &Arc::new(()), 5_000);
+        assert!(shows_label(
+            &state,
+            "The first deletion is finishing. Try again shortly."
+        ));
+        assert!(!shows_label(&state, "Undo the first deletion or wait."));
+        assert!(!shows_label(&state, "Delete for me (Undo)"));
+        assert!(!shows_label(&state, "Delete for me"));
+        tick(&mut state, &ticket, 5_000);
+        assert!(row(&state, &chat, &first).is_none());
+        assert!(row(&state, &chat, &second).is_some());
+        assert_eq!(state.popup, Popup::MessageMenu(Arc::clone(&second)));
+        assert!(shows_label(&state, "Delete for me (Undo)"));
+        click_label(&mut state, "Delete for me (Undo)");
+        let next = state.demo_delete.pending.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&next.target.id, &second));
+        assert_eq!(
+            next.deadline,
+            Instant::ZERO.checked_add(Duration::from_secs(10)).unwrap()
+        );
+        click_label(&mut state, "Undo");
+        assert!(row(&state, &chat, &second).is_some());
+        assert_eq!(state.composer.text().trim(), UNFINISHED_DRAFT);
+    }
+
+    #[test]
+    fn demo_delete_blocked_second_revisit_keeps_both_rows_until_a_fresh_action() {
+        let (mut state, chat, first, second, tail) = setup_two("demo_delete_second_revisit");
+        let stale = click_delete(&mut state, &first);
+        tick(&mut state, &stale, 100);
+        let old_probe = abort_probe(&state);
+        open_pointer_menu(&mut state, &second, SECOND_BODY);
+        assert!(shows_label(&state, "Undo the first deletion or wait."));
+        let _ = state.update(Message::CloseActiveChat);
+        assert!(old_probe.is_aborted());
+        let _ = state.update(Message::SelectChat(chat.clone()));
+        assert_eq!(state.composer.text().trim(), UNFINISHED_DRAFT);
+        assert!(state.demo_delete.pending.is_none());
+        assert_eq!(state.popup, Popup::None);
+        state
+            .messages
+            .retain(|row| row.id == first || row.id == second || row.id == tail);
+        open_pointer_menu(&mut state, &second, SECOND_BODY);
+        assert!(!shows_label(&state, "Undo the first deletion or wait."));
+        assert!(shows_label(&state, "Delete for me (Undo)"));
+        click_label(&mut state, "Delete for me (Undo)");
+
+        let pending = state.demo_delete.pending.as_ref().unwrap();
+        let fresh = Arc::clone(&pending.ticket);
+        let fresh_deadline = pending.deadline;
+        assert!(Arc::ptr_eq(&pending.target.id, &second));
+        tick(&mut state, &stale, 5_000);
+        assert_eq!(
+            state.demo_delete.pending.as_ref().unwrap().deadline,
+            fresh_deadline
+        );
+        assert!(shows_label(&state, "Undo"));
+        assert!(row(&state, &chat, &first).is_some());
+        assert!(row(&state, &chat, &second).is_some());
+        tick(&mut state, &fresh, 5_100);
+        assert!(row(&state, &chat, &first).is_some());
+        assert!(row(&state, &chat, &second).is_none());
+        assert_eq!(state.composer.text().trim(), UNFINISHED_DRAFT);
+    }
+
+    #[test]
+    fn demo_delete_wait_state_never_replaces_ordinary_legacy_menu_rows() {
+        let (mut state, _, first, second, tail) = setup_two("demo_delete_busy_legacy");
+        let _ = click_delete(&mut state, &first);
+        let _ = state.update(Message::TogglePopup(Popup::MessageMenu(Arc::clone(&tail))));
+        assert!(shows_label(&state, "Delete for me"));
+        assert!(!shows_label(&state, "Undo the first deletion or wait."));
+        assert!(!shows_label(&state, "Delete for me (Undo)"));
+        state.config.demo_mode = DemoMode::Live;
+        let _ = state.update(Message::TogglePopup(Popup::MessageMenu(second)));
+        assert!(shows_label(&state, "Delete for me"));
+        assert!(state.demo_delete.pending.is_none());
+        assert!(!shows_label(&state, "Undo the first deletion or wait."));
+        assert!(!shows_label(&state, "Delete for me (Undo)"));
     }
 }

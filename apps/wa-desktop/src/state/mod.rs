@@ -11,6 +11,8 @@ pub mod compose;
 pub mod compose_access;
 mod demo_actions;
 mod demo_delete;
+mod demo_delete_keys;
+pub(crate) use demo_delete::DemoDeleteOffer;
 pub mod demo_seed;
 pub mod desktop;
 mod drafts;
@@ -1293,6 +1295,7 @@ impl AppState {
         }
         subs.push(self.status_expiry_subscription());
         subs.push(iced::event::listen_with(shortcuts::from_event));
+        subs.push(demo_delete_keys::subscription(self));
         if self.new_contact_field_navigation() {
             subs.push(iced::event::listen_with(chats::contact_tab_event));
         }
