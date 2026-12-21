@@ -701,7 +701,10 @@ fn picked_contacts_are_sent_as_a_card() {
     send(&mut state, ComposeAction::ConfirmDemoContacts(old));
     send(&mut state, ComposeAction::SendContacts);
     assert_eq!(state.messages.len(), count);
-    send(&mut state, ComposeAction::ConfirmDemoContacts(ticket.clone()));
+    send(
+        &mut state,
+        ComposeAction::ConfirmDemoContacts(ticket.clone()),
+    );
     send(&mut state, ComposeAction::ConfirmDemoContacts(ticket));
     assert_eq!(state.messages.len(), count + 1);
     assert_eq!(
