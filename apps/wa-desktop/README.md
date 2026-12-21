@@ -61,7 +61,19 @@ hardware, a different distribution, or live-account behavior.
 
 ## Known limitations
 
-This is an alpha. Statuses from other people are not shown yet, voice notes, videos and documents cannot be played or opened, no desktop notifications are sent, and video and group calls are not supported. It has only been tried on Linux.
+This is an alpha. Statuses from other people are not shown yet, no desktop
+notifications are sent, and video and group calls are not supported. It has
+only been tried on Linux.
+
+Local voice-note and video playback requires `ffmpeg` on `PATH` and a local
+media file. The bundled demo's example video tile does not contain a playable
+clip. The Linux preview smoke test does not verify audio output, audio/video
+synchronization, or playback with a linked account.
+
+In a linked session, PDFs can be sent and downloaded as documents. In
+**Media → Docs**, clicking a downloaded PDF's name or **Show in folder** opens
+its containing folder, not the PDF itself. The cached filename may differ from
+the name shown in the app. There is no in-app PDF preview or editing.
 
 ## License
 
