@@ -134,8 +134,15 @@ impl AppState {
             return;
         }
         self.seed_reply_draft_owner();
-        // Even previously saved, unchanged text now belongs to a private reply.
-        self.drafts_dirty |= self.reply_drafts.private_bodies.insert(chat_id);
+        self.mark_private_reply_body(chat_id);
+    }
+
+    fn mark_private_reply_body(&mut self, chat_id: ChatId) {
+        if self.reply_drafts.private_bodies.insert(chat_id) {
+            // A captured snapshot is not an acknowledgement of a disk write.
+            self.pending_private_scrub_generation = Some(self.draft_generation + 1);
+            self.drafts_dirty = true;
+        }
     }
 
     pub(super) fn apply_draft_editor_action(&mut self, action: Action) -> bool {
@@ -341,11 +348,32 @@ impl AppState {
         )
     }
 
+    fn acknowledge_private_scrub(&mut self, committed: u64) {
+        if self
+            .pending_private_scrub_generation
+            .is_some_and(|required| committed >= required)
+        {
+            self.pending_private_scrub_generation = None;
+        }
+    }
+
     /// Blocking, for quitting, when a spawned save might never run.
     pub(super) fn save_drafts_now(&mut self) {
         self.keep_draft();
-        if let Some(snapshot) = self.draft_snapshot() {
-            snapshot.write();
+        if self.pending_private_scrub_generation.is_some() {
+            let committed = *self
+                .drafts_written
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.acknowledge_private_scrub(committed);
+            // Retry at most once from the current, filtered drafts. An old attempt
+            // may have failed or may still be waiting to acquire the write lock.
+            self.drafts_dirty |= self.pending_private_scrub_generation.is_some();
+        }
+        if let Some(snapshot) = self.draft_snapshot()
+            && let Some(committed) = snapshot.write()
+        {
+            self.acknowledge_private_scrub(committed);
         }
     }
 }
@@ -360,14 +388,20 @@ struct DraftSnapshot {
 }
 
 impl DraftSnapshot {
-    fn write(self) {
+    fn write(self) -> Option<u64> {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         if self.generation <= *written {
-            return;
+            return Some(*written);
         }
         match self.drafts.save(&self.dir) {
-            Ok(()) => *written = self.generation,
-            Err(e) => log::warn!("{e}"),
+            Ok(()) => {
+                *written = self.generation;
+                Some(self.generation)
+            }
+            Err(e) => {
+                log::warn!("{e}");
+                None
+            }
         }
     }
 }
@@ -433,11 +467,186 @@ mod tests {
         let stale = snapshot(1, &kept);
         let erase = snapshot(2, &ChatDrafts::default());
 
-        erase.write();
-        stale.write();
+        assert_eq!(erase.write(), Some(2));
+        assert_eq!(stale.write(), Some(2));
 
         assert!(!dir.join("drafts.json").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn scrub_fixture(label: &str) -> (crate::state::AppState, ChatId, ChatId) {
+        let mut state = demo_state_with(label, ThemeMode::Dark, false);
+        assert!(state.active_chat_id.is_none());
+        state.config.data_dir = temp_dir(label);
+        state.config.demo_mode = crate::model::DemoMode::Live;
+        let private = ChatId::from(CHAT_MAYA);
+        let plain = ChatId::from(CHAT_OWEN);
+        state
+            .chat_drafts
+            .set(private.clone(), "fictional legacy body");
+        state.chat_drafts.set(plain.clone(), "ordinary control");
+        state.drafts_dirty = true;
+        assert_eq!(
+            state
+                .draft_snapshot()
+                .expect("initial fixture snapshot")
+                .write(),
+            Some(1)
+        );
+        (state, private, plain)
+    }
+
+    #[test]
+    fn successful_targeted_scrub_preserves_plain_draft_and_fences_delayed_snapshot() {
+        let (mut state, private, plain) = scrub_fixture("targeted-draft-scrub-success");
+        state.drafts_dirty = true;
+        let delayed = state.draft_snapshot().expect("pre-scrub snapshot");
+        assert_eq!(delayed.drafts.get(&private), Some("fictional legacy body"));
+        state.mark_private_reply_body(private.clone());
+        let scrub = state.draft_snapshot().expect("filtered scrub");
+        let generation = scrub.generation;
+
+        assert_eq!(scrub.write(), Some(generation));
+        assert_eq!(delayed.write(), Some(generation));
+        state.save_drafts_now();
+        assert_eq!(state.draft_generation, generation);
+        assert_eq!(state.pending_private_scrub_generation, None);
+
+        assert_eq!(
+            *state.drafts_written.lock().expect("generation"),
+            generation
+        );
+        let disk = ChatDrafts::load(&state.config.data_dir);
+        assert_eq!(disk.get(&plain), Some("ordinary control"));
+        assert_eq!(disk.get(&private), None);
+        assert_eq!(
+            state.chat_drafts.get(&private),
+            Some("fictional legacy body")
+        );
+    }
+
+    #[test]
+    fn failed_targeted_scrub_retries_on_idle_quit_after_storage_recovers() {
+        let (mut state, private, plain) = scrub_fixture("targeted-draft-scrub-failure");
+        let committed = *state.drafts_written.lock().expect("initial generation");
+        state.drafts_dirty = true;
+        let delayed = state.draft_snapshot().expect("pre-scrub snapshot");
+        let delayed_generation = delayed.generation;
+        state.mark_private_reply_body(private.clone());
+        let scrub = state.draft_snapshot().expect("filtered scrub");
+
+        // A directory at the temporary filename deterministically fails writing
+        // even when tests run as a privileged user. Only fictional data is used.
+        let blocked = super::file(&state.config.data_dir).with_extension("json.part");
+        std::fs::create_dir(&blocked).expect("fixture fault");
+        let required = scrub.generation;
+        assert_eq!(scrub.write(), None);
+        assert_eq!(state.pending_private_scrub_generation, Some(required));
+        assert_eq!(
+            *state.drafts_written.lock().expect("no false ack"),
+            committed
+        );
+        assert_eq!(
+            ChatDrafts::load(&state.config.data_dir).get(&private),
+            Some("fictional legacy body")
+        );
+        std::fs::remove_dir(&blocked).expect("storage recovered");
+
+        // The old generation may still finish after an unsuccessful scrub.
+        assert_eq!(delayed.write(), Some(delayed_generation));
+        assert_eq!(
+            *state.drafts_written.lock().expect("delayed generation"),
+            delayed_generation
+        );
+        state.save_drafts_now();
+        assert_eq!(state.pending_private_scrub_generation, None);
+        assert_eq!(
+            *state.drafts_written.lock().expect("recovered scrub ACK"),
+            required + 1
+        );
+
+        let disk = ChatDrafts::load(&state.config.data_dir);
+        assert_eq!(disk.get(&plain), Some("ordinary control"));
+        assert_eq!(
+            disk.get(&private),
+            None,
+            "recovered storage still needs the pending scrub"
+        );
+    }
+
+    #[test]
+    fn ordinary_snapshots_keep_existing_ack_and_non_retry_behavior() {
+        let (mut state, _, plain) = scrub_fixture("ordinary-draft-snapshot-failure");
+        state.chat_drafts.set(plain.clone(), "new ordinary content");
+        state.drafts_dirty = true;
+        let ordinary = state.draft_snapshot().expect("ordinary update");
+        let committed = ordinary.generation;
+        assert_eq!(ordinary.write(), Some(committed));
+
+        state
+            .chat_drafts
+            .set(plain.clone(), "failed ordinary change");
+        state.drafts_dirty = true;
+        let failed = state
+            .draft_snapshot()
+            .expect("ordinary update with temporary fault");
+        let blocked = super::file(&state.config.data_dir).with_extension("json.part");
+        std::fs::create_dir(&blocked).expect("fixture fault");
+        assert_eq!(failed.write(), None);
+        std::fs::remove_dir(&blocked).expect("storage recovered");
+        state.save_drafts_now();
+
+        assert_eq!(state.pending_private_scrub_generation, None);
+        assert_eq!(
+            *state.drafts_written.lock().expect("committed ordinary ACK"),
+            committed
+        );
+        assert_eq!(
+            ChatDrafts::load(&state.config.data_dir).get(&plain),
+            Some("new ordinary content")
+        );
+    }
+
+    #[test]
+    fn old_commit_cannot_ack_a_later_private_mark() {
+        let (mut state, first_private, plain) = scrub_fixture("two-private-draft-marks");
+        let later_private = ChatId::from(crate::state::demo_seed::CHAT_RUST_CORE);
+        state
+            .chat_drafts
+            .set(later_private.clone(), "second fictional legacy body");
+        state.drafts_dirty = true;
+        assert_eq!(
+            state
+                .draft_snapshot()
+                .expect("second fixture snapshot")
+                .write(),
+            Some(2)
+        );
+
+        state.mark_private_reply_body(first_private.clone());
+        let earlier_scrub = state.draft_snapshot().expect("first filtered snapshot");
+        let earlier = earlier_scrub.generation;
+        state.mark_private_reply_body(later_private.clone());
+        assert_eq!(state.pending_private_scrub_generation, Some(earlier + 1));
+        assert_eq!(earlier_scrub.write(), Some(earlier));
+        let before_retry = ChatDrafts::load(&state.config.data_dir);
+        assert_eq!(before_retry.get(&first_private), None);
+        assert_eq!(
+            before_retry.get(&later_private),
+            Some("second fictional legacy body")
+        );
+
+        state.save_drafts_now();
+
+        assert_eq!(state.pending_private_scrub_generation, None);
+        assert_eq!(
+            *state.drafts_written.lock().expect("second scrub ACK"),
+            earlier + 1
+        );
+        let disk = ChatDrafts::load(&state.config.data_dir);
+        assert_eq!(disk.get(&first_private), None);
+        assert_eq!(disk.get(&later_private), None);
+        assert_eq!(disk.get(&plain), Some("ordinary control"));
     }
 
     #[test]
