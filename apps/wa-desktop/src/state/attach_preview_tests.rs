@@ -8,6 +8,7 @@ use crate::model::{
 use crate::state::demo_seed::{CHAT_MAYA, CHAT_OWEN};
 use crate::state::{AppState, Message};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Live {
     state: AppState,
@@ -55,6 +56,34 @@ impl Live {
 
     fn act(&mut self, action: PreviewAction) {
         let _ = self.state.update(Message::AttachPreview(action));
+    }
+
+    fn begin_add(&mut self) -> Arc<()> {
+        // Keep the real state transition, but do not poll the native picker.
+        let task = self
+            .state
+            .update(Message::AttachPreview(PreviewAction::AddMore));
+        assert!(task.units() > 0);
+        Arc::clone(
+            self.state
+                .active_attach_preview()
+                .and_then(|preview| preview.pending_add.as_ref())
+                .expect("current picker request"),
+        )
+    }
+
+    fn finish_add(
+        &mut self,
+        chat_id: &str,
+        request: &Arc<()>,
+        send_as: SendAs,
+        paths: Vec<PathBuf>,
+    ) {
+        self.act(PreviewAction::Added {
+            chat_id: ChatId::from(chat_id),
+            request: Arc::clone(request),
+            items: read_items(paths, send_as),
+        });
     }
 
     fn sends(&self) -> Vec<(PathBuf, Option<String>, MediaQuality)> {
@@ -173,14 +202,144 @@ fn files_added_after_the_selection_was_sent_do_not_reopen_it() {
     let mut live = live_chat("preview_late_add");
     let photo = live.photo("photo.png", (10, 10));
     live.load(SendAs::Detect, vec![photo.clone()]);
+    let request = live.begin_add();
     live.act(PreviewAction::Send);
 
-    live.act(PreviewAction::Added {
-        chat_id: ChatId::from(CHAT_MAYA),
-        items: read_items(vec![photo], SendAs::Detect),
-    });
-
+    assert_eq!(
+        live.sends(),
+        vec![(photo.clone(), None, MediaQuality::Standard)]
+    );
+    live.finish_add(CHAT_MAYA, &request, SendAs::Detect, vec![photo.clone()]);
     assert!(live.state.active_attach_preview().is_none());
+
+    let replacement = live.photo("replacement.png", (10, 10));
+    live.load(SendAs::Detect, vec![replacement.clone()]);
+    live.finish_add(CHAT_MAYA, &request, SendAs::Detect, vec![photo]);
+    let preview = live.state.active_attach_preview().expect("replacement");
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(preview.items[0].path, replacement);
+    assert!(live.sends().is_empty());
+}
+
+#[test]
+fn old_document_picker_cannot_change_a_replacement_media_preview() {
+    let mut live = live_chat("preview_replace_picker");
+    let original = live.photo("old.png", (10, 10));
+    live.load(SendAs::Document, vec![original.clone()]);
+    let old = live.begin_add();
+    live.act(PreviewAction::Close);
+    live.act(PreviewAction::Discard);
+
+    let first = live.photo("first.png", (10, 10));
+    let second = live.photo("second.png", (10, 10));
+    live.load(SendAs::Detect, vec![first.clone(), second.clone()]);
+    live.act(PreviewAction::Select(0));
+    live.act(PreviewAction::CaptionChanged("keep this".into()));
+    let current = live.begin_add();
+
+    // Both cancellation/decode failure (empty result) and delayed files from
+    // the old picker are ineligible, even while the new picker is in flight.
+    live.finish_add(CHAT_MAYA, &old, SendAs::Document, Vec::new());
+    live.finish_add(CHAT_MAYA, &old, SendAs::Document, vec![original]);
+    let preview = live.state.active_attach_preview().expect("replacement");
+    assert!(
+        preview
+            .pending_add
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, &current))
+    );
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.items[0].path, first);
+    assert_eq!(preview.items[0].caption, "keep this");
+    assert_eq!(preview.items[1].path, second);
+    assert_eq!(preview.selected, 0);
+    assert!(live.sends().is_empty());
+
+    let extra = live.photo("extra.png", (10, 10));
+    live.finish_add(CHAT_MAYA, &current, SendAs::Detect, vec![extra.clone()]);
+    live.finish_add(CHAT_MAYA, &current, SendAs::Detect, vec![extra.clone()]);
+    let preview = live.state.active_attach_preview().expect("replacement");
+    assert!(preview.pending_add.is_none());
+    assert_eq!(preview.items.len(), 3);
+    assert_eq!(preview.current().map(|item| &item.path), Some(&extra));
+    assert_eq!(preview.items[0].caption, "keep this");
+    assert!(live.sends().is_empty());
+
+    // A matching empty result clears only its own request and leaves editing intact.
+    let canceled = live.begin_add();
+    live.finish_add(CHAT_MAYA, &canceled, SendAs::Detect, Vec::new());
+    let preview = live.state.active_attach_preview().expect("replacement");
+    assert!(preview.pending_add.is_none());
+    assert_eq!(preview.items.len(), 3);
+    assert_eq!(preview.current().map(|item| &item.path), Some(&extra));
+    assert_eq!(preview.items[0].caption, "keep this");
+    assert!(live.sends().is_empty());
+}
+
+#[test]
+fn current_document_picker_can_complete_for_a_parked_preview() {
+    let mut live = live_chat("preview_parked_document_picker");
+    let first = live.photo("scan.png", (10, 10));
+    let added = live.photo("added.png", (10, 10));
+    live.load(SendAs::Document, vec![first.clone()]);
+    let request = live.begin_add();
+
+    let _ = live
+        .state
+        .update(Message::SelectChat(ChatId::from(CHAT_OWEN)));
+    let other = live.photo("other.png", (10, 10));
+    live.act(PreviewAction::Loaded {
+        chat_id: ChatId::from(CHAT_OWEN),
+        send_as: SendAs::Detect,
+        items: read_items(vec![other.clone()], SendAs::Detect),
+    });
+    live.act(PreviewAction::CaptionChanged("other draft".into()));
+
+    live.finish_add(CHAT_MAYA, &request, SendAs::Document, vec![added.clone()]);
+    let preview = live
+        .state
+        .active_attach_preview()
+        .expect("other chat preview");
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(preview.items[0].path, other);
+    assert_eq!(preview.items[0].caption, "other draft");
+    assert!(live.sends().is_empty());
+
+    let _ = live
+        .state
+        .update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+    let preview = live
+        .state
+        .active_attach_preview()
+        .expect("document preview");
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.current().map(|item| &item.path), Some(&added));
+    assert!(preview.pending_add.is_none());
+    assert!(
+        preview
+            .items
+            .iter()
+            .all(|item| item.kind == MediaKind::Document)
+    );
+    live.act(PreviewAction::Send);
+    let sent: Vec<_> = std::iter::from_fn(|| live.commands.try_recv().ok())
+        .filter_map(|cmd| match cmd {
+            BackendCommand::SendMediaFile {
+                chat_id,
+                path,
+                send_as,
+                ..
+            } => Some((chat_id, path, send_as)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (ChatId::from(CHAT_MAYA), first, SendAs::Document),
+            (ChatId::from(CHAT_MAYA), added, SendAs::Document),
+        ]
+    );
 }
 
 #[test]
@@ -272,11 +431,8 @@ fn with_hd_uploads_chosen_every_hd_sized_photo_starts_in_hd() {
     let large = live.photo("large.png", (4, 2560));
     live.load(SendAs::Detect, vec![small.clone(), large.clone()]);
     let later = live.photo("later.png", (2560, 4));
-    let items = read_items(vec![later.clone()], SendAs::Detect);
-    live.act(PreviewAction::Added {
-        chat_id: ChatId::from(CHAT_MAYA),
-        items,
-    });
+    let request = live.begin_add();
+    live.finish_add(CHAT_MAYA, &request, SendAs::Detect, vec![later.clone()]);
     live.act(PreviewAction::Send);
 
     assert_eq!(
