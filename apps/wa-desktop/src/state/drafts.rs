@@ -155,20 +155,39 @@ impl AppState {
         chat_id: &ChatId,
         matches_target: impl Fn(&QuotedMessage) -> bool,
     ) {
-        let invalidate = |mode: &mut ComposerMode| {
+        self.with_reply_modes(chat_id, |mode| {
             if let ComposerMode::ReplyingTo(quote) = mode
                 && quote.origin_chat.as_ref() == Some(chat_id)
                 && matches_target(quote)
             {
                 *mode = ComposerMode::ReplyUnavailable;
             }
-        };
+        });
+    }
+
+    fn with_reply_modes(&mut self, chat_id: &ChatId, update: impl Fn(&mut ComposerMode)) {
         if self.active_chat_id.as_ref() == Some(chat_id) {
-            invalidate(&mut self.composer_mode);
+            update(&mut self.composer_mode);
         }
         if let Some(mode) = self.reply_drafts.by_chat.get_mut(chat_id) {
-            invalidate(mode);
+            update(mode);
         }
+    }
+
+    pub(super) fn update_ordinary_quote(
+        &mut self,
+        chat_id: &ChatId,
+        message_id: &str,
+        update: impl Fn(&mut QuotedMessage),
+    ) {
+        self.with_reply_modes(chat_id, |mode| {
+            if let ComposerMode::ReplyingTo(quote) = mode
+                && quote.origin_chat.as_ref() == Some(chat_id)
+                && quote.message_id.as_ref() == message_id
+            {
+                update(quote);
+            }
+        });
     }
 
     pub(super) fn check_ordinary_reply_rows(&mut self, chat_id: &ChatId, rows: &[UiMessage]) {
@@ -205,15 +224,11 @@ impl AppState {
     }
 
     pub(super) fn clear_reply_drafts(&mut self) {
-        // Only the bodies paired with this session's ordinary quotes are forgotten.
+        // Forget parked ordinary replies and any active quote, including a private group reply.
         for chat_id in std::mem::take(&mut self.reply_drafts).by_chat.into_keys() {
             self.drafts_dirty |= self.chat_drafts.remove(&chat_id);
         }
-        if matches!(&self.composer_mode, ComposerMode::ReplyUnavailable)
-            || matches!(&self.composer_mode, ComposerMode::ReplyingTo(quote)
-                if quote.origin_chat.is_some()
-                    && quote.origin_chat.as_ref() == self.active_chat_id.as_ref())
-        {
+        if !matches!(self.composer_mode, ComposerMode::Normal) {
             if let Some(chat_id) = &self.active_chat_id {
                 self.drafts_dirty |= self.chat_drafts.remove(chat_id);
             }

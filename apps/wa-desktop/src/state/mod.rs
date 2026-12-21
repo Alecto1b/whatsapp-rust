@@ -3274,6 +3274,7 @@ impl AppState {
                 message_id,
                 new_text,
             } => {
+                self.refresh_ordinary_edit(&chat_id, &message_id, &new_text);
                 self.with_chat_window(|win| {
                     win.patch_edit(&chat_id, message_id.as_ref(), new_text);
                 });

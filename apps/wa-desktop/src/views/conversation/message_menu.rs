@@ -210,8 +210,8 @@ fn entries(msg: &UiMessage, now_secs: i64) -> Vec<MenuEntry> {
     .collect()
 }
 
-pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
-    let (preview, media_badge) = match &msg.content {
+pub(crate) fn quote_content_preview(content: &MessageContent) -> (String, Option<MediaBadge>) {
+    match content {
         MessageContent::Text(body) | MessageContent::Link { text: body, .. } => {
             (truncate_preview(body, 96), None)
         }
@@ -252,8 +252,11 @@ pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
         MessageContent::Unsupported(u) => (truncate_preview(u, 96), None),
         MessageContent::ReceivedEvent(card) => (truncate_preview(&card.label, 96), None),
         MessageContent::Withheld(reason) => (truncate_preview(reason.label(), 96), reason.badge()),
-    };
+    }
+}
 
+pub(in crate::views) fn build_quoted_message(msg: &UiMessage) -> QuotedMessage {
+    let (preview, media_badge) = quote_content_preview(&msg.content);
     QuotedMessage {
         message_id: msg.id.clone(),
         sender_name: if msg.from_me {

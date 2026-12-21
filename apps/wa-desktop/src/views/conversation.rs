@@ -1,6 +1,7 @@
 mod attach_preview;
 mod link_preview;
 mod message_menu;
+pub(crate) use message_menu::quote_content_preview;
 mod poll;
 mod reactors;
 mod seek_area;
@@ -1615,7 +1616,7 @@ fn document_badge_color(ext: &str, p: &theme::WaPalette) -> Color {
     }
 }
 
-fn truncate_preview(input: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_preview(input: &str, max_chars: usize) -> String {
     let single_line = input.replace(['\n', '\r'], " ");
     let mut chars = single_line.chars();
     let collected: String = chars.by_ref().take(max_chars).collect();
