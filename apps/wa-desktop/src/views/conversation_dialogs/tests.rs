@@ -1006,3 +1006,86 @@ fn contact_review_keeps_enter_away_from_the_retained_root_composer() {
     assert_eq!(state.messages.len(), before);
     assert_eq!(state.composer.text(), draft);
 }
+
+#[test]
+fn demo_contact_pointer_requires_a_separate_confirm_after_review() {
+    use crate::state::demo_seed::CHAT_PRIYA;
+    use iced_test::Simulator;
+
+    let mut state = demo_state("contact-pointer-review-confirm");
+    let before = state.messages.len();
+    let destination = state.active_chat().expect("demo destination").title.clone();
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let names = [CHAT_OWEN, CHAT_PRIYA].map(|jid| {
+        state
+            .library
+            .contacts
+            .iter()
+            .find(|contact| contact.jid.as_str() == jid)
+            .expect("seeded demo contact")
+            .name
+            .clone()
+    });
+    let settings = iced::Settings::default;
+    let size = (1200.0, 800.0);
+    let mut empty_picker = Simulator::with_size(settings(), size, dialog(&state));
+    empty_picker
+        .click("Review")
+        .expect("visible disabled Review");
+    assert!(empty_picker.into_messages().next().is_none());
+    for jid in [CHAT_OWEN, CHAT_PRIYA] {
+        let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+            ChatId::from(jid),
+        )));
+    }
+
+    {
+        // Render the non-demo branch with synthetic contacts; do not run a live send.
+        let mut live_picker = state.drafts.contacts.clone().expect("fixture picker");
+        live_picker.demo_stage = None;
+        let mut live = Simulator::with_size(
+            settings(),
+            size,
+            super::picker::contacts(&state, &live_picker),
+        );
+        assert!(live.find("Send contacts").is_ok());
+        assert!(live.find("Review").is_err());
+    }
+
+    let mut picker = Simulator::with_size(settings(), size, dialog(&state));
+    assert!(picker.find("Confirm share").is_err());
+    picker.click("Review").expect("visible enabled Review");
+    let review: Vec<_> = picker.into_messages().collect();
+    assert!(matches!(
+        review.as_slice(),
+        [Message::Compose(ComposeAction::ReviewDemoContacts(_))]
+    ));
+    for message in review {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.messages.len(), before, "Review must not send");
+
+    let mut confirmation = Simulator::with_size(settings(), size, dialog(&state));
+    assert!(confirmation.find("Review contacts").is_ok());
+    assert!(confirmation.find(destination.as_ref()).is_ok());
+    for name in &names {
+        assert!(confirmation.find(name.as_ref()).is_ok());
+    }
+    confirmation
+        .click("Confirm share")
+        .expect("distinct confirm button");
+    let send: Vec<_> = confirmation.into_messages().collect();
+    assert!(matches!(
+        send.as_slice(),
+        [Message::Compose(ComposeAction::ConfirmDemoContacts(_))]
+    ));
+    for message in send {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.messages.len(), before + 1);
+    assert_eq!(
+        state.messages.last().expect("sent demo card").content,
+        MessageContent::Unsupported("2 contacts".into())
+    );
+    assert!(state.drafts.contacts.is_none());
+}

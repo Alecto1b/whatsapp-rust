@@ -142,6 +142,17 @@ fn view<'a>(state: &'a AppState, picker: Picker<'a>) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
     let send = (!picker.chosen.is_empty()).then(|| picker.send.clone());
+    let action = if matches!(
+        &picker.send,
+        Message::Compose(ComposeAction::ReviewDemoContacts(_))
+    ) {
+        pill_button("Review")
+            .style(styles::primary_pill_button(mode))
+            .on_press_maybe(send)
+            .into()
+    } else {
+        round_action(mode, Icon::Send, send)
+    };
 
     let list: Element<'a, Message> = if picker.rows.is_empty() {
         container(
@@ -161,7 +172,7 @@ fn view<'a>(state: &'a AppState, picker: Picker<'a>) -> Element<'a, Message> {
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced)
             .width(Length::Fill),
-        round_action(mode, Icon::Send, send),
+        action,
     ]
     .spacing(spacing::SM)
     .align_y(Alignment::Center);
