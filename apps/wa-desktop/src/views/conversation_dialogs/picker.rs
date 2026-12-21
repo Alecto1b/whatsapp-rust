@@ -2,9 +2,9 @@
 
 use super::super::avatar::{AvatarSubject, avatar};
 use super::super::overlays::{check_indicator, dialog_header, modal, round_action};
-use super::{DIALOG_WIDTH, field, list_height};
+use super::{DIALOG_WIDTH, field, footer, list_height, pill_button};
 use crate::model::ThemeMode;
-use crate::state::compose::{CONTACT_SEARCH_ID, ComposeAction, ContactPicker};
+use crate::state::compose::{CONTACT_SEARCH_ID, ComposeAction, ContactPicker, DemoContactStage};
 use crate::state::selection::{FORWARD_SEARCH_ID, ForwardAction, ForwardDraft};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, layout, palette, spacing, styles, typography};
@@ -68,6 +68,38 @@ pub fn forward<'a>(state: &'a AppState, draft: &'a ForwardDraft) -> Element<'a, 
 }
 
 pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'a, Message> {
+    let send = match &picker.demo_stage {
+        Some(DemoContactStage::Pick(ticket)) => ComposeAction::ReviewDemoContacts(ticket.clone()),
+        Some(DemoContactStage::Review {
+            ticket,
+            destination,
+            cards,
+        }) => {
+            let mode = state.theme_mode;
+            let cancel = Message::Compose(ComposeAction::Cancel);
+            let details = column(cards.iter().map(|(_, card)| {
+                column![text(card.name.as_str()), text(card.phone.as_str())].into()
+            }));
+            let back = Message::Compose(ComposeAction::BackFromDemoContactReview(ticket.clone()));
+            let confirm = Message::Compose(ComposeAction::ConfirmDemoContacts(ticket.clone()));
+            return modal(
+                mode,
+                DIALOG_WIDTH,
+                column![
+                    dialog_header(mode, "Review contacts", cancel.clone()),
+                    text("Share with"),
+                    text(destination.as_ref()),
+                    scrollable(details).height(Length::Fixed(list_height(state))),
+                    pill_button("Back")
+                        .style(styles::secondary_pill_button(mode))
+                        .on_press(back),
+                    footer(mode, cancel, ("Confirm share", Some(confirm))),
+                ]
+                .spacing(spacing::MD),
+            );
+        }
+        None => ComposeAction::SendContacts,
+    };
     let rows = state
         .contact_candidates()
         .into_iter()
@@ -90,14 +122,18 @@ pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'
     view(
         state,
         Picker {
-            title: "Send contacts",
+            title: if picker.demo_stage.is_some() {
+                "Select contacts"
+            } else {
+                "Send contacts"
+            },
             close: Message::Compose(ComposeAction::Cancel),
             search_id: CONTACT_SEARCH_ID,
             query: &picker.query,
             on_query: |query| Message::Compose(ComposeAction::ContactQueryChanged(query)),
             rows,
             chosen,
-            send: Message::Compose(ComposeAction::SendContacts),
+            send: Message::Compose(send),
         },
     )
 }

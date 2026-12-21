@@ -135,9 +135,20 @@ impl EventDraft {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactPicker {
+    pub demo_stage: Option<DemoContactStage>,
     pub chat_id: ChatId,
     pub selected: Vec<ChatId>,
     pub query: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DemoContactStage {
+    Pick(Id),
+    Review {
+        ticket: Id,
+        destination: Arc<str>,
+        cards: Vec<(ChatId, ContactCard)>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -179,6 +190,9 @@ pub enum ComposeAction {
     ContactQueryChanged(String),
     ToggleContact(ChatId),
     SendContacts,
+    ReviewDemoContacts(Id),
+    BackFromDemoContactReview(Id),
+    ConfirmDemoContacts(Id),
     PickAudio,
     RetryMediaSend(Arc<str>),
     PickSticker,
@@ -363,7 +377,11 @@ impl AppState {
             }
             ComposeAction::OpenContactPicker => {
                 self.popup = Popup::None;
+                let demo_stage = self
+                    .is_demo_mode()
+                    .then(|| DemoContactStage::Pick(Id::unique()));
                 self.drafts.contacts = self.active_chat_id.clone().map(|chat_id| ContactPicker {
+                    demo_stage,
                     chat_id,
                     selected: Vec::new(),
                     query: String::new(),
@@ -372,12 +390,16 @@ impl AppState {
                 return iced::widget::operation::focus(CONTACT_SEARCH_ID);
             }
             ComposeAction::ContactQueryChanged(query) => {
-                if let Some(picker) = &mut self.drafts.contacts {
+                if let Some(picker) = &mut self.drafts.contacts
+                    && !matches!(&picker.demo_stage, Some(DemoContactStage::Review { .. }))
+                {
                     picker.query = query;
                 }
             }
             ComposeAction::ToggleContact(jid) => {
-                if let Some(picker) = &mut self.drafts.contacts {
+                if let Some(picker) = &mut self.drafts.contacts
+                    && !matches!(&picker.demo_stage, Some(DemoContactStage::Review { .. }))
+                {
                     if picker.selected.contains(&jid) {
                         picker.selected.retain(|selected| *selected != jid);
                     } else {
@@ -385,8 +407,27 @@ impl AppState {
                     }
                 }
             }
+            ComposeAction::ReviewDemoContacts(ticket) => self.review_demo_contacts(&ticket),
+            ComposeAction::BackFromDemoContactReview(ticket) => {
+                if self.is_demo_mode()
+                    && let Some(picker) = &mut self.drafts.contacts
+                    && let Some(DemoContactStage::Review { ticket: id, .. }) = &picker.demo_stage
+                    && id == &ticket
+                {
+                    picker.demo_stage = Some(DemoContactStage::Pick(Id::unique()));
+                    return iced::widget::operation::focus(CONTACT_SEARCH_ID);
+                }
+            }
+            ComposeAction::ConfirmDemoContacts(ticket) => {
+                if self.confirm_demo_contacts(&ticket) {
+                    return iced::widget::operation::focus(COMPOSER_ID);
+                }
+            }
             ComposeAction::SendContacts => {
-                self.send_contacts();
+                if self.is_demo_mode() {
+                    return Task::none();
+                }
+                self.send_live_contacts();
                 if self.drafts.contacts.is_none() {
                     return iced::widget::operation::focus(COMPOSER_ID);
                 }
@@ -556,11 +597,91 @@ impl AppState {
         });
     }
 
-    fn send_contacts(&mut self) {
+    fn demo_contact_cards(&self, picker: &ContactPicker) -> Option<Vec<(ChatId, ContactCard)>> {
+        if !self.is_demo_mode()
+            || self.active_chat_id.as_ref() != Some(&picker.chat_id)
+            || picker.selected.is_empty()
+        {
+            return None;
+        }
+        picker
+            .selected
+            .iter()
+            .map(|jid| {
+                let mut matches = self.library.contacts.iter().filter(|c| &c.jid == jid);
+                let row = matches.next()?;
+                matches.next().is_none().then(|| {
+                    (
+                        jid.clone(),
+                        ContactCard {
+                            name: row.name.to_string(),
+                            phone: row.phone.clone(),
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn review_demo_contacts(&mut self, opening: &Id) {
+        let Some(picker) = &self.drafts.contacts else {
+            return;
+        };
+        if !matches!(&picker.demo_stage, Some(DemoContactStage::Pick(id)) if id == opening) {
+            return;
+        }
+        let Some(cards) = self.demo_contact_cards(picker) else {
+            return;
+        };
+        let Some(chat) = self.active_chat() else {
+            return;
+        };
+        let destination = chat.title.clone();
+        let Some(picker) = self.drafts.contacts.as_mut() else {
+            return;
+        };
+        picker.demo_stage = Some(DemoContactStage::Review {
+            ticket: Id::unique(),
+            destination,
+            cards,
+        });
+    }
+
+    fn confirm_demo_contacts(&mut self, ticket: &Id) -> bool {
+        let Some(picker) = &self.drafts.contacts else {
+            return false;
+        };
+        let Some(DemoContactStage::Review {
+            ticket: id,
+            destination,
+            cards,
+        }) = &picker.demo_stage
+        else {
+            return false;
+        };
+        if id != ticket || !self.is_demo_mode() {
+            return false;
+        }
+        if self.demo_contact_cards(picker).as_ref() != Some(cards)
+            || self
+                .active_chat()
+                .is_none_or(|chat| chat.title.as_ref() != destination.as_ref())
+        {
+            self.drafts.contacts = None;
+            return false;
+        }
+        let chat_id = picker.chat_id.clone();
+        let names: Vec<_> = cards.iter().map(|(_, card)| card.name.as_str()).collect();
+        let content = MessageContent::Unsupported(contacts_label(&names));
+        self.drafts.contacts = None;
+        self.deliver_demo(chat_id, content, false).is_some()
+    }
+
+    fn send_live_contacts(&mut self) {
         let Some(picker) = self
             .drafts
             .contacts
-            .take_if(|picker| !picker.selected.is_empty())
+            .take_if(|picker| picker.demo_stage.is_none() && !picker.selected.is_empty())
         else {
             return;
         };
@@ -573,16 +694,10 @@ impl AppState {
                 phone: contact.phone.clone(),
             })
             .collect();
-        if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendContacts {
-                chat_id: picker.chat_id,
-                contacts: cards,
-            });
-            return;
-        }
-        let names: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
-        let content = MessageContent::Unsupported(contacts_label(&names));
-        self.deliver_demo(picker.chat_id, content, false);
+        self.send_feature(FeatureCommand::SendContacts {
+            chat_id: picker.chat_id,
+            contacts: cards,
+        });
     }
 
     fn send_sticker_file(&mut self, chat_id: ChatId, path: PathBuf) {

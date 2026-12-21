@@ -1,7 +1,7 @@
 use super::account::AccountAction;
 use super::attach_preview::{PreviewAction, read_items};
 use super::chats::ChatsAction;
-use super::compose::ComposeAction;
+use super::compose::{ComposeAction, DemoContactStage};
 use super::demo_seed::{CHAT_MAYA, CHAT_OWEN, CHAT_RUST_CORE};
 use super::edit_draft::EditAction;
 use super::recording::{CameraState, CaptureAction, VoiceState};
@@ -664,7 +664,46 @@ fn picked_contacts_are_sent_as_a_card() {
         .find(|c| c.jid.as_str() == CHAT_OWEN)
         .map(|c| c.name.to_string())
         .expect("contact");
-    let _ = state.update(Message::Compose(ComposeAction::SendContacts));
+    let count = state.messages.len();
+    let stage = |state: &AppState| {
+        state
+            .drafts
+            .contacts
+            .as_ref()
+            .unwrap()
+            .demo_stage
+            .clone()
+            .unwrap()
+    };
+    let send = |state: &mut AppState, action| {
+        let _ = state.update(Message::Compose(action));
+    };
+    let DemoContactStage::Pick(open) = stage(&state) else {
+        panic!("expected picker");
+    };
+    send(&mut state, ComposeAction::SendContacts);
+    send(&mut state, ComposeAction::ReviewDemoContacts(open));
+    assert_eq!(state.messages.len(), count);
+    let DemoContactStage::Review { ticket: old, .. } = stage(&state) else {
+        panic!("expected first review");
+    };
+    send(
+        &mut state,
+        ComposeAction::BackFromDemoContactReview(old.clone()),
+    );
+    let DemoContactStage::Pick(open) = stage(&state) else {
+        panic!("expected picker after Back");
+    };
+    send(&mut state, ComposeAction::ReviewDemoContacts(open));
+    let DemoContactStage::Review { ticket, .. } = stage(&state) else {
+        panic!("expected second review");
+    };
+    send(&mut state, ComposeAction::ConfirmDemoContacts(old));
+    send(&mut state, ComposeAction::SendContacts);
+    assert_eq!(state.messages.len(), count);
+    send(&mut state, ComposeAction::ConfirmDemoContacts(ticket.clone()));
+    send(&mut state, ComposeAction::ConfirmDemoContacts(ticket));
+    assert_eq!(state.messages.len(), count + 1);
     assert_eq!(
         last_content(&state),
         &MessageContent::Unsupported(format!("Contact: {name}"))
