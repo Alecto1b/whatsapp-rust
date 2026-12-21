@@ -106,6 +106,10 @@ package() {
     [[ $target == x86_64-unknown-linux-gnu ]]
     binary="${CARGO_TARGET_DIR:?}/$target/release/wa-desktop"
     [[ -f $binary && ! -L $binary && -x $binary ]]
+    local rustc_info cargo_info
+    # Rustup selects the checkout toolchain here, not in the temporary stage.
+    rustc_info=$(rustc --version --verbose)
+    cargo_info=$(cargo --version)
     epoch=$(git show -s --format=%ct HEAD)
     script=$(realpath "${BASH_SOURCE[0]}")
 
@@ -133,8 +137,7 @@ package() {
             printf 'binary_sha256=%s\ncargo_lock_sha256=%s\n' \
                 "$(awk 'NR == 1 { print $1 }' SHA256SUMS)" \
                 "$(awk 'NR == 2 { print $1 }' SHA256SUMS)"
-            rustc --version --verbose
-            cargo --version
+            printf '%s\n%s\n' "$rustc_info" "$cargo_info"
         } > BUILD-INFO.txt
     )
     archive="$package_workspace/wa-desktop-linux-x86_64.tar.gz"
