@@ -863,3 +863,37 @@ fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
     assert_eq!(state.messages.len(), initial, "no demo poll submitted");
     assert_eq!(state.composer.text(), "Unsent composer fixture");
 }
+
+#[test]
+fn first_contact_picker_enter_reviews_without_sending_the_demo_card() {
+    use crate::state::compose::CONTACT_SEARCH_ID;
+    use iced_test::Simulator;
+
+    let mut state = demo_state("contact-picker-first-enter");
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        ChatId::from(CHAT_OWEN),
+    )));
+    let name = state
+        .library
+        .contacts
+        .iter()
+        .find(|contact| contact.jid.as_str() == CHAT_OWEN)
+        .expect("selected demo contact")
+        .name
+        .clone();
+    let before = state.messages.len();
+
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(CONTACT_SEARCH_ID))
+            .expect("contact search");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+
+    assert_eq!(state.messages.len(), before, "first Enter sent a demo card");
+    let size = (1200.0, 800.0);
+    let mut ui = Simulator::with_size(iced::Settings::default(), size, dialog(&state));
+    let review_name: &str = name.as_ref();
+    assert!(ui.find(review_name).is_ok(), "review the selected card");
+    assert!(ui.find(iced::widget::Id::new(CONTACT_SEARCH_ID)).is_err());
+}
