@@ -308,7 +308,10 @@ fn current_document_picker_can_complete_for_a_parked_preview() {
     let _ = live
         .state
         .update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
-    let preview = live.state.active_attach_preview().expect("document preview");
+    let preview = live
+        .state
+        .active_attach_preview()
+        .expect("document preview");
     assert_eq!(preview.items.len(), 2);
     assert_eq!(preview.current().map(|item| &item.path), Some(&added));
     assert!(preview.pending_add.is_none());
