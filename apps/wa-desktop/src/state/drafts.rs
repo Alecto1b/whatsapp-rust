@@ -4,8 +4,9 @@ use crate::model::{
 };
 use crate::state::text_buffer::TextBuffer;
 use iced::Task;
+use iced::widget::text_editor::Action;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,6 +20,9 @@ pub struct ChatDrafts(BTreeMap<ChatId, Arc<str>>);
 pub(super) struct ReplyDrafts {
     owner: Option<Arc<str>>,
     by_chat: BTreeMap<ChatId, ComposerMode>,
+    // Private group replies already resume as text. Keep that body scoped to its owner
+    // without retaining the group quote or changing the on-disk draft format.
+    private_bodies: BTreeSet<ChatId>,
 }
 
 pub(super) fn conflicts_with_quote(
@@ -35,6 +39,14 @@ pub(super) fn conflicts_with_quote(
             .sender_jid
             .as_ref()
             .is_some_and(|sender| sender != &row.sender_jid))
+}
+
+fn usable_reply_owner(auth: &AuthState) -> Option<&Arc<str>> {
+    // The backend can publish Connected before a PN or LID is available.
+    let AuthState::Connected { self_jid, .. } = auth else {
+        return None;
+    };
+    (!self_jid.is_empty() && self_jid.as_ref() != "me").then_some(self_jid)
 }
 
 fn file(data_dir: &Path) -> PathBuf {
@@ -98,18 +110,61 @@ impl AppState {
         self.chat_drafts.get(chat_id)
     }
 
+    fn seed_reply_draft_owner(&mut self) {
+        if self.reply_drafts.owner.is_none() {
+            self.reply_drafts.owner = usable_reply_owner(&self.auth).cloned();
+        }
+    }
+
+    pub(super) fn can_start_private_reply(&mut self) -> bool {
+        self.seed_reply_draft_owner();
+        let connected_without_identity = matches!(self.auth, AuthState::Connected { .. })
+            && usable_reply_owner(&self.auth).is_none();
+        self.is_demo_mode() || (self.reply_drafts.owner.is_some() && !connected_without_identity)
+    }
+
+    pub(super) fn note_private_reply_body(&mut self) {
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
+        if self.composer.text().trim().is_empty()
+            || !matches!(&self.composer_mode, ComposerMode::ReplyingTo(quote)
+                if quote.origin_chat.as_ref().is_some_and(|origin| origin != &chat_id))
+        {
+            return;
+        }
+        self.seed_reply_draft_owner();
+        // Even previously saved, unchanged text now belongs to a private reply.
+        self.drafts_dirty |= self.reply_drafts.private_bodies.insert(chat_id);
+    }
+
+    pub(super) fn apply_draft_editor_action(&mut self, action: Action) -> bool {
+        if !self.composer.perform(action) {
+            return false;
+        }
+
+        // Only an explicitly empty editor starts a new body. Even a full
+        // selection overwrite may be a near-copy of the private text.
+        if self.composer.is_empty()
+            && let Some(chat_id) = &self.active_chat_id
+            && self.reply_drafts.private_bodies.remove(chat_id)
+        {
+            self.drafts_dirty |= self.chat_drafts.remove(chat_id);
+        }
+        self.note_private_reply_body();
+        true
+    }
+
     pub(super) fn keep_draft(&mut self) {
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
+        self.seed_reply_draft_owner();
+        self.note_private_reply_body();
         let text = self.composer.text().to_string();
-        if self.reply_drafts.owner.is_none()
-            && let AuthState::Connected { self_jid, .. } = &self.auth
-        {
-            self.reply_drafts.owner = Some(Arc::clone(self_jid));
-        }
-        let park = !text.trim().is_empty()
-            && (self.is_demo_mode() || self.reply_drafts.owner.is_some())
+        let scoped =
+            !text.trim().is_empty() && (self.is_demo_mode() || self.reply_drafts.owner.is_some());
+        let park = scoped
             && match &self.composer_mode {
                 ComposerMode::ReplyingTo(quote) => quote.origin_chat.as_ref() == Some(&chat_id),
                 ComposerMode::ReplyUnavailable => true,
@@ -121,6 +176,9 @@ impl AppState {
                 .insert(chat_id.clone(), self.composer_mode.clone());
         } else {
             self.reply_drafts.by_chat.remove(&chat_id);
+        }
+        if text.trim().is_empty() {
+            self.reply_drafts.private_bodies.remove(&chat_id);
         }
         if self.chat_drafts.set(chat_id, &text) {
             self.drafts_dirty = true;
@@ -205,12 +263,8 @@ impl AppState {
         ) {
             return;
         }
-        if self.reply_drafts.owner.is_none()
-            && let AuthState::Connected { self_jid, .. } = &self.auth
-        {
-            self.reply_drafts.owner = Some(Arc::clone(self_jid));
-        }
-        if let AuthState::Connected { self_jid, .. } = auth {
+        self.seed_reply_draft_owner();
+        if let Some(self_jid) = usable_reply_owner(auth) {
             if self
                 .reply_drafts
                 .owner
@@ -224,11 +278,15 @@ impl AppState {
     }
 
     pub(super) fn clear_reply_drafts(&mut self) {
-        // Forget parked ordinary replies and any active quote, including a private group reply.
-        for chat_id in std::mem::take(&mut self.reply_drafts).by_chat.into_keys() {
+        let replies = std::mem::take(&mut self.reply_drafts);
+        let active_private_body = self
+            .active_chat_id
+            .as_ref()
+            .is_some_and(|chat_id| replies.private_bodies.contains(chat_id));
+        for chat_id in replies.by_chat.into_keys().chain(replies.private_bodies) {
             self.drafts_dirty |= self.chat_drafts.remove(&chat_id);
         }
-        if !matches!(self.composer_mode, ComposerMode::Normal) {
+        if active_private_body || !matches!(self.composer_mode, ComposerMode::Normal) {
             if let Some(chat_id) = &self.active_chat_id {
                 self.drafts_dirty |= self.chat_drafts.remove(chat_id);
             }
@@ -239,6 +297,7 @@ impl AppState {
 
     pub(super) fn drop_draft(&mut self, chat_id: &ChatId) {
         self.reply_drafts.by_chat.remove(chat_id);
+        self.reply_drafts.private_bodies.remove(chat_id);
         if self.chat_drafts.remove(chat_id) {
             self.drafts_dirty = true;
         }
@@ -258,10 +317,16 @@ impl AppState {
             return None;
         }
         self.draft_generation += 1;
+        // Only private-origin bodies are session-only. Keep their text available
+        // in memory without serializing it as an unowned, ordinary draft.
+        let mut drafts = self.chat_drafts.clone();
+        for chat_id in &self.reply_drafts.private_bodies {
+            drafts.remove(chat_id);
+        }
         Some(DraftSnapshot {
             written: Arc::clone(&self.drafts_written),
             generation: self.draft_generation,
-            drafts: self.chat_drafts.clone(),
+            drafts,
             dir: self.config.data_dir.clone(),
         })
     }

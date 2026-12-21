@@ -40,10 +40,16 @@ impl AppState {
         let Some(sender) = quoted.sender_jid.clone() else {
             return Task::none();
         };
+        if !self.can_start_private_reply() {
+            self.toast_error =
+                Some("Wait for your account to connect before replying privately".into());
+            return Task::none();
+        }
         let opened = self.open_chat_with(ChatId::new(sender), Arc::clone(&quoted.sender_name));
         // SelectChat already focuses the composer. The quote's origin is the group,
         // deliberately not the destination of this explicit private reply.
         self.composer_mode = ComposerMode::ReplyingTo(quoted);
+        self.note_private_reply_body();
         opened
     }
 

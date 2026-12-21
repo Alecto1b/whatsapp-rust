@@ -1002,7 +1002,7 @@ impl AppState {
             Message::CloseActiveChat => self.handle_close_active_chat(),
             Message::LoadOlderMessages => self.handle_load_older_messages(),
             Message::ComposerAction(action) => {
-                if self.composer.perform(action) {
+                if self.apply_draft_editor_action(action) {
                     self.sync_typing_state();
                 }
             }
@@ -1022,6 +1022,7 @@ impl AppState {
                             .iter()
                             .any(|row| drafts::conflicts_with_quote(origin, row, &quoted))
                     });
+                self.note_private_reply_body();
                 self.composer_mode = if unavailable {
                     ComposerMode::ReplyUnavailable
                 } else {
@@ -1031,6 +1032,7 @@ impl AppState {
             }
             Message::ReplyPrivately(quoted) => return self.reply_privately(quoted),
             Message::CancelComposerMode => {
+                self.note_private_reply_body();
                 self.composer_mode = ComposerMode::Normal;
                 return iced::widget::operation::focus(COMPOSER_ID);
             }
@@ -1054,6 +1056,7 @@ impl AppState {
             }
             Message::InsertEmoji(emoji) => {
                 self.composer.insert(&emoji);
+                self.note_private_reply_body();
                 self.sync_typing_state();
             }
             Message::SelectEmojiGroup(group) => {
@@ -1577,6 +1580,7 @@ impl AppState {
         } else if self.nav_tab == NavTab::Channels && self.library.channel_feed.is_some() {
             self.library.channel_feed = None;
         } else if !matches!(self.composer_mode, ComposerMode::Normal) {
+            self.note_private_reply_body();
             self.composer_mode = ComposerMode::Normal;
         } else if self.right_drawer == RightDrawerMode::SearchInChat {
             self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
