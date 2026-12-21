@@ -1,5 +1,5 @@
 use super::{AppState, Message};
-use crate::model::{ChatId, ChatSummary, PresenceState, QuotedMessage};
+use crate::model::{ChatId, ChatSummary, ComposerMode, PresenceState, QuotedMessage};
 use iced::Task;
 use std::sync::Arc;
 
@@ -41,8 +41,10 @@ impl AppState {
             return Task::none();
         };
         let opened = self.open_chat_with(ChatId::new(sender), Arc::clone(&quoted.sender_name));
-        let reply = self.update(Message::StartReply(quoted));
-        Task::batch([opened, reply])
+        // SelectChat already focuses the composer. The quote's origin is the group,
+        // deliberately not the destination of this explicit private reply.
+        self.composer_mode = ComposerMode::ReplyingTo(quoted);
+        opened
     }
 
     pub(super) fn unlisted_active_chat(&self) -> Option<&ChatSummary> {

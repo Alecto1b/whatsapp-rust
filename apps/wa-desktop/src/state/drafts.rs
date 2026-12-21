@@ -1,5 +1,7 @@
 use super::{AppState, Message};
-use crate::model::{AppError, ChatId, DemoMode};
+use crate::model::{
+    AppError, AuthState, ChatId, ComposerMode, DemoMode, MessageContent, QuotedMessage, UiMessage,
+};
 use crate::state::text_buffer::TextBuffer;
 use iced::Task;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ChatDrafts(BTreeMap<ChatId, Arc<str>>);
+
+/// Reply targets are kept only in memory, in the active account session.
+#[derive(Default)]
+pub(super) struct ReplyDrafts {
+    owner: Option<Arc<str>>,
+    by_chat: BTreeMap<ChatId, ComposerMode>,
+}
+
+pub(super) fn conflicts_with_quote(
+    chat_id: &ChatId,
+    row: &UiMessage,
+    quote: &QuotedMessage,
+) -> bool {
+    &row.chat_id == chat_id
+        && row.id == quote.message_id
+        && (matches!(
+            row.content,
+            MessageContent::Revoked | MessageContent::Withheld(_)
+        ) || quote
+            .sender_jid
+            .as_ref()
+            .is_some_and(|sender| sender != &row.sender_jid))
+}
 
 fn file(data_dir: &Path) -> PathBuf {
     data_dir.join("drafts.json")
@@ -78,6 +103,25 @@ impl AppState {
             return;
         };
         let text = self.composer.text().to_string();
+        if self.reply_drafts.owner.is_none()
+            && let AuthState::Connected { self_jid, .. } = &self.auth
+        {
+            self.reply_drafts.owner = Some(Arc::clone(self_jid));
+        }
+        let park = !text.trim().is_empty()
+            && (self.is_demo_mode() || self.reply_drafts.owner.is_some())
+            && match &self.composer_mode {
+                ComposerMode::ReplyingTo(quote) => quote.origin_chat.as_ref() == Some(&chat_id),
+                ComposerMode::ReplyUnavailable => true,
+                ComposerMode::Normal => false,
+            };
+        if park {
+            self.reply_drafts
+                .by_chat
+                .insert(chat_id.clone(), self.composer_mode.clone());
+        } else {
+            self.reply_drafts.by_chat.remove(&chat_id);
+        }
         if self.chat_drafts.set(chat_id, &text) {
             self.drafts_dirty = true;
         }
@@ -88,15 +132,105 @@ impl AppState {
             .chat_drafts
             .get(chat_id)
             .map_or_else(TextBuffer::default, TextBuffer::new);
+        let mode = self
+            .reply_drafts
+            .by_chat
+            .remove(chat_id)
+            .unwrap_or_default();
+        self.composer_mode = match mode {
+            ComposerMode::ReplyingTo(quote)
+                if self
+                    .messages
+                    .iter()
+                    .any(|row| conflicts_with_quote(chat_id, row, &quote)) =>
+            {
+                ComposerMode::ReplyUnavailable
+            }
+            mode => mode,
+        };
+    }
+
+    pub(super) fn invalidate_ordinary_reply(
+        &mut self,
+        chat_id: &ChatId,
+        matches_target: impl Fn(&QuotedMessage) -> bool,
+    ) {
+        let invalidate = |mode: &mut ComposerMode| {
+            if let ComposerMode::ReplyingTo(quote) = mode
+                && quote.origin_chat.as_ref() == Some(chat_id)
+                && matches_target(quote)
+            {
+                *mode = ComposerMode::ReplyUnavailable;
+            }
+        };
+        if self.active_chat_id.as_ref() == Some(chat_id) {
+            invalidate(&mut self.composer_mode);
+        }
+        if let Some(mode) = self.reply_drafts.by_chat.get_mut(chat_id) {
+            invalidate(mode);
+        }
+    }
+
+    pub(super) fn check_ordinary_reply_rows(&mut self, chat_id: &ChatId, rows: &[UiMessage]) {
+        // A bounded page may legitimately not include the target.
+        self.invalidate_ordinary_reply(chat_id, |quote| {
+            rows.iter()
+                .any(|row| conflicts_with_quote(chat_id, row, quote))
+        });
+    }
+
+    pub(super) fn reply_drafts_auth_changed(&mut self, auth: &AuthState) {
+        if matches!(
+            auth,
+            AuthState::LoggedOut { .. } | AuthState::NeedsPairing { .. }
+        ) {
+            return;
+        }
+        if self.reply_drafts.owner.is_none()
+            && let AuthState::Connected { self_jid, .. } = &self.auth
+        {
+            self.reply_drafts.owner = Some(Arc::clone(self_jid));
+        }
+        if let AuthState::Connected { self_jid, .. } = auth {
+            if self
+                .reply_drafts
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner != self_jid)
+            {
+                self.clear_reply_drafts();
+            }
+            self.reply_drafts.owner = Some(Arc::clone(self_jid));
+        }
+    }
+
+    pub(super) fn clear_reply_drafts(&mut self) {
+        // Only the bodies paired with this session's ordinary quotes are forgotten.
+        for chat_id in std::mem::take(&mut self.reply_drafts).by_chat.into_keys() {
+            self.drafts_dirty |= self.chat_drafts.remove(&chat_id);
+        }
+        if matches!(&self.composer_mode, ComposerMode::ReplyUnavailable)
+            || matches!(&self.composer_mode, ComposerMode::ReplyingTo(quote)
+                if quote.origin_chat.is_some()
+                    && quote.origin_chat.as_ref() == self.active_chat_id.as_ref())
+        {
+            if let Some(chat_id) = &self.active_chat_id {
+                self.drafts_dirty |= self.chat_drafts.remove(chat_id);
+            }
+            self.composer.clear();
+            self.composer_mode = ComposerMode::Normal;
+        }
     }
 
     pub(super) fn drop_draft(&mut self, chat_id: &ChatId) {
+        self.reply_drafts.by_chat.remove(chat_id);
         if self.chat_drafts.remove(chat_id) {
             self.drafts_dirty = true;
         }
     }
 
     pub(super) fn drop_all_drafts(&mut self) {
+        self.clear_reply_drafts();
         self.drafts_dirty = true;
         self.chat_drafts = ChatDrafts::default();
         self.composer.clear();

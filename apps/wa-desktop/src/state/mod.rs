@@ -407,6 +407,7 @@ pub struct AppState {
     pending_reads: read_receipts::PendingReads,
     timeline_snap_pending: bool,
     chat_drafts: drafts::ChatDrafts,
+    reply_drafts: drafts::ReplyDrafts,
     drafts_dirty: bool,
     draft_generation: u64,
     drafts_written: Arc<std::sync::Mutex<u64>>,
@@ -601,6 +602,7 @@ impl AppState {
             spinner_frame: 0,
             composer: TextBuffer::default(),
             composer_mode: ComposerMode::Normal,
+            reply_drafts: Default::default(),
             expression_tab: ExpressionTab::default(),
             popup: Popup::None,
             confirm: None,
@@ -1006,7 +1008,25 @@ impl AppState {
             }
             Message::SendComposerMessage => self.handle_send_composer_message(),
             Message::StartReply(quoted) => {
-                self.composer_mode = ComposerMode::ReplyingTo(quoted);
+                if quoted
+                    .origin_chat
+                    .as_ref()
+                    .is_some_and(|origin| self.active_chat_id.as_ref() != Some(origin))
+                {
+                    return Task::none();
+                }
+                // A local temporary ID is never a valid outbound quote target.
+                let unavailable = crate::model::is_optimistic_id(&quoted.message_id)
+                    || quoted.origin_chat.as_ref().is_some_and(|origin| {
+                        self.messages
+                            .iter()
+                            .any(|row| drafts::conflicts_with_quote(origin, row, &quoted))
+                    });
+                self.composer_mode = if unavailable {
+                    ComposerMode::ReplyUnavailable
+                } else {
+                    ComposerMode::ReplyingTo(quoted)
+                };
                 return iced::widget::operation::focus(COMPOSER_ID);
             }
             Message::ReplyPrivately(quoted) => return self.reply_privately(quoted),
@@ -1556,7 +1576,7 @@ impl AppState {
             self.library.channel_preview = None;
         } else if self.nav_tab == NavTab::Channels && self.library.channel_feed.is_some() {
             self.library.channel_feed = None;
-        } else if matches!(self.composer_mode, ComposerMode::ReplyingTo(_)) {
+        } else if !matches!(self.composer_mode, ComposerMode::Normal) {
             self.composer_mode = ComposerMode::Normal;
         } else if self.right_drawer == RightDrawerMode::SearchInChat {
             self.handle_toggle_right_drawer(RightDrawerMode::SearchInChat);
@@ -1685,7 +1705,6 @@ impl AppState {
             self.with_chat_window(|win| win.switch_chat(Some(chat_id.clone())));
             self.show_warm_chat(&chat_id);
             self.restore_draft(&chat_id);
-            self.composer_mode = ComposerMode::Normal;
             self.popup = Popup::None;
             self.confirm = None;
             self.reset_timeline_for_new_chat();
@@ -1714,6 +1733,7 @@ impl AppState {
         if let Some(store) = &self.demo_store {
             let (page, has_more) = store.initial_page(&chat_id);
             let details = store.details_by_chat.get(&chat_id).cloned();
+            self.check_ordinary_reply_rows(&chat_id, &page);
             self.with_chat_window(|win| {
                 win.load_page(&chat_id, page, has_more, false);
             });
@@ -1776,6 +1796,7 @@ impl AppState {
                 return;
             };
             let (older, has_more) = store.older_page(&chat_id, &oldest, OLDER_HISTORY_PAGE_SIZE);
+            self.check_ordinary_reply_rows(&chat_id, &older);
             self.with_chat_window(|win| {
                 win.load_page(&chat_id, older, has_more, true);
             });
@@ -1848,10 +1869,12 @@ impl AppState {
             return;
         }
 
-        let reply_to = match std::mem::take(&mut self.composer_mode) {
-            ComposerMode::ReplyingTo(quoted) => Some(quoted),
+        let reply_to = match &self.composer_mode {
+            ComposerMode::ReplyingTo(quoted) => Some(quoted.clone()),
+            ComposerMode::ReplyUnavailable => return,
             ComposerMode::Normal => None,
         };
+        self.composer_mode = ComposerMode::Normal;
         self.composer.clear();
         self.keep_draft();
         self.popup = Popup::None;
@@ -1979,6 +2002,9 @@ impl AppState {
             .find(|m| m.id == message_id)
             .map(|m| (Arc::clone(&m.sender_jid), m.from_me));
 
+        if target_meta.is_some() {
+            self.invalidate_ordinary_reply(&chat_id, |quote| quote.message_id == message_id);
+        }
         self.stop_mini_voice_in(&chat_id, Some(&message_id));
         self.with_chat_window(|win| {
             win.patch_revoke(&chat_id, message_id.as_ref());
@@ -2022,6 +2048,7 @@ impl AppState {
             return;
         };
 
+        self.invalidate_ordinary_reply(&chat_id, |quote| quote.message_id == message_id);
         self.stop_mini_voice_in(&chat_id, Some(&message_id));
         self.with_chat_window(|win| {
             win.remove_message(&chat_id, message_id.as_ref());
@@ -2607,6 +2634,7 @@ impl AppState {
     }
 
     fn handle_clear_chat(&mut self, chat_id: ChatId) {
+        self.invalidate_ordinary_reply(&chat_id, |_| true);
         self.stop_mini_voice_in(&chat_id, None);
         if self.active_chat_id.as_ref() == Some(&chat_id) {
             self.with_chat_window(ChatWindow::clear);
@@ -2814,6 +2842,7 @@ impl AppState {
     fn handle_logout(&mut self) {
         self.notifier.invalidate_send_tones();
         self.handle_close_active_chat();
+        self.clear_reply_drafts();
         self.stop_playback();
         self.played_notes.clear();
         self.resume_positions.clear();
@@ -2930,6 +2959,7 @@ impl AppState {
                     self.account.forget_block_observations();
                 }
                 self.update_blocked_session(&auth);
+                self.reply_drafts_auth_changed(&auth);
                 self.auth = auth;
                 if matches!(self.auth, AuthState::Connected { .. })
                     && (became_connected
@@ -3070,6 +3100,7 @@ impl AppState {
             }
             BackendEvent::MessagesPreloaded(pages) => {
                 for page in pages {
+                    self.check_ordinary_reply_rows(&page.chat_id, &page.messages);
                     self.keep_warm(page.chat_id, page.messages, page.has_more_local);
                 }
             }
@@ -3079,6 +3110,7 @@ impl AppState {
                 has_more_local,
                 prepend,
             } => {
+                self.check_ordinary_reply_rows(&chat_id, &messages);
                 if !prepend {
                     self.keep_warm(chat_id.clone(), messages.clone(), has_more_local);
                 }
@@ -3103,6 +3135,7 @@ impl AppState {
             BackendEvent::MessageUpserted(msg) => {
                 let incoming = *msg;
                 let chat_id = incoming.chat_id.clone();
+                self.check_ordinary_reply_rows(&chat_id, std::slice::from_ref(&incoming));
                 self.mini_voice_did_replace(&chat_id, &incoming.id, &incoming.content);
                 let is_active = self.active_chat_id.as_ref() == Some(&chat_id);
                 let (preview, badge) = summarize_message_content(&incoming.content);
@@ -3250,6 +3283,7 @@ impl AppState {
                 chat_id,
                 message_id,
             } => {
+                self.invalidate_ordinary_reply(&chat_id, |quote| quote.message_id == message_id);
                 self.stop_mini_voice_in(&chat_id, Some(&message_id));
                 self.with_chat_window(|win| {
                     win.patch_revoke(&chat_id, message_id.as_ref());

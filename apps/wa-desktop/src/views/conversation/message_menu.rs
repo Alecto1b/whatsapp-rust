@@ -587,6 +587,144 @@ mod tests {
     }
 
     #[test]
+    fn a_revoked_ordinary_reply_waits_for_explicit_cancel_and_send() {
+        use crate::model::BackendEvent;
+        use crate::state::demo_seed::CHAT_MAYA;
+
+        const BODY: &str = "Keep these words when the source disappears";
+        let group = ChatId::from(CHAT_RUST_CORE);
+        let other = ChatId::from(CHAT_MAYA);
+        let matches_body = |row: &UiMessage| {
+            row.from_me && matches!(&row.content, MessageContent::Text(body) if body == BODY)
+        };
+
+        for parked in [false, true] {
+            let mut state = demo_state_with("ordinary-reply-revoked", ThemeMode::Dark, true);
+            let _ = state.update(Message::SelectChat(group.clone()));
+            let _ = state.update(Message::LoadOlderMessages);
+            let source = state
+                .messages
+                .iter()
+                .find(|row| row.id.as_ref() == "rc-old-01")
+                .expect("older fixture");
+            let quote = build_quoted_message(source);
+            let id = Arc::clone(&quote.message_id);
+            let _ = state.update(Message::StartReply(quote));
+            state.type_draft(BODY);
+            if parked {
+                let _ = state.update(Message::SelectChat(other.clone()));
+            }
+            let _ = state.update(Message::BackendEvent(Box::new(
+                BackendEvent::MessageRevoked {
+                    chat_id: group.clone(),
+                    message_id: id,
+                },
+            )));
+            if !parked {
+                let _ = state.update(Message::SelectChat(other.clone()));
+            }
+            assert!(state.composer.is_empty());
+            assert!(!state.messages.iter().any(matches_body));
+            let _ = state.update(Message::SelectChat(group.clone()));
+            assert_eq!(state.composer.text(), BODY);
+            assert!(!state.messages.iter().any(matches_body));
+
+            let _ = state.update(Message::SendComposerMessage);
+            assert_eq!(
+                state.composer.text(),
+                BODY,
+                "must not send an unquoted fallback"
+            );
+            assert!(!state.messages.iter().any(matches_body));
+            let _ = state.update(Message::CancelComposerMode);
+            assert_eq!(state.composer.text(), BODY);
+            assert!(!state.messages.iter().any(matches_body));
+            let _ = state.update(Message::SendComposerMessage);
+            let mut sent = state.messages.iter().filter(|row| matches_body(row));
+            let only = sent
+                .next()
+                .expect("one explicit unquoted send after cancel");
+            assert_eq!(only.chat_id, group);
+            assert!(only.quoted.is_none());
+            assert!(sent.next().is_none());
+        }
+    }
+
+    #[test]
+    fn replacing_the_owner_drops_active_and_parked_ordinary_reply_bodies() {
+        use crate::backend::test_support::temp_dir;
+        use crate::model::{AppConfig, AuthState, BackendEvent, ComposerMode, DemoMode};
+        use crate::state::demo_seed::CHAT_MAYA;
+
+        for (parked, reconnect) in [(false, false), (true, false), (false, true)] {
+            let dir = temp_dir("ordinary-reply-owner");
+            // Drive the demo's directly populated initial chat, before any previous auth event
+            // or chat switch has had an opportunity to register the owner.
+            let (mut state, _) = AppState::boot(AppConfig {
+                data_dir: dir.join("data"),
+                cache_dir: dir.join("cache"),
+                demo_mode: DemoMode::DemoChats,
+                initial_theme: ThemeMode::Dark,
+                phone_pair: None,
+            });
+            let original = state.active_chat_id.clone().expect("open demo chat");
+            let other = ChatId::from(CHAT_MAYA);
+            assert_ne!(original, other);
+            let row = state
+                .messages
+                .iter()
+                .find(|row| matches!(row.content, MessageContent::Text(_)))
+                .expect("text fixture");
+            let _ = state.update(Message::StartReply(build_quoted_message(row)));
+            state.type_draft("For the previous owner only");
+            if parked {
+                let _ = state.update(Message::SelectChat(other));
+            }
+            let changed = |auth| Message::BackendEvent(Box::new(BackendEvent::AuthChanged(auth)));
+            if reconnect {
+                let _ = state.update(changed(AuthState::Disconnected {
+                    reason: "demo connection lost".into(),
+                }));
+            }
+            let _ = state.update(changed(AuthState::Connected {
+                self_jid: Arc::from("second@example.test"),
+                self_name: "Different demo owner".into(),
+                self_about: String::new(),
+            }));
+            let _ = state.update(Message::SelectChat(original));
+            assert!(state.composer.is_empty());
+            assert_eq!(state.composer_mode, ComposerMode::Normal);
+        }
+    }
+
+    #[test]
+    fn a_late_ordinary_group_reply_does_not_retarget_existing_direct_chat_text() {
+        use crate::model::ComposerMode;
+        use crate::state::demo_seed::CHAT_MAYA;
+
+        const BODY: &str = "A separate direct message";
+        let mut state = demo_state_with("ordinary-reply-wrong-chat", ThemeMode::Dark, true);
+        let direct = ChatId::from(CHAT_MAYA);
+        let group = ChatId::from(CHAT_RUST_CORE);
+        let _ = state.update(Message::SelectChat(group));
+        let row = state
+            .messages
+            .iter()
+            .find(|row| matches!(row.content, MessageContent::Text(_)))
+            .expect("group text");
+        let delayed = Message::StartReply(build_quoted_message(row));
+        let _ = state.update(Message::SelectChat(direct.clone()));
+        state.type_draft(BODY);
+        let _ = state.update(delayed);
+        assert_eq!(state.active_chat_id.as_ref(), Some(&direct));
+        assert_eq!(state.composer_mode, ComposerMode::Normal);
+        assert_eq!(state.composer.text(), BODY);
+        assert!(!state.messages.iter().any(|row| {
+            row.from_me && matches!(&row.content, MessageContent::Text(body) if body == BODY)
+        }));
+    }
+
+    #[test]
     fn only_someone_elses_group_message_can_be_answered_privately() {
         assert!(offers_private_reply(CHAT_RUST_CORE, false));
         assert!(!offers_private_reply(CHAT_RUST_CORE, true));
