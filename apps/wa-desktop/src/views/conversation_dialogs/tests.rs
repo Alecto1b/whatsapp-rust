@@ -897,3 +897,112 @@ fn first_contact_picker_enter_reviews_without_sending_the_demo_card() {
     assert!(ui.find(review_name).is_ok(), "review the selected card");
     assert!(ui.find(iced::widget::Id::new(CONTACT_SEARCH_ID)).is_err());
 }
+
+#[test]
+fn contact_review_keeps_enter_away_from_the_retained_root_composer() {
+    use crate::state::COMPOSER_ID;
+    use crate::state::compose::{CONTACT_SEARCH_ID, DemoContactStage};
+    use crate::theme::UI_FONT;
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::renderer::Headless;
+    use iced::widget::Id;
+    use iced::{Pixels, Renderer, Size, Theme, mouse};
+    use iced_test::core::{
+        clipboard,
+        widget::operation::{self, Operation, Outcome, focusable},
+    };
+    use iced_test::runtime::{Action, UserInterface, task, user_interface};
+
+    type Ui<'a> = UserInterface<'a, Message, Theme, Renderer>;
+    fn enter(ui: &mut Ui<'_>, renderer: &mut Renderer) -> Vec<Message> {
+        let mut out = Vec::new();
+        let _ = ui.update(
+            &press(Named::Enter, Modifiers::empty()),
+            mouse::Cursor::Unavailable,
+            renderer,
+            &mut clipboard::Null,
+            &mut out,
+        );
+        out
+    }
+    // None: not mounted; Some(false): still in the root but blurred.
+    fn focus(ui: &mut Ui<'_>, renderer: &Renderer, id: &'static str) -> Option<bool> {
+        let mut query = focusable::is_focused(Id::new(id));
+        ui.operate(renderer, &mut operation::black_box(&mut query));
+        match query.finish() {
+            Outcome::Some(value) => Some(value),
+            Outcome::None => None,
+            Outcome::Chain(_) => panic!("a per-widget focus query must finish immediately"),
+        }
+    }
+
+    let mut state = demo_state("root-contact-enter");
+    let size = Size::new(1200.0, 800.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    state.account.chats.enter_is_send = true;
+    let draft = "Unsent draft in the chat";
+    state.type_draft(draft);
+    let before = state.messages.len();
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia"))).unwrap();
+    let mut ui = UserInterface::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus(Id::new(COMPOSER_ID)));
+    assert_eq!(focus(&mut ui, &renderer, COMPOSER_ID), Some(true));
+    assert!(matches!(
+        enter(&mut ui, &mut renderer).as_slice(),
+        [Message::SendComposerMessage]
+    ));
+    // Do not reduce the positive control. Carry the *same* tree cache into the modal.
+    let cache = ui.into_cache();
+
+    let opening = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        ChatId::from(CHAT_OWEN),
+    )));
+    let mut ui = UserInterface::build(crate::views::root(&state), size, cache, &mut renderer);
+    let mut effects = task::into_stream(opening).expect("search focus");
+    block_on(async {
+        while let Some(action) = effects.next().await {
+            let Action::Widget(mut op) = action else {
+                panic!("unexpected opener action");
+            };
+            loop {
+                ui.operate(&renderer, op.as_mut());
+                let Outcome::Chain(next) = op.finish() else {
+                    break;
+                };
+                op = next;
+            }
+        }
+    });
+    assert_eq!(focus(&mut ui, &renderer, CONTACT_SEARCH_ID), Some(true));
+    assert_eq!(focus(&mut ui, &renderer, COMPOSER_ID), Some(false));
+    let mut out = enter(&mut ui, &mut renderer);
+    assert!(matches!(
+        out.as_slice(),
+        [Message::Compose(ComposeAction::ReviewDemoContacts(_))]
+    ));
+    let cache = ui.into_cache();
+    let _ = state.update(out.pop().unwrap());
+    assert!(
+        matches!(state.drafts.contacts.as_ref().and_then(|p| p.demo_stage.as_ref()),
+        Some(DemoContactStage::Review { cards, .. }) if cards.len() == 1 && cards[0].0.as_str() == CHAT_OWEN)
+    );
+
+    let mut ui = UserInterface::build(crate::views::root(&state), size, cache, &mut renderer);
+    assert_eq!(focus(&mut ui, &renderer, CONTACT_SEARCH_ID), None);
+    assert_eq!(focus(&mut ui, &renderer, COMPOSER_ID), Some(false));
+    for _ in 0..2 {
+        assert!(
+            enter(&mut ui, &mut renderer).is_empty(),
+            "review Enter emitted an action"
+        );
+    }
+    drop(ui);
+    assert_eq!(state.messages.len(), before);
+    assert_eq!(state.composer.text(), draft);
+}
