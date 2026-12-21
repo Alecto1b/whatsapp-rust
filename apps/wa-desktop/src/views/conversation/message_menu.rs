@@ -542,6 +542,51 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_reply_to_an_older_page_survives_switch_and_explicit_send() {
+        use crate::state::demo_seed::CHAT_MAYA;
+        const BODY: &str = "Reply specifically to the older fixture";
+        const TARGET: &str = "rc-old-01";
+        let group = ChatId::from(CHAT_RUST_CORE);
+        let mut state = demo_state_with("ordinary-reply-older-page", ThemeMode::Dark, true);
+        let _ = state.update(Message::SelectChat(group.clone()));
+        assert!(state.has_more_local_messages);
+        assert!(state.messages.iter().all(|row| row.id.as_ref() != TARGET));
+
+        let _ = state.update(Message::LoadOlderMessages);
+        let source = state
+            .messages
+            .iter()
+            .find(|row| row.id.as_ref() == TARGET)
+            .unwrap();
+        assert!(!source.from_me);
+        let quote = build_quoted_message(source);
+        assert_eq!(quote.origin_chat.as_ref(), Some(&group));
+        assert_eq!(quote.sender_jid.as_ref(), Some(&source.sender_jid));
+        let _ = state.update(Message::StartReply(quote.clone()));
+        state.type_draft(BODY);
+
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        assert!(state.composer.text().is_empty());
+        let _ = state.update(Message::SelectChat(group.clone()));
+        assert!(state.has_more_local_messages);
+        assert!(state.messages.iter().all(|row| row.id.as_ref() != TARGET));
+        assert_eq!(state.composer.text(), BODY);
+        let matches_body = |row: &UiMessage| {
+            row.from_me && matches!(&row.content, MessageContent::Text(body) if body == BODY)
+        };
+        assert!(!state.messages.iter().any(matches_body));
+
+        let _ = state.update(Message::SendComposerMessage);
+        let mut sent = state.messages.iter().filter(|row| {
+            row.from_me && matches!(&row.content, MessageContent::Text(body) if body == BODY)
+        });
+        let only = sent.next().expect("one explicit demo send");
+        assert!(sent.next().is_none());
+        assert_eq!(only.chat_id, group);
+        assert_eq!(only.quoted.as_ref(), Some(&quote));
+    }
+
+    #[test]
     fn only_someone_elses_group_message_can_be_answered_privately() {
         assert!(offers_private_reply(CHAT_RUST_CORE, false));
         assert!(!offers_private_reply(CHAT_RUST_CORE, true));
