@@ -431,6 +431,115 @@ mod tests {
         state.tray_model().window_visible
     }
 
+    const FIXTURE_PRIVATE: &str = "fictional private draft already on disk";
+    const FIXTURE_ORDINARY: &str = "fictional ordinary draft control";
+
+    fn assert_fixture_drafts(dir: &std::path::Path, private: Option<&str>) {
+        use crate::state::demo_seed::CHAT_OWEN;
+        use crate::state::drafts::ChatDrafts;
+
+        let disk = ChatDrafts::load(dir);
+        assert_eq!(disk.get(&ChatId::from(CHAT_MAYA)), private);
+        assert_eq!(disk.get(&ChatId::from(CHAT_OWEN)), Some(FIXTURE_ORDINARY));
+    }
+
+    fn pending_fixture_scrub(label: &str) -> (AppState, PathBuf, PathBuf) {
+        use crate::model::QuotedMessage;
+        use crate::state::demo_seed::{CHAT_OWEN, CHAT_RUST_CORE};
+
+        let dir = temp_dir(label);
+        let mut state = launch(dir.clone(), false);
+        let _ = update(&mut state, Message::SelectChat(ChatId::from(CHAT_OWEN)));
+        state.type_draft(FIXTURE_ORDINARY);
+        let _ = update(&mut state, Message::SelectChat(ChatId::from(CHAT_MAYA)));
+        state.type_draft(FIXTURE_PRIVATE);
+        // The fixture still has only demo data and no backend; enable just the save path.
+        state.config.demo_mode = DemoMode::Live;
+        state.save_drafts_now();
+        assert_fixture_drafts(&dir, Some(FIXTURE_PRIVATE));
+
+        let _ = state.reply_privately(QuotedMessage {
+            message_id: "fictional-group-message".into(),
+            sender_name: "Fixture contact".into(),
+            sender_color_idx: 0,
+            preview: "Fictional group message".into(),
+            media_badge: None,
+            sender_jid: Some(CHAT_MAYA.into()),
+            origin_chat: Some(ChatId::from(CHAT_RUST_CORE)),
+        });
+        assert_eq!(state.composer.text(), FIXTURE_PRIVATE);
+        assert!(state.pending_private_scrub_generation.is_some());
+
+        // Block only the fixture temp JSON write; no live storage is touched.
+        let blocked = dir.join("drafts.json.part");
+        std::fs::create_dir(&blocked).expect("fixture fault");
+        state.save_drafts_now();
+        assert!(state.pending_private_scrub_generation.is_some());
+        assert!(!state.drafts_dirty);
+        assert_fixture_drafts(&dir, Some(FIXTURE_PRIVATE));
+        (state, dir, blocked)
+    }
+
+    #[test]
+    fn window_close_hides_without_scrub_retry_but_tray_quit_retries() {
+        let (mut state, dir, blocked) = pending_fixture_scrub("desktop-scrub-hide");
+        std::fs::remove_dir(blocked).expect("restore fixture writes");
+        act(
+            &mut state,
+            DesktopAction::Tray(TrayEvent::HostAvailable(true)),
+        );
+        let id = state.desktop.window.expect("fixture window");
+        let generation = state.draft_generation;
+        act(
+            &mut state,
+            DesktopAction::Window(id, WindowChange::CloseRequested),
+        );
+        assert!(!visible(&state));
+        assert_eq!(state.draft_generation, generation);
+        assert!(state.pending_private_scrub_generation.is_some());
+        assert_fixture_drafts(&dir, Some(FIXTURE_PRIVATE));
+
+        act(&mut state, DesktopAction::Tray(TrayEvent::Quit));
+        assert_eq!(state.draft_generation, generation + 1);
+        assert_eq!(state.pending_private_scrub_generation, None);
+        assert_fixture_drafts(&dir, None);
+    }
+
+    #[test]
+    fn window_close_without_tray_retries_like_quit() {
+        let (mut state, dir, blocked) = pending_fixture_scrub("desktop-scrub-close");
+        std::fs::remove_dir(blocked).expect("restore fixture writes");
+        act(
+            &mut state,
+            DesktopAction::Tray(TrayEvent::HostAvailable(false)),
+        );
+        let id = state.desktop.window.expect("fixture window");
+        let generation = state.draft_generation;
+        act(
+            &mut state,
+            DesktopAction::Window(id, WindowChange::CloseRequested),
+        );
+        assert_eq!(state.draft_generation, generation + 1);
+        assert_eq!(state.pending_private_scrub_generation, None);
+        assert_fixture_drafts(&dir, None);
+    }
+
+    #[test]
+    fn explicit_quit_with_persistent_fixture_fault_does_not_ack_scrub() {
+        let (mut state, dir, blocked) = pending_fixture_scrub("desktop-scrub-fault");
+        let generation = state.draft_generation;
+        let committed = *state.drafts_written.lock().expect("fixture ACK");
+        press(&mut state, WindowShortcut::Quit);
+        assert_eq!(state.draft_generation, generation + 1);
+        assert_eq!(
+            *state.drafts_written.lock().expect("fixture ACK"),
+            committed
+        );
+        assert!(state.pending_private_scrub_generation.is_some());
+        assert_fixture_drafts(&dir, Some(FIXTURE_PRIVATE));
+        std::fs::remove_dir(blocked).expect("remove fixture fault");
+    }
+
     #[test]
     fn closing_hides_into_the_tray_and_the_tray_or_a_notification_brings_it_back() {
         let dir = temp_dir("desktop_hide");

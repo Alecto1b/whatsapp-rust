@@ -611,3 +611,88 @@ fn cached_chat_cannot_start_a_private_reply_before_the_first_owner_connects() {
         assert_eq!(state.composer_mode, ComposerMode::ReplyingTo(quote));
     }
 }
+
+#[test]
+fn bounded_pages_restore_ordinary_quote_unless_the_owning_page_matches_a_revoked_row() {
+    use crate::model::{BackendEvent, MessageContent};
+
+    const TARGET: &str = "rc-old-01";
+    const BODY: &str = "Fictional reply to the older page";
+    let group = ChatId::from(CHAT_RUST_CORE);
+    let other = ChatId::from(CHAT_MAYA);
+
+    for owning_page_revoked in [false, true] {
+        let mut state = demo_state_with("ordinary-quote-cold-page", ThemeMode::Dark, true);
+        let _ = state.update(Message::SelectChat(group.clone()));
+        let recent_page = state.messages.clone();
+        assert!(!recent_page.is_empty());
+        assert!(recent_page.iter().all(|row| row.id.as_ref() != TARGET));
+        let _ = state.update(Message::LoadOlderMessages);
+        let old = state
+            .messages
+            .iter()
+            .find(|row| row.id.as_ref() == TARGET)
+            .expect("older synthetic group row")
+            .clone();
+        let quote = quote_of(&old);
+        let _ = state.update(Message::StartReply(quote.clone()));
+        state.type_draft(BODY);
+
+        // No real backend, account, or network: just supply pages and inspect commands.
+        let dir = temp_dir("ordinary-quote-cold-page-commands");
+        let (backend, commands) = BackendHandle::with_command_receiver(&dir).expect("fixture");
+        state.backend = Some(backend);
+        state.demo_store = None;
+        let loaded = |chat_id, messages| {
+            Message::BackendEvent(Box::new(BackendEvent::MessagesLoaded {
+                chat_id,
+                messages,
+                has_more_local: true,
+                prepend: false,
+            }))
+        };
+
+        let _ = state.update(Message::SelectChat(other.clone()));
+        assert!(state.composer.is_empty());
+        let foreign = UiMessage {
+            chat_id: other.clone(),
+            content: MessageContent::Revoked,
+            ..old.clone()
+        };
+        let _ = state.update(loaded(other.clone(), vec![foreign]));
+        assert!(state.messages.iter().any(|row| {
+            row.chat_id == other
+                && row.id.as_ref() == TARGET
+                && matches!(row.content, MessageContent::Revoked)
+        }));
+
+        // An owning-chat page may merely omit the old target, or carry positive
+        // revocation evidence while the draft is parked. Don't depend on a warm hit.
+        let mut parked_page = recent_page.clone();
+        if owning_page_revoked {
+            parked_page.push(UiMessage {
+                content: MessageContent::Revoked,
+                ..old
+            });
+        }
+        let _ = state.update(loaded(group.clone(), parked_page));
+        state.warm.remove(&group);
+        let _ = state.update(Message::SelectChat(group.clone()));
+        assert!(state.messages.is_empty());
+        let _ = state.update(loaded(group.clone(), recent_page));
+        assert!(state.has_more_local_messages);
+        assert!(state.messages.iter().all(|row| row.id.as_ref() != TARGET));
+        assert_eq!(state.composer.text(), BODY);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, BackendCommand::SendText { .. }))
+        );
+
+        let expected = if owning_page_revoked {
+            ComposerMode::ReplyUnavailable
+        } else {
+            ComposerMode::ReplyingTo(quote)
+        };
+        assert_eq!(state.composer_mode, expected);
+    }
+}
