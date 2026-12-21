@@ -9,6 +9,7 @@ use crate::model::{ChatId, MediaKind, MediaQuality, NavTab, Popup, SendAs};
 use iced::Task;
 use iced::widget::image;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// WA Web offers HD only when the longest side reaches this.
 pub const HD_MIN_SIDE: u32 = 2560;
@@ -51,7 +52,9 @@ pub struct AttachPreview {
     pub items: Vec<PreviewItem>,
     pub selected: usize,
     pub prompt: Option<PreviewPrompt>,
-    adding: bool,
+    // The in-flight picker owns a clone, so its identity cannot be reused by
+    // another request even if this chat's preview is removed and replaced.
+    pending_add: Option<Arc<()>>,
 }
 
 impl AttachPreview {
@@ -69,6 +72,7 @@ pub enum PreviewAction {
     },
     Added {
         chat_id: ChatId,
+        request: Arc<()>,
         items: Vec<PreviewItem>,
     },
     Select(usize),
@@ -210,10 +214,19 @@ impl AppState {
                 }
                 return Task::none();
             }
-            PreviewAction::Added { chat_id, items } => {
+            PreviewAction::Added {
+                chat_id,
+                request,
+                items,
+            } => {
                 let quality = self.upload_quality();
-                if let Some(preview) = self.attach_previews.get_mut(&chat_id) {
-                    preview.adding = false;
+                if let Some(preview) = self.attach_previews.get_mut(&chat_id)
+                    && preview
+                        .pending_add
+                        .as_ref()
+                        .is_some_and(|pending| Arc::ptr_eq(pending, &request))
+                {
+                    preview.pending_add = None;
                     append(preview, items, quality);
                 }
                 return Task::none();
@@ -239,16 +252,18 @@ impl AppState {
         }
         match action {
             PreviewAction::AddMore => {
-                if preview.adding {
+                if preview.pending_add.is_some() {
                     return Task::none();
                 }
-                preview.adding = true;
+                let request = Arc::new(());
+                preview.pending_add = Some(Arc::clone(&request));
                 let send_as = preview.send_as;
                 return Task::perform(
                     async move { load_items(super::pick_attachments(send_as).await, send_as).await },
                     move |items| {
                         Message::AttachPreview(PreviewAction::Added {
                             chat_id: chat_id.clone(),
+                            request: Arc::clone(&request),
                             items,
                         })
                     },
@@ -281,7 +296,7 @@ impl AppState {
                 items: Vec::new(),
                 selected: 0,
                 prompt: None,
-                adding: false,
+                pending_add: None,
             });
         append(preview, items, quality);
     }
