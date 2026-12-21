@@ -122,7 +122,7 @@ fn demo_invite_link_copies_and_changes_after_a_confirmed_reset() {
     group(&mut state, GroupAction::OpenInvite);
     assert_eq!(state.right_drawer, RightDrawerMode::GroupInvite);
     let first = state.active_invite_link().cloned().expect("link");
-    assert!(first.starts_with("https://chat.whatsapp.com/"));
+    assert!(first.starts_with(super::DEMO_INVITE_PREFIX));
     assert!(shows(&state, &first));
 
     press(&mut state, "Copy link");
@@ -221,4 +221,320 @@ fn assert_renamed_group_subject_limit(corrected_len: usize) {
         }]
     );
     assert!(state.groups.editing.is_none());
+}
+
+const SHOW_DEMO_QR: &str = "Show demo QR code";
+const HIDE_DEMO_QR: &str = "Hide demo QR code";
+const INERT_DEMO_QR: &str = "Demo only. This code cannot be used to join.";
+
+fn offline_demo_invite(label: &str) -> AppState {
+    let mut state = rust_core_info(label);
+    state
+        .motion
+        .apply(crate::state::motion::MotionAction::SetReduced(true));
+    group(&mut state, GroupAction::OpenInvite);
+    assert_eq!(state.right_drawer, RightDrawerMode::GroupInvite);
+    state
+}
+
+fn pending_demo_qr_click(state: &AppState, visible: bool) -> GroupAction {
+    let (ticket, _) = state.demo_invite_qr_view().expect("eligible demo QR");
+    GroupAction::SetDemoInviteQr {
+        ticket: Arc::clone(ticket),
+        visible,
+    }
+}
+
+fn displayed_demo_qr(state: &AppState) -> Option<&str> {
+    state.demo_invite_qr_view().and_then(|(_, payload)| payload)
+}
+
+#[test]
+fn demo_invite_qr_renders_only_after_show_and_drops_stale_click_after_hide() {
+    let mut state = offline_demo_invite("demo-invite-qr-visible");
+    assert!(shows(&state, SHOW_DEMO_QR));
+    assert!(!shows(&state, INERT_DEMO_QR));
+    let replay = pending_demo_qr_click(&state, true);
+    press(&mut state, SHOW_DEMO_QR);
+    let expected = state.active_invite_link().unwrap().as_ref();
+    assert_eq!(displayed_demo_qr(&state), Some(expected));
+    assert!(shows(&state, INERT_DEMO_QR));
+    let mut simulator = iced_test::simulator(crate::views::root(&state));
+    simulator
+        .snapshot(&state.theme())
+        .expect("draw inert drawer QR");
+    drop(simulator);
+    press(&mut state, HIDE_DEMO_QR);
+    group(&mut state, replay);
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert!(!shows(&state, INERT_DEMO_QR));
+    assert!(state.backend.is_none());
+    assert!(state.toast_error.is_none());
+}
+
+#[test]
+fn demo_invite_qr_requires_a_fresh_click_after_link_replacement_and_drawer_exit() {
+    let mut state = offline_demo_invite("demo-invite-qr-link-context");
+    let stale_link = pending_demo_qr_click(&state, true);
+    let group_id = ChatId::from(CHAT_RUST_CORE);
+    // Replace only the in-memory demo response: no reset, clipboard or fetch command.
+    let replacement = super::demo_invite_link(&group_id, 99);
+    group_event(
+        &mut state,
+        GroupEvent::InviteLink {
+            chat_id: group_id,
+            link: Arc::clone(&replacement),
+            reset: false,
+        },
+    );
+    group(&mut state, stale_link);
+    assert_eq!(displayed_demo_qr(&state), None);
+    let stale_drawer = pending_demo_qr_click(&state, true);
+    let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+    group(&mut state, GroupAction::OpenInvite);
+    group(&mut state, stale_drawer);
+    assert_eq!(displayed_demo_qr(&state), None);
+    press(&mut state, SHOW_DEMO_QR);
+    assert_eq!(displayed_demo_qr(&state), Some(replacement.as_ref()));
+    let _ = state.update(Message::SelectChat(ChatId::from(
+        crate::state::demo_seed::CHAT_MAYA,
+    )));
+    assert!(state.demo_invite_qr_view().is_none());
+}
+
+#[test]
+fn demo_invite_qr_hides_on_admin_revoke_and_keeps_old_click_invalid_after_regrant() {
+    let mut state = offline_demo_invite("demo-invite-qr-admin");
+    let stale = pending_demo_qr_click(&state, true);
+    let set_role = |state: &mut AppState, is_admin| {
+        state.edit_demo_group(&ChatId::from(CHAT_RUST_CORE), |details| {
+            details
+                .participants
+                .iter_mut()
+                .find(|member| member.jid.as_ref() == crate::state::demo_seed::DEMO_SELF_JID)
+                .expect("demo owner")
+                .is_admin = is_admin;
+        });
+        group(state, GroupAction::CancelConfirm);
+    };
+    set_role(&mut state, false);
+    assert!(state.demo_invite_qr_view().is_none());
+    assert!(!shows(&state, INERT_DEMO_QR));
+    set_role(&mut state, true);
+    group(&mut state, stale);
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert!(shows(&state, SHOW_DEMO_QR));
+    press(&mut state, SHOW_DEMO_QR);
+    assert!(shows(&state, INERT_DEMO_QR));
+    set_role(&mut state, false);
+    assert!(!shows(&state, INERT_DEMO_QR));
+}
+
+#[test]
+fn demo_invite_qr_never_connects_when_mock_live_backend_is_present() {
+    let mut state = offline_demo_invite("demo-invite-qr-mock-backend");
+    let stale = pending_demo_qr_click(&state, true);
+    let commands = live(&mut state, "demo-invite-qr-mock-receiver");
+    controls(&mut state, true, false);
+    group(&mut state, stale);
+    assert!(state.demo_invite_qr_view().is_none());
+    assert!(!shows(&state, SHOW_DEMO_QR));
+    assert!(commands.is_empty());
+}
+
+fn min_qr_demo(label: &str) -> AppState {
+    let mut state = offline_demo_invite(label);
+    let size = crate::desktop::window_prefs::MIN_SIZE;
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    assert!(state.is_narrow_single_pane());
+    state
+}
+
+#[test]
+fn demo_invite_qr_narrow_keeps_the_drawer_and_escape_closes_only_the_top_layer() {
+    let mut state = min_qr_demo("demo-invite-qr-narrow-escape");
+    let size = crate::desktop::window_prefs::MIN_SIZE;
+    let messages: Vec<_> = {
+        let mut root = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::views::root(&state),
+        );
+        root.click(SHOW_DEMO_QR)
+            .expect("show is visible at the minimum viewport");
+        root.into_messages().collect()
+    };
+    let [Message::Groups(show @ GroupAction::SetDemoInviteQr { visible: true, .. })] =
+        messages.as_slice()
+    else {
+        panic!("one deliberate Show click should reveal the synthetic QR");
+    };
+    let _ = state.update(Message::Groups(show.clone()));
+    assert!(displayed_demo_qr(&state).is_some());
+    {
+        let mut root = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::views::root(&state),
+        );
+        assert!(
+            root.find(HIDE_DEMO_QR)
+                .expect("hide action")
+                .visible_bounds()
+                .is_some()
+        );
+        assert!(
+            root.find(INERT_DEMO_QR)
+                .expect("inert QR label")
+                .visible_bounds()
+                .is_some()
+        );
+        let _ = root
+            .snapshot(&state.theme())
+            .expect("draw narrow offline drawer");
+    }
+    let escape = || {
+        let [event] = crate::views::test_support::press(
+            iced::keyboard::key::Named::Escape,
+            iced::keyboard::Modifiers::empty(),
+        );
+        super::super::shortcuts::from_event(
+            event,
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+        .expect("regular Escape shortcut")
+    };
+    let _ = state.update(escape());
+    assert_eq!(state.right_drawer, RightDrawerMode::GroupInvite);
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_RUST_CORE)));
+    {
+        let mut root = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::views::root(&state),
+        );
+        assert!(
+            root.find("Copy link")
+                .expect("original drawer action")
+                .visible_bounds()
+                .is_some()
+        );
+        assert!(
+            root.find("Reset link")
+                .expect("original drawer action")
+                .visible_bounds()
+                .is_some()
+        );
+        assert!(
+            root.find(SHOW_DEMO_QR)
+                .expect("show again")
+                .visible_bounds()
+                .is_some()
+        );
+    }
+    let _ = state.update(escape());
+    assert_eq!(state.right_drawer, RightDrawerMode::Closed);
+    assert_eq!(state.active_chat_id, Some(ChatId::from(CHAT_RUST_CORE)));
+}
+
+#[test]
+fn demo_invite_qr_loses_scope_under_a_popup_or_different_route() {
+    use crate::model::{NavTab, Popup};
+    let mut state = min_qr_demo("demo-invite-qr-modal-scope");
+    let old = pending_demo_qr_click(&state, true);
+    let _ = state.update(Message::TogglePopup(Popup::AttachMenu));
+    assert!(state.demo_invite_qr_view().is_none());
+    let _ = state.update(Message::EscapePressed);
+    assert_eq!(state.right_drawer, RightDrawerMode::GroupInvite);
+    group(&mut state, old);
+    assert_eq!(displayed_demo_qr(&state), None);
+
+    let old = pending_demo_qr_click(&state, true);
+    let _ = state.update(Message::SelectNavTab(NavTab::Settings));
+    assert!(state.demo_invite_qr_view().is_none());
+    let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+    let _ = state.update(Message::SelectChat(ChatId::from(CHAT_RUST_CORE)));
+    group(&mut state, GroupAction::OpenInvite);
+    assert!(state.demo_invite_qr_view().is_some());
+    group(&mut state, old);
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert!(state.backend.is_none());
+}
+
+#[test]
+fn demo_invite_qr_reveal_clears_the_background_composer_focus() {
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::widget::operation::{Focusable, focusable};
+    use iced::widget::Id;
+    use iced_test::core::{clipboard, mouse, renderer::Headless};
+    use iced_test::runtime::{Action as Effect, UserInterface, task, user_interface};
+
+    struct ComposerFocus(Option<bool>);
+    impl Operation for ComposerFocus {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn focusable(&mut self, id: Option<&Id>, _: iced::Rectangle, state: &mut dyn Focusable) {
+            if id == Some(&Id::new(crate::state::COMPOSER_ID)) {
+                self.0 = Some(state.is_focused());
+            }
+        }
+    }
+
+    let mut state = min_qr_demo("demo-invite-qr-keyboard-focus");
+    state.type_draft("synthetic unsent draft");
+    let intent = pending_demo_qr_click(&state, true);
+    let mut effects =
+        task::into_stream(state.update(Message::Groups(intent))).expect("clear focus task");
+    let Some(Effect::Widget(mut operation)) = block_on(effects.next()) else {
+        panic!("Show must schedule one focus-clearing widget operation");
+    };
+    drop(effects);
+    let prefs = iced::Settings::default();
+    let backend = std::env::var("ICED_TEST_BACKEND").ok();
+    let mut renderer = block_on(<iced::Renderer as Headless>::new(
+        prefs.default_font,
+        prefs.default_text_size,
+        backend.as_deref(),
+    ))
+    .expect("headless renderer");
+    let mut root = UserInterface::build(
+        crate::views::root(&state),
+        crate::desktop::window_prefs::MIN_SIZE,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    root.operate(
+        &renderer,
+        &mut focusable::focus(Id::new(crate::state::COMPOSER_ID)),
+    );
+    let mut before = ComposerFocus(None);
+    root.operate(&renderer, &mut before);
+    assert_eq!(before.0, Some(true));
+    root.operate(&renderer, operation.as_mut());
+    let mut after = ComposerFocus(None);
+    root.operate(&renderer, &mut after);
+    assert_eq!(after.0, Some(false));
+
+    let events = crate::views::test_support::press(
+        iced::keyboard::key::Named::Enter,
+        iced::keyboard::Modifiers::empty(),
+    );
+    let mut messages = Vec::new();
+    let _ = root.update(
+        &events,
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|m| !matches!(m, Message::SendComposerMessage))
+    );
 }
