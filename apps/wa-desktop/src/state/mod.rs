@@ -10,6 +10,9 @@ pub mod chats;
 pub mod compose;
 pub mod compose_access;
 mod demo_actions;
+mod demo_delete;
+mod demo_delete_keys;
+pub(crate) use demo_delete::DemoDeleteOffer;
 pub mod demo_seed;
 pub mod desktop;
 mod drafts;
@@ -234,6 +237,9 @@ pub enum Message {
     SendReaction { message_id: Arc<str>, emoji: String },
     RevokeMessage(Arc<str>),
     DeleteMessageForMe(Arc<str>),
+    BeginDemoDelete(Arc<()>),
+    UndoDemoDelete(Arc<()>),
+    DemoDeleteDue(Arc<()>),
     ToggleStarMessage(Arc<str>),
     DownloadMedia(Arc<str>),
     TogglePlayback(Arc<str>),
@@ -412,6 +418,7 @@ pub struct AppState {
     drafts_written: Arc<std::sync::Mutex<u64>>,
     alerted_chats: HashMap<ChatId, ChatSummary>,
     demo_store: Option<DemoStore>,
+    demo_delete: demo_delete::DemoDelete,
     warm: preload::WarmChats,
     backend_session_id: u64,
     next_temp_id: u64,
@@ -638,6 +645,7 @@ impl AppState {
             memory_stats: baseline_memory_stats(0, 0),
             toast_error,
             demo_store: None,
+            demo_delete: demo_delete::DemoDelete::default(),
             warm: preload::WarmChats::new(),
             backend_session_id: 1,
             next_temp_id: u64::try_from(wacore::time::now_millis()).unwrap_or(1),
@@ -947,6 +955,7 @@ impl AppState {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let old_rate_view = self.playback_rate_view();
         let task = self.handle_message(message);
+        self.reconcile_demo_delete();
         if old_rate_view != self.playback_rate_view() {
             self.rotate_playback_rate_claim();
         }
@@ -1020,6 +1029,7 @@ impl AppState {
                 } else {
                     popup
                 };
+                self.refresh_demo_delete_offer();
                 self.emoji_query.clear();
                 self.on_popup_opened();
                 if self.popup == Popup::EmojiPanel {
@@ -1029,6 +1039,9 @@ impl AppState {
             }
             Message::ClosePopup => self.popup = Popup::None,
             Message::PopupAction(action) => {
+                if let Message::BeginDemoDelete(token) = action.as_ref() {
+                    return self.begin_demo_delete(token);
+                }
                 self.popup = Popup::None;
                 return self.update(*action);
             }
@@ -1106,6 +1119,9 @@ impl AppState {
             Message::DeleteMessageForMe(message_id) => {
                 self.handle_delete_message_for_me(message_id)
             }
+            Message::BeginDemoDelete(_) => {}
+            Message::UndoDemoDelete(ticket) => self.undo_demo_delete(&ticket),
+            Message::DemoDeleteDue(ticket) => return self.demo_delete_due(&ticket),
             Message::ToggleStarMessage(message_id) => self.handle_toggle_star_message(message_id),
             Message::DownloadMedia(message_id) => {
                 if let Some(chat_id) = self.active_chat_id.clone() {
@@ -1279,6 +1295,7 @@ impl AppState {
         }
         subs.push(self.status_expiry_subscription());
         subs.push(iced::event::listen_with(shortcuts::from_event));
+        subs.push(demo_delete_keys::subscription(self));
         if self.new_contact_field_navigation() {
             subs.push(iced::event::listen_with(chats::contact_tab_event));
         }
@@ -1909,6 +1926,9 @@ impl AppState {
                 .push(ui_msg);
         }
 
+        if reply_to.is_none() {
+            self.remember_demo_text(&msg_id);
+        }
         self.list_unlisted_chat(&chat_id);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_message_preview = if chat.is_group {
