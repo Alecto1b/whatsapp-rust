@@ -371,6 +371,9 @@ pub struct AppState {
     pub channels: Vec<ChannelSummary>,
     pub communities: Vec<CommunitySummary>,
     pub starred_messages: Vec<StarredMessageItem>,
+    // Test-only lifetime of the Starred projection, independent of row equality.
+    #[cfg(test)]
+    starred_projection_epoch: Arc<()>,
     pub profile_name_draft: String,
     pub profile_about_draft: String,
     pub media_viewer: Option<media_viewer::MediaViewer>,
@@ -631,6 +634,8 @@ impl AppState {
             channels: Vec::new(),
             communities: Vec::new(),
             starred_messages: Vec::new(),
+            #[cfg(test)]
+            starred_projection_epoch: Arc::new(()),
             profile_name_draft: String::new(),
             profile_about_draft: String::new(),
             media_viewer: None,
@@ -684,6 +689,10 @@ impl AppState {
         self.statuses = dataset.statuses;
         self.channels = dataset.channels;
         self.communities = dataset.communities;
+        #[cfg(test)]
+        {
+            self.starred_projection_epoch = Arc::new(());
+        }
         self.starred_messages = dataset.starred_messages;
         self.active_details = dataset.initial_details;
         self.demo_store = Some(dataset.store);
@@ -1623,6 +1632,10 @@ impl AppState {
     fn handle_select_nav_tab(&mut self, tab: NavTab) {
         if tab != self.nav_tab {
             self.voice_sequence.disarm();
+        }
+        #[cfg(test)]
+        {
+            self.starred_projection_epoch = Arc::new(());
         }
         self.nav_tab = tab;
         self.popup = Popup::None;
@@ -2830,6 +2843,10 @@ impl AppState {
     }
 
     fn sync_demo_starred(&mut self) {
+        #[cfg(test)]
+        {
+            self.starred_projection_epoch = Arc::new(());
+        }
         if let Some(store) = &self.demo_store {
             self.starred_messages = store.collect_starred(&self.chats);
         }
@@ -3299,6 +3316,10 @@ impl AppState {
                 }
             }
             BackendEvent::StarredMessagesLoaded(items) => {
+                #[cfg(test)]
+                {
+                    self.starred_projection_epoch = Arc::new(());
+                }
                 self.starred_messages = items;
             }
             BackendEvent::StatusesLoaded(items) => {
@@ -3800,3 +3821,6 @@ mod tests {
 
 #[cfg(test)]
 mod parked_draft_order_tests;
+
+#[cfg(test)]
+mod starred_offchat_tests;
