@@ -58,6 +58,19 @@ impl AppState {
         message_id: &str,
         content: &MessageContent,
     ) {
+        if matches!(
+            content,
+            MessageContent::Revoked | MessageContent::Withheld(_)
+        ) {
+            self.invalidate_ordinary_reply(chat_id, |quote| {
+                quote.message_id.as_ref() == message_id
+            });
+        } else {
+            self.update_ordinary_quote(chat_id, message_id, |quote| {
+                (quote.preview, quote.media_badge) =
+                    crate::views::conversation::quote_content_preview(content);
+            });
+        }
         self.mini_voice_did_replace(chat_id, message_id, content);
         let patched = self
             .messages
@@ -76,7 +89,14 @@ impl AppState {
         }
     }
 
+    pub(super) fn refresh_ordinary_edit(&mut self, chat_id: &ChatId, message_id: &str, text: &str) {
+        self.update_ordinary_quote(chat_id, message_id, |quote| {
+            quote.preview = crate::views::conversation::truncate_preview(text, 96);
+        });
+    }
+
     pub(super) fn apply_edit(&mut self, chat_id: ChatId, message_id: Arc<str>, text: String) {
+        self.refresh_ordinary_edit(&chat_id, &message_id, &text);
         self.with_chat_window(|win| {
             win.patch_edit(&chat_id, message_id.as_ref(), text.clone());
         });
