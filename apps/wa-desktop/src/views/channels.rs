@@ -371,6 +371,43 @@ mod tests {
     }
 
     #[test]
+    fn demo_membership_is_unique_per_invite_and_stable_across_link_forms() {
+        fn find(state: &mut AppState, invite: &str) {
+            let _ = state.update(Message::Updates(UpdatesAction::ChannelInviteChanged(
+                invite.into(),
+            )));
+            press(state, "Find");
+        }
+
+        let (mut state, _) = test_state("channel-preview-identity");
+        state.window_width = 1440.0;
+        let _ = state.update(Message::SelectNavTab(NavTab::Channels));
+        let before = state.channels.len();
+
+        find(&mut state, "FixtureAlpha");
+        let first = state
+            .library
+            .channel_preview
+            .as_ref()
+            .unwrap()
+            .summary
+            .id
+            .clone();
+        press(&mut state, "Follow");
+
+        find(&mut state, "FixtureBeta");
+        let second = state.library.channel_preview.as_ref().unwrap();
+        assert_ne!(first, second.summary.id);
+        assert!(!second.is_followed);
+
+        find(&mut state, "https://whatsapp.com/channel/FixtureAlpha");
+        let again = state.library.channel_preview.as_ref().unwrap();
+        assert_eq!(first, again.summary.id);
+        assert!(again.is_followed);
+        assert_eq!(state.channels.len(), before + 1);
+    }
+
+    #[test]
     fn a_channel_is_followed_from_its_link_read_and_unfollowed() {
         let (mut state, _) = test_state("channels");
         state.window_width = 1440.0;
