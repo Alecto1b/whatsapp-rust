@@ -102,7 +102,10 @@ fn assert_stars(s: &AppState, a_star: bool) {
             projected.next().map(|i| &i.message),
             want.then_some(&rows[0]),
         );
-        assert!(projected.next().is_none(), "one projection per fixture owner");
+        assert!(
+            projected.next().is_none(),
+            "one projection per fixture owner"
+        );
     }
 }
 
@@ -139,7 +142,10 @@ impl Conversation {
         assert_eq!(s.scrolled_from_bottom, self.scroll);
         assert_eq!(s.draft_generation, self.draft_revision);
         assert_eq!(
-            s.active_details.as_ref().expect("open details").starred_count,
+            s.active_details
+                .as_ref()
+                .expect("open details")
+                .starred_count,
             1,
         );
     }
@@ -328,7 +334,10 @@ fn starred_demo_proto_same_rows_after_refresh_reject_old_actions() {
     assert!(!Arc::ptr_eq(&s.starred_projection_epoch, &epoch));
     assert!(!menu.clear(&mut s, &stale)); // before another menu is opened
     let fresh = menu.open(&s, &a, COLLISION).unwrap();
-    assert!(menu.open_for_projection(&s, &epoch, &a, COLLISION).is_none());
+    assert!(
+        menu.open_for_projection(&s, &epoch, &a, COLLISION)
+            .is_none()
+    );
     assert!(!menu.cancel(&s, &stale));
     assert!(menu.clear(&mut s, &fresh));
     assert!(!menu.clear(&mut s, &fresh));
