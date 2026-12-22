@@ -863,3 +863,229 @@ fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
     assert_eq!(state.messages.len(), initial, "no demo poll submitted");
     assert_eq!(state.composer.text(), "Unsent composer fixture");
 }
+
+#[test]
+fn first_contact_picker_enter_reviews_without_sending_the_demo_card() {
+    use crate::state::compose::CONTACT_SEARCH_ID;
+    use iced_test::Simulator;
+
+    let mut state = demo_state("contact-picker-first-enter");
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        ChatId::from(CHAT_OWEN),
+    )));
+    let name = state
+        .library
+        .contacts
+        .iter()
+        .find(|contact| contact.jid.as_str() == CHAT_OWEN)
+        .expect("selected demo contact")
+        .name
+        .clone();
+    let before = state.messages.len();
+
+    interact(&mut state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(CONTACT_SEARCH_ID))
+            .expect("contact search");
+        let _ = ui.simulate(press(Named::Enter, Modifiers::empty()));
+    });
+
+    assert_eq!(state.messages.len(), before, "first Enter sent a demo card");
+    let size = (1200.0, 800.0);
+    let mut ui = Simulator::with_size(iced::Settings::default(), size, dialog(&state));
+    let review_name: &str = name.as_ref();
+    assert!(ui.find(review_name).is_ok(), "review the selected card");
+    assert!(ui.find(iced::widget::Id::new(CONTACT_SEARCH_ID)).is_err());
+}
+
+#[test]
+fn contact_review_keeps_enter_away_from_the_retained_root_composer() {
+    use crate::state::COMPOSER_ID;
+    use crate::state::compose::{CONTACT_SEARCH_ID, DemoContactStage};
+    use crate::theme::UI_FONT;
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::renderer::Headless;
+    use iced::widget::Id;
+    use iced::{Pixels, Renderer, Size, Theme, mouse};
+    use iced_test::core::{
+        clipboard,
+        widget::operation::{self, Operation, Outcome, focusable},
+    };
+    use iced_test::runtime::{Action, UserInterface, task, user_interface};
+
+    type Ui<'a> = UserInterface<'a, Message, Theme, Renderer>;
+    fn enter(ui: &mut Ui<'_>, renderer: &mut Renderer) -> Vec<Message> {
+        let mut out = Vec::new();
+        let _ = ui.update(
+            &press(Named::Enter, Modifiers::empty()),
+            mouse::Cursor::Unavailable,
+            renderer,
+            &mut clipboard::Null,
+            &mut out,
+        );
+        out
+    }
+    // None: not mounted; Some(false): still in the root but blurred.
+    fn focus(ui: &mut Ui<'_>, renderer: &Renderer, id: &'static str) -> Option<bool> {
+        let mut query = focusable::is_focused(Id::new(id));
+        ui.operate(renderer, &mut operation::black_box(&mut query));
+        match query.finish() {
+            Outcome::Some(value) => Some(value),
+            Outcome::None => None,
+            Outcome::Chain(_) => panic!("a per-widget focus query must finish immediately"),
+        }
+    }
+
+    let mut state = demo_state("root-contact-enter");
+    let size = Size::new(1200.0, 800.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    state.account.chats.enter_is_send = true;
+    let draft = "Unsent draft in the chat";
+    state.type_draft(draft);
+    let before = state.messages.len();
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia"))).unwrap();
+    let mut ui = UserInterface::build(
+        crate::views::root(&state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus(Id::new(COMPOSER_ID)));
+    assert_eq!(focus(&mut ui, &renderer, COMPOSER_ID), Some(true));
+    assert!(matches!(
+        enter(&mut ui, &mut renderer).as_slice(),
+        [Message::SendComposerMessage]
+    ));
+    // Do not reduce the positive control. Carry the *same* tree cache into the modal.
+    let cache = ui.into_cache();
+
+    let opening = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        ChatId::from(CHAT_OWEN),
+    )));
+    let mut ui = UserInterface::build(crate::views::root(&state), size, cache, &mut renderer);
+    let mut effects = task::into_stream(opening).expect("search focus");
+    block_on(async {
+        while let Some(action) = effects.next().await {
+            let Action::Widget(mut op) = action else {
+                panic!("unexpected opener action");
+            };
+            loop {
+                ui.operate(&renderer, op.as_mut());
+                let Outcome::Chain(next) = op.finish() else {
+                    break;
+                };
+                op = next;
+            }
+        }
+    });
+    assert_eq!(focus(&mut ui, &renderer, CONTACT_SEARCH_ID), Some(true));
+    assert_eq!(focus(&mut ui, &renderer, COMPOSER_ID), Some(false));
+    let mut out = enter(&mut ui, &mut renderer);
+    assert!(matches!(
+        out.as_slice(),
+        [Message::Compose(ComposeAction::ReviewDemoContacts(_))]
+    ));
+    let cache = ui.into_cache();
+    let _ = state.update(out.pop().unwrap());
+    assert!(
+        matches!(state.drafts.contacts.as_ref().and_then(|p| p.demo_stage.as_ref()),
+        Some(DemoContactStage::Review { cards, .. }) if cards.len() == 1 && cards[0].0.as_str() == CHAT_OWEN)
+    );
+
+    let mut ui = UserInterface::build(crate::views::root(&state), size, cache, &mut renderer);
+    assert_eq!(focus(&mut ui, &renderer, CONTACT_SEARCH_ID), None);
+    assert_eq!(focus(&mut ui, &renderer, COMPOSER_ID), Some(false));
+    for _ in 0..2 {
+        assert!(
+            enter(&mut ui, &mut renderer).is_empty(),
+            "review Enter emitted an action"
+        );
+    }
+    drop(ui);
+    assert_eq!(state.messages.len(), before);
+    assert_eq!(state.composer.text(), draft);
+}
+
+#[test]
+fn demo_contact_pointer_requires_a_separate_confirm_after_review() {
+    use crate::state::demo_seed::CHAT_PRIYA;
+    use iced_test::Simulator;
+
+    let mut state = demo_state("contact-pointer-review-confirm");
+    let before = state.messages.len();
+    let destination = state.active_chat().expect("demo destination").title.clone();
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let names = [CHAT_OWEN, CHAT_PRIYA].map(|jid| {
+        state
+            .library
+            .contacts
+            .iter()
+            .find(|contact| contact.jid.as_str() == jid)
+            .expect("seeded demo contact")
+            .name
+            .clone()
+    });
+    let settings = iced::Settings::default;
+    let size = (1200.0, 800.0);
+    let mut empty_picker = Simulator::with_size(settings(), size, dialog(&state));
+    empty_picker
+        .click("Review")
+        .expect("visible disabled Review");
+    assert!(empty_picker.into_messages().next().is_none());
+    for jid in [CHAT_OWEN, CHAT_PRIYA] {
+        let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+            ChatId::from(jid),
+        )));
+    }
+
+    {
+        // Render the non-demo branch with synthetic contacts; do not run a live send.
+        let mut live_picker = state.drafts.contacts.clone().expect("fixture picker");
+        live_picker.demo_stage = None;
+        let mut live = Simulator::with_size(
+            settings(),
+            size,
+            super::picker::contacts(&state, &live_picker),
+        );
+        assert!(live.find("Send contacts").is_ok());
+        assert!(live.find("Review").is_err());
+    }
+
+    let mut picker = Simulator::with_size(settings(), size, dialog(&state));
+    assert!(picker.find("Confirm share").is_err());
+    picker.click("Review").expect("visible enabled Review");
+    let review: Vec<_> = picker.into_messages().collect();
+    assert!(matches!(
+        review.as_slice(),
+        [Message::Compose(ComposeAction::ReviewDemoContacts(_))]
+    ));
+    for message in review {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.messages.len(), before, "Review must not send");
+
+    let mut confirmation = Simulator::with_size(settings(), size, dialog(&state));
+    assert!(confirmation.find("Review contacts").is_ok());
+    assert!(confirmation.find(destination.as_ref()).is_ok());
+    for name in &names {
+        assert!(confirmation.find(name.as_ref()).is_ok());
+    }
+    confirmation
+        .click("Confirm share")
+        .expect("distinct confirm button");
+    let send: Vec<_> = confirmation.into_messages().collect();
+    assert!(matches!(
+        send.as_slice(),
+        [Message::Compose(ComposeAction::ConfirmDemoContacts(_))]
+    ));
+    for message in send {
+        let _ = state.update(message);
+    }
+    assert_eq!(state.messages.len(), before + 1);
+    assert_eq!(
+        state.messages.last().expect("sent demo card").content,
+        MessageContent::Unsupported("2 contacts".into())
+    );
+    assert!(state.drafts.contacts.is_none());
+}
