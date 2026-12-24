@@ -150,19 +150,52 @@ impl DemoStore {
     }
 
     pub fn search_in_chat(&self, chat_id: &ChatId, query: &str, limit: usize) -> Vec<UiMessage> {
+        self.search_in_chat_capped(chat_id, query, limit).0
+    }
+
+    /// Newest matching rows and whether more eligible matches are present in
+    /// this local synthetic store. This is not a server/history count or
+    /// authority to display a chat. A zero limit still reports local overflow.
+    pub(super) fn search_in_chat_capped(
+        &self,
+        chat_id: &ChatId,
+        query: &str,
+        limit: usize,
+    ) -> (Vec<UiMessage>, bool) {
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let Some(all) = self.messages_by_chat.get(chat_id) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
-        all.iter()
-            .rev()
-            .filter(|msg| message_matches_query(msg, &needle))
-            .take(limit)
-            .cloned()
-            .collect()
+        // A misplaced row must not become a result for another chat. Within
+        // this bucket, conflicting copies of one ID cannot identify a unique
+        // result, even if only one copy matches the query.
+        let mut seen = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for msg in all.iter().filter(|msg| &msg.chat_id == chat_id) {
+            if !seen.insert(msg.id.as_ref()) {
+                ambiguous.insert(msg.id.as_ref());
+            }
+        }
+        let mut ordered: Vec<_> = all
+            .iter()
+            .filter(|msg| {
+                &msg.chat_id == chat_id
+                    && !msg.id.is_empty()
+                    && !ambiguous.contains(msg.id.as_ref())
+                    && message_matches_query(msg, &needle)
+            })
+            .collect();
+        // Search follows SQL's descending timestamp/ID order, independent
+        // of seed/append order and the transcript's paging implementation.
+        ordered.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        let more_local = ordered.len() > limit;
+        (
+            ordered.into_iter().take(limit).cloned().collect(),
+            more_local,
+        )
     }
 
     pub fn next_message_id(&mut self) -> Arc<str> {
@@ -2479,5 +2512,105 @@ mod tests {
             before = MessagePageCursor::from(&page[0]);
         }
         assert_eq!(store.older_page(&chat_id, &before, 1).0.len(), 0);
+    }
+
+    fn assert_search_ids(rows: &[UiMessage], expected: &[&str]) {
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_ref()).collect::<Vec<_>>(),
+            expected,
+        );
+    }
+
+    #[test]
+    fn demo_search_matches_newest_tuple_order_before_applying_its_cap() {
+        let (mut store, chat) = shuffled_history();
+        let before = store.messages_by_chat[&chat].clone();
+        assert_search_ids(
+            &store.search_in_chat(&chat, " SaME ", 2),
+            &["same-c", "same-b"],
+        );
+        assert_eq!(store.messages_by_chat[&chat], before);
+        assert_search_ids(
+            &store.search_in_chat(&chat, "later", 2),
+            &["later-17", "later-16"],
+        );
+        store.messages_by_chat.get_mut(&chat).unwrap().reverse();
+        assert_search_ids(
+            &store.search_in_chat(&chat, "same", 3),
+            &["same-c", "same-b", "same-a"],
+        );
+    }
+
+    fn malformed_search_history() -> (DemoStore, ChatId) {
+        let (mut store, chat) = shuffled_history();
+        let history = store.messages_by_chat.get_mut(&chat).unwrap();
+        let mut misplaced = history
+            .iter()
+            .find(|row| row.id.as_ref() == "same-c")
+            .unwrap()
+            .clone();
+        misplaced.chat_id = ChatId::from(CHAT_MAYA);
+        misplaced.timestamp = 999;
+        history.push(misplaced);
+        let mut conflict = history
+            .iter()
+            .find(|row| row.id.as_ref() == "same-b")
+            .unwrap()
+            .clone();
+        conflict.content = MessageContent::Text("not a matching body".into());
+        conflict.timestamp = 1_000;
+        history.push(conflict);
+        let mut empty_id = history
+            .iter()
+            .find(|row| row.id.as_ref() == "same-a")
+            .unwrap()
+            .clone();
+        empty_id.id = Arc::from("");
+        empty_id.timestamp = 1_001;
+        history.push(empty_id);
+        (store, chat)
+    }
+
+    #[test]
+    fn demo_search_never_exposes_misplaced_or_ambiguous_message_keys() {
+        let (store, chat) = malformed_search_history();
+        // The foreign copy does not disqualify the distinct correct-chat key.
+        // The same-chat conflicting ID must stay unavailable even though only
+        // one of its copies matches the text. An empty key is not a target.
+        let matches = store.search_in_chat(&chat, "same", 10);
+        assert_search_ids(&matches, &["same-c", "same-a"]);
+        assert!(matches.iter().all(|row| row.chat_id == chat));
+        assert!(
+            store
+                .search_in_chat(&ChatId::from(CHAT_MAYA), "same", 10)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn demo_search_more_reports_only_eligible_local_matches_at_the_cap() {
+        let (store, chat) = shuffled_history();
+        for (limit, expected, more) in [
+            (0usize, &[][..], true),
+            (1, &["same-c"][..], true),
+            (2, &["same-c", "same-b"][..], true),
+            (3, &["same-c", "same-b", "same-a"][..], false),
+            (4, &["same-c", "same-b", "same-a"][..], false),
+        ] {
+            let (rows, more_local) = store.search_in_chat_capped(&chat, " SaMe ", limit);
+            assert_search_ids(&rows, expected);
+            assert_eq!(more_local, more);
+            assert_eq!(store.search_in_chat(&chat, "same", limit), rows);
+        }
+        for query in ["", "   ", "nonexistent fictional phrase"] {
+            let (rows, more) = store.search_in_chat_capped(&chat, query, 0);
+            assert!(rows.is_empty() && !more);
+        }
+        let (rows, more) = store.search_in_chat_capped(&ChatId::from(CHAT_MAYA), "same", 0);
+        assert!(rows.is_empty() && !more);
+        let (malformed, chat) = malformed_search_history();
+        let (rows, more) = malformed.search_in_chat_capped(&chat, "same", 2);
+        assert_search_ids(&rows, &["same-c", "same-a"]);
+        assert!(!more, "foreign and ambiguous keys are not eligible matches");
     }
 }
