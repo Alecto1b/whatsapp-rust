@@ -146,13 +146,22 @@ fn a_search_needs_two_characters_and_lists_names_before_captions() {
     assert_eq!(listed(&state, HubSection::Names), Vec::<String>::new());
     assert_eq!(listed(&state, HubSection::Text), ["buried"]);
     assert!(shows_label(&state, "Caption"));
+    // The retained "buried" fixture is older than the documented Web window;
+    // the local list does not promise a message-age cutoff.
+    assert!(shows_label(&state, "Results from cached history"));
+    assert!(!shows_label(&state, "Recent docs only"));
 
     act(
         &mut state,
         HubAction::SearchInput("nothing like it".to_string()),
     );
     state.finish_hub_typing();
-    assert!(shows_label(&state, "No recent results"));
+    assert!(shows_label(&state, "No results to show"));
+    assert!(shows_label(
+        &state,
+        "Uses locally cached message history. More documents may be in your chats or on your phone."
+    ));
+    assert!(!shows_label(&state, "No recent results"));
 }
 
 #[test]
