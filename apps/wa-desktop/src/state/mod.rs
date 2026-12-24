@@ -23,6 +23,8 @@ pub mod groups;
 pub mod media_hub;
 pub(crate) mod media_send;
 pub mod media_viewer;
+#[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+pub mod media_window_qa;
 pub mod mini_voice;
 pub mod motion;
 pub mod mute;
@@ -398,6 +400,8 @@ pub struct AppState {
     resume_positions: HashMap<Arc<str>, u64>,
     playback_engine: PlaybackEngine,
     pub video: Option<VideoViewer>,
+    #[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+    qa_media_window: bool,
     video_decoder: VideoDecoder,
     video_sessions: u64,
     launcher: Arc<dyn ProcessLauncher>,
@@ -488,12 +492,13 @@ fn video_event_stream(feed: &VideoFeed) -> impl futures::Stream<Item = Message> 
 
 impl AppState {
     pub fn boot(config: AppConfig) -> (Self, Task<Message>) {
-        Self::boot_with_theme_override(config, None)
+        Self::boot_with_theme_override(config, None, None)
     }
 
     fn boot_with_theme_override(
         config: AppConfig,
         theme_override: Option<ThemeMode>,
+        audio_override: Option<(audio_devices::AudioDevices, PlaybackEngine)>,
     ) -> (Self, Task<Message>) {
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
@@ -503,7 +508,13 @@ impl AppState {
         };
 
         let mut toast_error = None;
-        let audio = audio_devices::AudioDevices::system(config.demo_mode, &config.data_dir);
+        let (audio, playback_override) = match audio_override {
+            Some((audio, playback)) => (audio, Some(playback)),
+            None => (
+                audio_devices::AudioDevices::system(config.demo_mode, &config.data_dir),
+                None,
+            ),
+        };
         let backend = match config.demo_mode {
             DemoMode::Live => match BackendHandle::spawn(config.clone(), audio.router().clone()) {
                 Ok(handle) => {
@@ -551,8 +562,11 @@ impl AppState {
             mini_voice: None,
             played_notes: HashSet::new(),
             resume_positions: HashMap::new(),
-            playback_engine: PlaybackEngine::system(audio.router().clone()),
+            playback_engine: playback_override
+                .unwrap_or_else(|| PlaybackEngine::system(audio.router().clone())),
             video: None,
+            #[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+            qa_media_window: false,
             video_decoder: VideoDecoder::default(),
             video_sessions: 0,
             launcher: Arc::new(SystemLauncher),
