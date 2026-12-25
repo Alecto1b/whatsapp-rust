@@ -361,15 +361,34 @@ fn logging_out_stops_uploads_in_flight() {
             .ctx
             .spawn_media_send(job(late, "tmp-late"), deps(&account, &uploader));
         let mut seen = Vec::new();
-        events_until(&account, &mut seen, |e| {
-            e.iter()
-                .any(|e| matches!(e, BackendEvent::MessageUpserted(_)))
+        // A Pending upsert is emitted before send_options awaits the cache.
+        // The mock still owns the receiver until upload_and_send claims it.
+        // Wait for the actual gated uploader, not just the optimistic bubble
+        // (nor the call counter, which increments before removing the gate).
+        events_until(&account, &mut seen, |events| {
+            events.iter().any(|event| {
+                matches!(event, BackendEvent::MessageUpserted(message)
+                    if message.id.as_ref() == "tmp-late"
+                        && message.chat_id.as_str() == CHAT
+                        && message.receipt == ReceiptStatus::Pending)
+            }) && !uploader
+                .gates
+                .lock()
+                .expect("gates")
+                .contains_key(b"late".as_slice())
         })
         .await;
+        assert_eq!(uploader.calls.load(Ordering::SeqCst), 1);
+        assert!(!account.ctx.media_sends.is_empty());
+        assert!(
+            !open.is_closed(),
+            "claimed upload gate must still be waiting"
+        );
         account
             .ctx
             .end_session("Logged out by user".to_string())
             .await;
+        assert!(account.ctx.media_sends.is_empty());
         let opened_after_logout = open.send(()).is_ok();
         tokio::time::sleep(Duration::from_millis(50)).await;
         seen.extend(account.drain());
