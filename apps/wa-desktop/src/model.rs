@@ -669,6 +669,7 @@ pub enum ComposerMode {
     #[default]
     Normal,
     ReplyingTo(QuotedMessage),
+    ReplyUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -46,6 +46,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // The input keeps its tree position, and with it focus, when the strip appears.
     let strip = match &state.composer_mode {
         ComposerMode::Normal => Element::from(space()),
+        ComposerMode::ReplyUnavailable => unavailable_reply_strip(mode),
         ComposerMode::ReplyingTo(quoted) => reveal(
             container(reply_strip(mode, quoted)).padding(Padding::ZERO.bottom(spacing::XS)),
             Effect::GrowY {
@@ -105,7 +106,7 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
     .on_escape(Message::EscapePressed);
 
     let is_empty = state.composer.is_empty();
-    let replying = matches!(state.composer_mode, ComposerMode::ReplyingTo(_));
+    let replying = !matches!(state.composer_mode, ComposerMode::Normal);
     let enter_is_send = state.account.chats.enter_is_send;
     let input = message_editor(
         mode,
@@ -124,7 +125,12 @@ fn input_row(state: &AppState) -> Element<'_, Message> {
             Message::Capture(CaptureAction::StartVoice),
         )
     } else {
-        super::overlays::round_action(mode, Icon::Send, Some(Message::SendComposerMessage))
+        let can_send = !matches!(state.composer_mode, ComposerMode::ReplyUnavailable);
+        super::overlays::round_action(
+            mode,
+            Icon::Send,
+            can_send.then_some(Message::SendComposerMessage),
+        )
     };
 
     row![Element::from(attach), Element::from(emoji), input, trailing]
@@ -230,6 +236,24 @@ fn composer_button<'a>(
     .padding(0)
     .style(styles::rail_icon_button(mode, active))
     .on_press(on_press)
+    .into()
+}
+
+fn unavailable_reply_strip(mode: ThemeMode) -> Element<'static, Message> {
+    container(
+        row![
+            text("Reply target unavailable")
+                .size(typography::QUOTE_BODY)
+                .color(palette(mode).text_secondary)
+                .width(Length::Fill),
+            composer_button(mode, Icon::Close, false, Message::CancelComposerMode),
+        ]
+        .spacing(spacing::SM)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([spacing::XS, spacing::SM]))
+    .style(styles::composer_reply_strip(mode))
     .into()
 }
 
