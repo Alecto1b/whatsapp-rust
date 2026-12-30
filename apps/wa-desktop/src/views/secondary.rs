@@ -456,10 +456,10 @@ fn demo_offchat_actions<'a>(
             text("Remove this bookmark? (demo)").size(typography::CHAT_PREVIEW),
             row![
                 button(text("Cancel unstar"))
-                    .style(styles::text_link_button(mode))
+                    .style(demo_unstar_link_style(mode))
                     .on_press(cancel),
                 button(text("Confirm unstar (demo)"))
-                    .style(styles::text_link_button(mode))
+                    .style(demo_unstar_link_style(mode))
                     .on_press(confirm),
             ]
             .spacing(spacing::SM),
@@ -473,7 +473,7 @@ fn demo_offchat_actions<'a>(
     }
     if let Some(open) = state.demo_offchat_open_action(item) {
         let disclosure = button(text("Unstar (demo)"))
-            .style(styles::text_link_button(mode))
+            .style(demo_unstar_link_style(mode))
             .on_press(open);
         return column![card, disclosure]
             .spacing(spacing::XS)
@@ -481,6 +481,28 @@ fn demo_offchat_actions<'a>(
             .into();
     }
     card
+}
+
+/// The disclosure sits on the regular white/light surface, where the
+/// ordinary green link is too low-contrast for these normal-size labels.
+/// Keep the existing link geometry and Dark styling; use accessible palette
+/// colors for just these three new demo controls in Light, including hover.
+fn demo_unstar_link_style(
+    mode: ThemeMode,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    let base = styles::text_link_button(mode);
+    move |theme, status| {
+        let mut style = base(theme, status);
+        if mode == ThemeMode::Light {
+            let p = palette(mode);
+            style.text_color = match status {
+                button::Status::Active => p.filter_active_fg,
+                button::Status::Hovered | button::Status::Pressed => p.text_primary,
+                button::Status::Disabled => style.text_color,
+            };
+        }
+        style
+    }
 }
 
 fn starred_message_row<'a>(
@@ -582,4 +604,65 @@ pub(super) fn empty_pane<'a>(
     .center_x(Length::Fill)
     .center_y(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::iced_theme;
+    use iced::Color;
+
+    fn luminance(color: Color) -> f32 {
+        let linear = |channel: f32| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn demo_unstar_links_meet_light_text_contrast_without_altering_other_style_fields() {
+        let statuses = [
+            button::Status::Active,
+            button::Status::Hovered,
+            button::Status::Pressed,
+            button::Status::Disabled,
+        ];
+        for status in statuses {
+            let dark = iced_theme(ThemeMode::Dark);
+            assert_eq!(
+                demo_unstar_link_style(ThemeMode::Dark)(&dark, status),
+                styles::text_link_button(ThemeMode::Dark)(&dark, status),
+                "Dark—including disabled—must be exactly unchanged",
+            );
+
+            let light = iced_theme(ThemeMode::Light);
+            let palette = palette(ThemeMode::Light);
+            let actual = demo_unstar_link_style(ThemeMode::Light)(&light, status);
+            let mut expected = styles::text_link_button(ThemeMode::Light)(&light, status);
+            if status != button::Status::Disabled {
+                expected.text_color = match status {
+                    button::Status::Active => palette.filter_active_fg,
+                    button::Status::Hovered | button::Status::Pressed => palette.text_primary,
+                    button::Status::Disabled => unreachable!(),
+                };
+                assert!(
+                    contrast(actual.text_color, palette.surface_default) >= 4.5,
+                    "every enabled label state needs >=4.5:1 against the actual light panel",
+                );
+            }
+            assert_eq!(
+                actual, expected,
+                "only these labels' enabled light foreground changes"
+            );
+        }
+    }
 }
