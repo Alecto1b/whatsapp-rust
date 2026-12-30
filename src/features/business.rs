@@ -684,7 +684,9 @@ impl<'a> Business<'a> {
             return Err(IqError::NotConnected.into());
         }
         let token = self.client.execute(CatalogTokenExchangeSpec(nonce)).await?;
-        if self.client.connection_generation.load(Ordering::SeqCst) != generation {
+        if self.client.connection_generation.load(Ordering::SeqCst) != generation
+            || !self.client.can_reach_server()
+        {
             return Err(IqError::NotConnected.into());
         }
         token.ok_or(BusinessError::CatalogOwnerAuthentication {
@@ -1479,6 +1481,182 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn visitor_http_pages_reuse_returned_opaque_cursors_without_mutating_snapshots() {
+        use crate::http::{HttpClient, HttpRequest, HttpResponse};
+        use crate::test_utils::create_test_client_with_http;
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        const CATALOG_NEXT: &str = " catalog+/= ";
+        const COLLECTIONS_NEXT: &str = " collections?after=%2F ";
+        const CATALOG_PREVIOUS: &str = " previous+/= ";
+        type Reply = (&'static str, Option<&'static str>, Value);
+
+        struct PagesHttp(Mutex<VecDeque<Reply>>);
+
+        #[async_trait::async_trait]
+        impl HttpClient for PagesHttp {
+            async fn execute(
+                &self,
+                request: HttpRequest,
+            ) -> Result<HttpResponse, crate::http::HttpError> {
+                let (expected_doc, expected_after, payload) = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected page request");
+                assert_eq!(request.method, "POST");
+                assert_eq!(request.url, "https://graph.whatsapp.com/graphql/catalog");
+                let body: Value = serde_json::from_slice(request.body.as_deref().unwrap())
+                    .map_err(crate::http::HttpError::adapter)?;
+                assert_eq!(body["access_token"], "fixture-token");
+                assert_eq!(body["doc_id"], expected_doc);
+
+                let request = &body["variables"]["request"];
+                let input = match expected_doc {
+                    query_catalog::DOC_ID => {
+                        let input = &request["product_catalog"];
+                        assert_eq!(input["jid"], biz_jid().to_string());
+                        assert_eq!(input["limit"], "1");
+                        input
+                    }
+                    query_product_collections::DOC_ID => {
+                        let input = &request["collections"];
+                        assert_eq!(input["biz_jid"], biz_jid().to_string());
+                        assert_eq!(input["collection_limit"], "1");
+                        assert_eq!(input["item_limit"], "1");
+                        input
+                    }
+                    _ => panic!("unexpected catalog document"),
+                };
+                match expected_after {
+                    None => assert!(input.get("after").is_none()),
+                    Some(cursor) => assert_eq!(input["after"], cursor),
+                }
+
+                Ok(HttpResponse::new(
+                    200,
+                    serde_json::to_vec(&payload).map_err(crate::http::HttpError::adapter)?,
+                ))
+            }
+        }
+
+        let http = Arc::new(PagesHttp(Mutex::new(VecDeque::from([
+            (
+                query_catalog::DOC_ID,
+                None,
+                json!({"data": {"xwa_product_catalog_get_product_catalog": {"product_catalog": {
+                    "products": [{ "id": "fixture-product-1", "name": "First", "currency": "USD", "price": "3500" }],
+                    "paging": { "after": CATALOG_NEXT }
+                }}}}),
+            ),
+            (
+                query_product_collections::DOC_ID,
+                None,
+                json!({"data": {"xwa_product_catalog_get_collections": {
+                    "collections": [{ "id": "fixture-collection-A", "products": [{ "id": "fixture-product-1" }] }],
+                    "paging": { "after": COLLECTIONS_NEXT }
+                }}}),
+            ),
+            (
+                query_catalog::DOC_ID,
+                Some(CATALOG_NEXT),
+                json!({"data": {"xwa_product_catalog_get_product_catalog": {"product_catalog": {
+                    "products": [{ "id": "fixture-product-2", "name": "Second" }],
+                    "paging": { "after": null, "before": CATALOG_PREVIOUS }
+                }}}}),
+            ),
+            (
+                query_product_collections::DOC_ID,
+                Some(COLLECTIONS_NEXT),
+                json!({"data": {"xwa_product_catalog_get_collections": {
+                    "collections": [{ "id": "fixture-collection-B", "products": [{ "id": "fixture-product-2" }] }],
+                    "paging": { "after": "" }
+                }}}),
+            ),
+        ]))));
+        let client = create_test_client_with_http("catalog_two_pages_http", http.clone()).await;
+        let business = client
+            .business()
+            .with_catalog_visitor_token("fixture-token");
+        let jid = biz_jid();
+        let catalog_options = CatalogOptions::default().with_limit(1);
+        let collection_options = CollectionOptions::default()
+            .with_collection_limit(1)
+            .with_item_limit(1);
+
+        // Interleave the two queries so neither continuation can accidentally
+        // reuse the other document's cursor.
+        let catalog_first = business.get_catalog(&jid, &catalog_options).await.unwrap();
+        let collections_first = business
+            .get_collections(&jid, &collection_options)
+            .await
+            .unwrap();
+        let catalog_second = business
+            .get_catalog(
+                &jid,
+                &catalog_options.with_after(catalog_first.after_cursor.as_deref().unwrap()),
+            )
+            .await
+            .unwrap();
+        let collections_second = business
+            .get_collections(
+                &jid,
+                &collection_options.with_after(collections_first.after_cursor.as_deref().unwrap()),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(catalog_first.after_cursor.as_deref(), Some(CATALOG_NEXT));
+        assert_eq!(catalog_first.before_cursor, None);
+        assert_eq!(catalog_first.products.len(), 1);
+        assert_eq!(catalog_first.products[0].id, "fixture-product-1");
+        assert_eq!(
+            catalog_first.products[0]
+                .price
+                .as_ref()
+                .unwrap()
+                .amount_1000,
+            3_500
+        );
+        assert_eq!(catalog_second.after_cursor, None);
+        assert_eq!(
+            catalog_second.before_cursor.as_deref(),
+            Some(CATALOG_PREVIOUS)
+        );
+        assert_eq!(catalog_second.products.len(), 1);
+        assert_eq!(catalog_second.products[0].id, "fixture-product-2");
+        assert_eq!(catalog_second.products[0].price, None);
+
+        assert_eq!(
+            collections_first.after_cursor.as_deref(),
+            Some(COLLECTIONS_NEXT)
+        );
+        assert_eq!(collections_second.after_cursor, None);
+        // A prefix equal to item_limit is not proof of a complete collection.
+        // The next page of collections is not a continuation of A's products.
+        for (page, collection_id, product_id) in [
+            (
+                &collections_first,
+                "fixture-collection-A",
+                "fixture-product-1",
+            ),
+            (
+                &collections_second,
+                "fixture-collection-B",
+                "fixture-product-2",
+            ),
+        ] {
+            assert_eq!(page.collections.len(), 1);
+            assert_eq!(page.collections[0].id.as_deref(), Some(collection_id));
+            assert_eq!(page.collections[0].products.len(), 1);
+            assert_eq!(page.collections[0].products[0].id, product_id);
+        }
+        assert!(http.0.lock().unwrap().is_empty(), "missing page request");
+    }
+
     #[test]
     fn owner_http_catalog_and_collections_use_management_roots() {
         let product = json!({"id": "owner-product", "is_hidden": true});
@@ -1536,6 +1714,84 @@ mod tests {
             ));
         }
         assert_eq!(transport.sent_count(), sent_count);
+    }
+
+    // A token IQ may already have reached its waiter when the connection is
+    // retired. Retirement alone does not advance the worker generation.
+    #[tokio::test]
+    async fn catalog_owner_token_rejects_retired_connection_after_exchange() {
+        use crate::test_utils::{
+            answer_iq, authenticate_iq_test_client, create_iq_test_client, decode_sent_iq,
+            node_to_owned_ref,
+        };
+        use wacore_binary::builder::NodeBuilder;
+
+        let (client, transport) = create_iq_test_client().await;
+        authenticate_iq_test_client(&client);
+        let generation = client.connection_generation.load(Ordering::SeqCst);
+        let business = client.business();
+
+        let server = async {
+            let nonce_iq = decode_sent_iq(&transport, 0).await;
+            let mut attrs = nonce_iq.attrs();
+            assert_eq!(attrs.optional_string("smax_id").as_deref(), Some("118"));
+            let id = attrs.optional_string("id").unwrap();
+            client.resolve_node_waiters(&node_to_owned_ref(
+                &NodeBuilder::new("notification")
+                    .attr("type", "business")
+                    .attr("from", "s.whatsapp.net")
+                    .children([NodeBuilder::new("wa_ad_account_nonce")
+                        .string_content("fixture-nonce")
+                        .build()])
+                    .build(),
+            ));
+            let nonce_reply = NodeBuilder::new("iq")
+                .attr("id", id.as_ref())
+                .attr("type", "result")
+                .children([NodeBuilder::new("result").attr("status", "Success").build()])
+                .build();
+            answer_iq(&client, id.as_ref(), &nonce_reply).await;
+
+            let token_iq = decode_sent_iq(&transport, 1).await;
+            let mut attrs = token_iq.attrs();
+            assert_eq!(attrs.optional_string("smax_id").as_deref(), Some("104"));
+            let id = attrs.optional_string("id").unwrap();
+            let token_reply = NodeBuilder::new("iq")
+                .attr("id", id.as_ref())
+                .attr("type", "result")
+                .children([NodeBuilder::new("access_token")
+                    .string_content("fixture-token")
+                    .build()])
+                .build();
+            // Both branches of join run on this task. Retire immediately after
+            // waking the IQ waiter, before the requesting future can resume.
+            answer_iq(&client, id.as_ref(), &token_reply).await;
+            client.set_connected_for_test(false);
+            assert_eq!(
+                client.connection_generation.load(Ordering::SeqCst),
+                generation
+            );
+            assert!(!client.can_reach_server());
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(business.catalog_owner_token(), server)
+        })
+        .await
+        .expect("synthetic token exchange should complete");
+
+        assert_eq!(transport.sent_count(), 2);
+        let cache = client
+            .catalog_owner_token
+            .get()
+            .expect("owner token cache was initialized");
+        let cached = cache.lock().await.is_some();
+        match result {
+            Err(BusinessError::Request(IqError::NotConnected)) => {
+                assert!(!cached, "retired token was cached");
+            }
+            Ok(_) => panic!("retired connection returned owner token; cached={cached}"),
+            Err(_) => panic!("unexpected owner token exchange error"),
+        }
     }
 
     /// Every numeric catalog variable is a *string* on the wire. Sending JSON
