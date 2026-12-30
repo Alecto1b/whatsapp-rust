@@ -1,20 +1,23 @@
 use super::chats::ContactForm;
 use super::{AppState, COMPOSER_ID, Message};
 use crate::backend::api::{
-    ContactCard, EventRequest, FeatureCommand, MAX_POLL_OPTIONS, PollRequest, StickerItem,
+    ContactCard, ContactEntry, EventRequest, FeatureCommand, MAX_POLL_OPTIONS, PollRequest,
+    StickerItem,
 };
 use crate::backend::media_prep::{STICKER_DIM, prepare_sticker};
 use crate::backend::outbound::{
     apply_own_vote, contacts_label, event_label, new_poll_content, poll_content, toggle_selection,
     validate_poll,
 };
-use crate::backend::store::{received_sticker_item, sticker_id};
+use crate::backend::store::{phone_display_from_jid, received_sticker_item, sticker_id};
 use crate::model::{
-    AppError, ChatId, MediaAttachment, MediaDownloadState, MediaKind, MessageContent, Popup, SendAs,
+    AppError, AuthState, BackendEvent, ChatId, ChatSummary, DemoMode, MediaAttachment,
+    MediaDownloadState, MediaKind, MessageContent, NavTab, Popup, SendAs,
 };
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use iced::Task;
 use iced::widget::Id;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -135,9 +138,30 @@ impl EventDraft {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactPicker {
+    pub demo_stage: Option<DemoContactStage>,
     pub chat_id: ChatId,
     pub selected: Vec<ChatId>,
     pub query: String,
+}
+
+impl ContactPicker {
+    fn toggle_contact(&mut self, jid: ChatId) {
+        if self.selected.contains(&jid) {
+            self.selected.retain(|selected| *selected != jid);
+        } else {
+            self.selected.push(jid);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DemoContactStage {
+    Pick(Id),
+    Review {
+        ticket: Id,
+        destination: Arc<str>,
+        cards: Vec<(ChatId, ContactCard)>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -178,7 +202,19 @@ pub enum ComposeAction {
     OpenContactPicker,
     ContactQueryChanged(String),
     ToggleContact(ChatId),
+    DemoContactQueryChanged {
+        ticket: Id,
+        query: String,
+    },
+    ToggleDemoContact {
+        ticket: Id,
+        jid: ChatId,
+    },
     SendContacts,
+    ReviewDemoContacts(Id),
+    BackFromDemoContactReview(Id),
+    ConfirmDemoContacts(Id),
+    CancelDemoContacts(Id),
     PickAudio,
     RetryMediaSend(Arc<str>),
     PickSticker,
@@ -242,16 +278,27 @@ fn sticker_content(attachment: &MediaAttachment) -> MessageContent {
 
 impl AppState {
     /// Contacts offered by the share-contact picker.
-    pub fn contact_candidates(&self) -> Vec<&crate::backend::api::ContactEntry> {
+    pub fn contact_candidates(&self) -> Vec<&ContactEntry> {
         let query = self
             .drafts
             .contacts
             .as_ref()
             .map(|picker| picker.query.trim().to_lowercase())
             .unwrap_or_default();
+        let demo_picker = self
+            .drafts
+            .contacts
+            .as_ref()
+            .is_some_and(|p| p.demo_stage.is_some());
         self.library
             .contacts
             .iter()
+            .filter(|c| {
+                !demo_picker
+                    || self
+                        .demo_contact_entry(&c.jid)
+                        .is_some_and(|row| std::ptr::eq(row, *c))
+            })
             .filter(|c| c.name.to_lowercase().contains(&query) || c.phone.contains(&query))
             .collect()
     }
@@ -362,8 +409,17 @@ impl AppState {
                 }
             }
             ComposeAction::OpenContactPicker => {
+                let demo = self.is_demo_mode();
+                if (demo && self.active_chat_id.as_ref().is_none_or(|id| self.demo_contact_chat(id).is_none()))
+                    || (!demo && self.demo_store.is_some())
+                {
+                    self.drafts.contacts = None;
+                    return Task::none();
+                }
                 self.popup = Popup::None;
+                let demo_stage = demo.then(|| DemoContactStage::Pick(Id::unique()));
                 self.drafts.contacts = self.active_chat_id.clone().map(|chat_id| ContactPicker {
+                    demo_stage,
                     chat_id,
                     selected: Vec::new(),
                     query: String::new(),
@@ -372,21 +428,59 @@ impl AppState {
                 return iced::widget::operation::focus(CONTACT_SEARCH_ID);
             }
             ComposeAction::ContactQueryChanged(query) => {
-                if let Some(picker) = &mut self.drafts.contacts {
+                if self.config.demo_mode == DemoMode::Live
+                    && self.demo_store.is_none()
+                    && let Some(picker) = &mut self.drafts.contacts
+                    && picker.demo_stage.is_none()
+                {
                     picker.query = query;
                 }
             }
             ComposeAction::ToggleContact(jid) => {
-                if let Some(picker) = &mut self.drafts.contacts {
-                    if picker.selected.contains(&jid) {
-                        picker.selected.retain(|selected| *selected != jid);
-                    } else {
-                        picker.selected.push(jid);
-                    }
+                if self.config.demo_mode == DemoMode::Live
+                    && self.demo_store.is_none()
+                    && let Some(picker) = &mut self.drafts.contacts
+                    && picker.demo_stage.is_none()
+                {
+                    picker.toggle_contact(jid);
+                }
+            }
+            ComposeAction::DemoContactQueryChanged { ticket, query } => {
+                if self.demo_contact_pick_current(&ticket)
+                    && let Some(picker) = &mut self.drafts.contacts
+                {
+                    picker.query = query;
+                }
+            }
+            ComposeAction::ToggleDemoContact { ticket, jid } => {
+                if self.demo_contact_pick_current(&ticket)
+                    && self.demo_contact_entry(&jid).is_some()
+                    && let Some(picker) = &mut self.drafts.contacts
+                {
+                    picker.toggle_contact(jid);
+                }
+            }
+            ComposeAction::ReviewDemoContacts(ticket) => self.review_demo_contacts(&ticket),
+            ComposeAction::BackFromDemoContactReview(ticket) => {
+                if self.drafts.contacts.as_ref().is_some_and(|picker|
+                    matches!(&picker.demo_stage, Some(DemoContactStage::Review { ticket: id, .. }) if id == &ticket)
+                        && self.demo_contact_picker_current(picker)
+                ) && let Some(picker) = &mut self.drafts.contacts
+                {
+                    picker.demo_stage = Some(DemoContactStage::Pick(Id::unique()));
+                    return iced::widget::operation::focus(CONTACT_SEARCH_ID);
+                }
+            }
+            ComposeAction::ConfirmDemoContacts(ticket) => {
+                if self.confirm_demo_contacts(&ticket) {
+                    return iced::widget::operation::focus(COMPOSER_ID);
                 }
             }
             ComposeAction::SendContacts => {
-                self.send_contacts();
+                if self.is_demo_mode() || self.demo_store.is_some() {
+                    return Task::none();
+                }
+                self.send_live_contacts();
                 if self.drafts.contacts.is_none() {
                     return iced::widget::operation::focus(COMPOSER_ID);
                 }
@@ -441,6 +535,18 @@ impl AppState {
                 }
             }
             ComposeAction::ResendSticker(message_id) => self.resend_sticker(&message_id),
+            ComposeAction::CancelDemoContacts(ticket) => {
+                if self.drafts.contacts.as_ref().is_some_and(|picker| match &picker.demo_stage {
+                    Some(DemoContactStage::Pick(id)) => id == &ticket,
+                    Some(DemoContactStage::Review { ticket: id, .. }) => id == &ticket,
+                    None => false,
+                }) {
+                    self.drafts.contacts = None;
+                    if !self.has_modal() {
+                        return iced::widget::operation::focus(COMPOSER_ID);
+                    }
+                }
+            }
             ComposeAction::Cancel => {
                 self.drafts.poll = None;
                 self.drafts.event = None;
@@ -556,11 +662,232 @@ impl AppState {
         });
     }
 
-    fn send_contacts(&mut self) {
+    /// A review ticket may only describe a populated fictional fixture, not
+    /// any contact that happens to sit in a demo-configured cached roster.
+    fn demo_contact_chat(&self, id: &ChatId) -> Option<&ChatSummary> {
+        use super::demo_seed::*;
+        if self.config.demo_mode != DemoMode::DemoChats
+            || self.backend.is_some()
+            || self.self_identity().map(|(jid, _, _)| jid) != Some(DEMO_SELF_JID)
+            || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+            || self.has_non_contact_modal()
+            || self.groups.confirm.is_some()
+            || self.groups.add_members.is_some()
+            || self.groups.editing.is_some()
+            || self.active_attach_preview().is_some()
+            || self.has_voice_draft()
+        {
+            return None;
+        }
+        let is_group = match id.as_str() {
+            CHAT_RUST_CORE | CHAT_CYCLING | CHAT_DESIGN_GUILD | CHAT_HOMELAB | CHAT_BOOK_CLUB
+            | CHAT_OLD_APT => true,
+            CHAT_MAYA | CHAT_OWEN | CHAT_PRIYA | CHAT_NORA | CHAT_LIAM | CHAT_CLARA
+            | CHAT_DEVON | CHAT_COURIER => false,
+            _ => return None,
+        };
+        let store = self.demo_store.as_ref()?;
+        let details = store.details_by_chat.get(id)?;
+        let messages = store.messages_by_chat.get(id)?;
+        let mut roster = self.chats.iter().filter(|row| &row.id == id);
+        let chat = roster.next()?;
+        (roster.next().is_none()
+            && !chat.is_locked
+            && chat.is_group == is_group
+            && &details.chat_id == id
+            && details.is_group == is_group
+            && messages.iter().all(|m| &m.chat_id == id))
+        .then_some(chat)
+    }
+
+    pub(crate) fn demo_contact_entry(&self, id: &ChatId) -> Option<&ContactEntry> {
+        let chat = self.demo_contact_chat(id)?;
+        if chat.is_group {
+            return None;
+        }
+        let mut rows = self.library.contacts.iter().filter(|row| &row.jid == id);
+        let row = rows.next()?;
+        (rows.next().is_none()
+            && row.is_saved
+            && row.name == chat.title
+            && row.phone == phone_display_from_jid(id.as_str())?)
+        .then_some(row)
+    }
+
+    fn demo_selected_contacts<'a>(
+        &'a self,
+        picker: &ContactPicker,
+    ) -> Option<Vec<&'a ContactEntry>> {
+        if picker.demo_stage.is_none()
+            || self.popup != Popup::None
+            || self.active_chat_id.as_ref() != Some(&picker.chat_id)
+        {
+            return None;
+        }
+        self.demo_contact_chat(&picker.chat_id)?;
+        let mut seen = HashSet::with_capacity(picker.selected.len());
+        picker
+            .selected
+            .iter()
+            .map(|id| {
+                if !seen.insert(id) {
+                    return None;
+                }
+                self.demo_contact_entry(id)
+            })
+            .collect()
+    }
+
+    fn demo_contact_cards(&self, picker: &ContactPicker) -> Option<Vec<(ChatId, ContactCard)>> {
+        let contacts = self.demo_selected_contacts(picker)?;
+        (!contacts.is_empty()).then(|| {
+            contacts
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.jid.clone(),
+                        ContactCard {
+                            name: row.name.to_string(),
+                            phone: row.phone.clone(),
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn demo_contact_picker_current(&self, picker: &ContactPicker) -> bool {
+        if self.demo_selected_contacts(picker).is_none() {
+            return false;
+        }
+        match &picker.demo_stage {
+            Some(DemoContactStage::Pick(_)) => true,
+            Some(DemoContactStage::Review {
+                destination, cards, ..
+            }) => {
+                self.demo_contact_chat(&picker.chat_id)
+                    .is_some_and(|chat| &chat.title == destination)
+                    && self.demo_contact_cards(picker).as_ref() == Some(cards)
+            }
+            None => false,
+        }
+    }
+
+    fn demo_contact_pick_current(&self, ticket: &Id) -> bool {
+        self.drafts.contacts.as_ref().is_some_and(|picker| {
+            matches!(&picker.demo_stage, Some(DemoContactStage::Pick(id)) if id == ticket)
+                && self.demo_contact_picker_current(picker)
+        })
+    }
+
+    pub(crate) fn contact_picker_render_current(&self, picker: &ContactPicker) -> bool {
+        if picker.demo_stage.is_some() {
+            self.demo_contact_picker_current(picker)
+        } else {
+            self.config.demo_mode == DemoMode::Live && self.demo_store.is_none()
+        }
+    }
+
+    pub(super) fn reconcile_demo_contact_picker(&mut self) {
+        if self.drafts.contacts.as_ref().is_some_and(|picker| {
+            if picker.demo_stage.is_some() {
+                !self.demo_contact_picker_current(picker)
+            } else {
+                // The ordinary Live/no-demo-store receiver remains unchanged.
+                // A mixed state cannot expose or send a formerly linked picker.
+                self.config.demo_mode != DemoMode::Live || self.demo_store.is_some()
+            }
+        }) {
+            self.drafts.contacts = None;
+        }
+    }
+
+    pub(super) fn prepare_demo_contact_picker(&mut self, message: &Message) {
+        if self
+            .drafts
+            .contacts
+            .as_ref()
+            .is_some_and(|p| p.demo_stage.is_some())
+        {
+            let owner_boundary = matches!(
+                message,
+                Message::Logout
+                    | Message::ReconnectSession
+                    | Message::SelectNavTab(_)
+                    | Message::SelectChat(_)
+                    | Message::CloseActiveChat
+                    | Message::NotificationClicked(_)
+            ) || matches!(message, Message::BackendEvent(event) if match event.as_ref() {
+                BackendEvent::AccountRemoved => true,
+                BackendEvent::AuthChanged(auth) => !matches!(
+                    auth, AuthState::Connected { self_jid, .. }
+                        if self_jid.as_ref() == super::demo_seed::DEMO_SELF_JID
+                ),
+                _ => false,
+            });
+            if owner_boundary {
+                self.drafts.contacts = None;
+            }
+        }
+        self.reconcile_demo_contact_picker();
+    }
+
+    fn review_demo_contacts(&mut self, opening: &Id) {
+        let Some(picker) = &self.drafts.contacts else {
+            return;
+        };
+        if !matches!(&picker.demo_stage, Some(DemoContactStage::Pick(id)) if id == opening) {
+            return;
+        }
+        let Some(cards) = self.demo_contact_cards(picker) else {
+            return;
+        };
+        let Some(chat) = self.demo_contact_chat(&picker.chat_id) else {
+            return;
+        };
+        let destination = chat.title.clone();
+        let Some(picker) = self.drafts.contacts.as_mut() else {
+            return;
+        };
+        picker.demo_stage = Some(DemoContactStage::Review {
+            ticket: Id::unique(),
+            destination,
+            cards,
+        });
+    }
+
+    fn confirm_demo_contacts(&mut self, ticket: &Id) -> bool {
+        let Some(picker) = &self.drafts.contacts else {
+            return false;
+        };
+        let Some(DemoContactStage::Review {
+            ticket: id, cards, ..
+        }) = &picker.demo_stage
+        else {
+            return false;
+        };
+        if id != ticket {
+            return false;
+        }
+        if !self.demo_contact_picker_current(picker) {
+            self.drafts.contacts = None;
+            return false;
+        }
+        let chat_id = picker.chat_id.clone();
+        let names: Vec<_> = cards.iter().map(|(_, card)| card.name.as_str()).collect();
+        let content = MessageContent::Unsupported(contacts_label(&names));
+        self.drafts.contacts = None;
+        self.deliver_demo(chat_id, content, false).is_some()
+    }
+
+    fn send_live_contacts(&mut self) {
+        if self.is_demo_mode() || self.demo_store.is_some() {
+            return;
+        }
         let Some(picker) = self
             .drafts
             .contacts
-            .take_if(|picker| !picker.selected.is_empty())
+            .take_if(|picker| picker.demo_stage.is_none() && !picker.selected.is_empty())
         else {
             return;
         };
@@ -573,16 +900,10 @@ impl AppState {
                 phone: contact.phone.clone(),
             })
             .collect();
-        if !self.is_demo_mode() {
-            self.send_feature(FeatureCommand::SendContacts {
-                chat_id: picker.chat_id,
-                contacts: cards,
-            });
-            return;
-        }
-        let names: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
-        let content = MessageContent::Unsupported(contacts_label(&names));
-        self.deliver_demo(picker.chat_id, content, false);
+        self.send_feature(FeatureCommand::SendContacts {
+            chat_id: picker.chat_id,
+            contacts: cards,
+        });
     }
 
     fn send_sticker_file(&mut self, chat_id: ChatId, path: PathBuf) {

@@ -2,9 +2,9 @@
 
 use super::super::avatar::{AvatarSubject, avatar};
 use super::super::overlays::{check_indicator, dialog_header, modal, round_action};
-use super::{DIALOG_WIDTH, field, list_height};
+use super::{DIALOG_WIDTH, field, footer, list_height, pill_button};
 use crate::model::ThemeMode;
-use crate::state::compose::{CONTACT_SEARCH_ID, ComposeAction, ContactPicker};
+use crate::state::compose::{CONTACT_SEARCH_ID, ComposeAction, ContactPicker, DemoContactStage};
 use crate::state::selection::{FORWARD_SEARCH_ID, ForwardAction, ForwardDraft};
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, layout, palette, spacing, styles, typography};
@@ -21,12 +21,12 @@ struct PickerRow<'a> {
     toggle: Message,
 }
 
-struct Picker<'a> {
+struct Picker<'a, Query> {
     title: &'static str,
     close: Message,
     search_id: &'static str,
     query: &'a str,
-    on_query: fn(String) -> Message,
+    on_query: Query,
     rows: Vec<PickerRow<'a>>,
     chosen: Vec<&'a str>,
     send: Message,
@@ -68,6 +68,73 @@ pub fn forward<'a>(state: &'a AppState, draft: &'a ForwardDraft) -> Element<'a, 
 }
 
 pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'a, Message> {
+    let cancel = match &picker.demo_stage {
+        Some(DemoContactStage::Pick(ticket) | DemoContactStage::Review { ticket, .. }) => {
+            Message::Compose(ComposeAction::CancelDemoContacts(ticket.clone()))
+        }
+        None => Message::Compose(ComposeAction::Cancel),
+    };
+    if !state.contact_picker_render_current(picker) {
+        let mode = state.theme_mode;
+        if picker.demo_stage.is_some() {
+            return modal(
+                mode,
+                DIALOG_WIDTH,
+                column![
+                    dialog_header(mode, "Demo contact unavailable", cancel.clone()),
+                    text("Return to the active fictional chat."),
+                    footer(mode, cancel, ("Confirm demo share", None)),
+                ]
+                .spacing(spacing::MD),
+            );
+        }
+        // No ticket exists for this mixed-state legacy snapshot. Reconcile
+        // retires it; render no names, numbers, Send or unscoped dismiss action.
+        return modal(
+            mode,
+            DIALOG_WIDTH,
+            column![
+                text("Contact picker unavailable"),
+                text("No contacts can be shared from this state."),
+            ]
+            .spacing(spacing::MD),
+        );
+    }
+    let (send, demo_ticket) = match &picker.demo_stage {
+        Some(DemoContactStage::Pick(ticket)) => (
+            ComposeAction::ReviewDemoContacts(ticket.clone()),
+            Some(ticket.clone()),
+        ),
+        Some(DemoContactStage::Review {
+            ticket,
+            destination,
+            cards,
+        }) => {
+            let mode = state.theme_mode;
+            let details = column(cards.iter().map(|(_, card)| {
+                column![text(card.name.as_str()), text(card.phone.as_str())].into()
+            }));
+            let back = Message::Compose(ComposeAction::BackFromDemoContactReview(ticket.clone()));
+            let confirm = Message::Compose(ComposeAction::ConfirmDemoContacts(ticket.clone()));
+            return modal(
+                mode,
+                DIALOG_WIDTH,
+                column![
+                    dialog_header(mode, "Review contacts", cancel.clone()),
+                    text("Fictional demo · local simulation only"),
+                    text("Share with"),
+                    text(destination.as_ref()),
+                    scrollable(details).height(Length::Fixed(list_height(state))),
+                    pill_button("Back")
+                        .style(styles::secondary_pill_button(mode))
+                        .on_press(back),
+                    footer(mode, cancel, ("Confirm demo share", Some(confirm))),
+                ]
+                .spacing(spacing::MD),
+            );
+        }
+        None => (ComposeAction::SendContacts, None),
+    };
     let rows = state
         .contact_candidates()
         .into_iter()
@@ -77,7 +144,13 @@ pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'
             title: contact.name.as_ref(),
             detail: Some(&contact.phone),
             checked: picker.selected.contains(&contact.jid),
-            toggle: Message::Compose(ComposeAction::ToggleContact(contact.jid.clone())),
+            toggle: Message::Compose(match &demo_ticket {
+                Some(ticket) => ComposeAction::ToggleDemoContact {
+                    ticket: ticket.clone(),
+                    jid: contact.jid.clone(),
+                },
+                None => ComposeAction::ToggleContact(contact.jid.clone()),
+            }),
         })
         .collect();
     let chosen = picker
@@ -90,22 +163,48 @@ pub fn contacts<'a>(state: &'a AppState, picker: &'a ContactPicker) -> Element<'
     view(
         state,
         Picker {
-            title: "Send contacts",
-            close: Message::Compose(ComposeAction::Cancel),
+            title: if picker.demo_stage.is_some() {
+                "Select contacts"
+            } else {
+                "Send contacts"
+            },
+            close: cancel,
             search_id: CONTACT_SEARCH_ID,
             query: &picker.query,
-            on_query: |query| Message::Compose(ComposeAction::ContactQueryChanged(query)),
+            on_query: move |query| {
+                Message::Compose(match &demo_ticket {
+                    Some(ticket) => ComposeAction::DemoContactQueryChanged {
+                        ticket: ticket.clone(),
+                        query,
+                    },
+                    None => ComposeAction::ContactQueryChanged(query),
+                })
+            },
             rows,
             chosen,
-            send: Message::Compose(ComposeAction::SendContacts),
+            send: Message::Compose(send),
         },
     )
 }
 
-fn view<'a>(state: &'a AppState, picker: Picker<'a>) -> Element<'a, Message> {
+fn view<'a>(
+    state: &'a AppState,
+    picker: Picker<'a, impl Fn(String) -> Message + 'a>,
+) -> Element<'a, Message> {
     let mode = state.theme_mode;
     let p = palette(mode);
     let send = (!picker.chosen.is_empty()).then(|| picker.send.clone());
+    let action = if matches!(
+        &picker.send,
+        Message::Compose(ComposeAction::ReviewDemoContacts(_))
+    ) {
+        pill_button("Review")
+            .style(styles::primary_pill_button(mode))
+            .on_press_maybe(send)
+            .into()
+    } else {
+        round_action(mode, Icon::Send, send)
+    };
 
     let list: Element<'a, Message> = if picker.rows.is_empty() {
         container(
@@ -125,7 +224,7 @@ fn view<'a>(state: &'a AppState, picker: Picker<'a>) -> Element<'a, Message> {
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced)
             .width(Length::Fill),
-        round_action(mode, Icon::Send, send),
+        action,
     ]
     .spacing(spacing::SM)
     .align_y(Alignment::Center);

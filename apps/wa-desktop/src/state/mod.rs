@@ -945,8 +945,10 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.prepare_demo_contact_picker(&message);
         let old_rate_view = self.playback_rate_view();
         let task = self.handle_message(message);
+        self.reconcile_demo_contact_picker();
         if old_rate_view != self.playback_rate_view() {
             self.rotate_playback_rate_claim();
         }
@@ -1484,13 +1486,16 @@ impl AppState {
     }
 
     fn has_non_popup_modal(&self) -> bool {
+        self.drafts.contacts.is_some() || self.has_non_contact_modal()
+    }
+
+    fn has_non_contact_modal(&self) -> bool {
         self.confirm.is_some()
             || self.selection.is_some()
             || self.forward.is_some()
             || self.edit_draft.is_some()
             || self.drafts.poll.is_some()
             || self.drafts.event.is_some()
-            || self.drafts.contacts.is_some()
             || self.drafts.contact_form.is_some()
             || self.status_compose.is_some()
             || self.library.dialog.is_some()
