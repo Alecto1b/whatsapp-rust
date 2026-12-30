@@ -17,8 +17,6 @@ pub const STATUS_BACKGROUNDS: [u32; 6] = [
     0xFFD3_5400,
 ];
 
-const DEMO_CHANNEL_JID: &str = "120363999999999999@newsletter";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusCompose {
     /// The status text, or the caption when an image is attached.
@@ -87,8 +85,10 @@ async fn pick_status_image() -> Option<PathBuf> {
 }
 
 fn demo_channel(code: &str) -> ChannelSummary {
+    let id = ChatId::from(format!("demo-invite-{code}@newsletter"));
     ChannelSummary {
-        id: ChatId::from(DEMO_CHANNEL_JID),
+        avatar_color_idx: id.avatar_color_index(),
+        id,
         name: Arc::from(format!("Demo channel {code}")),
         description: "A sample channel available in demo mode".to_string(),
         subscribers: 1_280,
@@ -96,7 +96,6 @@ fn demo_channel(code: &str) -> ChannelSummary {
         unread_count: 0,
         last_post_preview: String::new(),
         last_post_ts: wacore::time::now_secs(),
-        avatar_color_idx: avatar_color_index_for(DEMO_CHANNEL_JID),
     }
 }
 
