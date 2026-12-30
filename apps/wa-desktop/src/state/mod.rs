@@ -947,6 +947,7 @@ impl AppState {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let old_rate_view = self.playback_rate_view();
         let task = self.handle_message(message);
+        self.reconcile_demo_invite_qr();
         if old_rate_view != self.playback_rate_view() {
             self.rotate_playback_rate_claim();
         }
@@ -1515,7 +1516,7 @@ impl AppState {
             self.dismiss_media_hub();
         } else if self.confirm.is_some() {
             self.confirm = None;
-        } else if self.dismiss_group_layer() {
+        } else if self.dismiss_group_layer() || self.dismiss_demo_invite_qr() {
         } else if let Some(selection) = self.selection.as_mut().filter(|s| s.confirm_delete) {
             selection.confirm_delete = false;
         } else if self.library.dialog.is_some() {

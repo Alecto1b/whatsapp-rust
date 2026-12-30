@@ -649,6 +649,11 @@ fn status_card_content<'a>(
         .into()
 }
 
+/// A local QR widget, without the pairing view or any pairing state.
+pub(super) fn local_inert_qr(payload: &str, total_size: f32) -> Element<'static, Message> {
+    OwnedQrCode::new(payload.to_owned(), total_size, Color::BLACK, Color::WHITE).into()
+}
+
 struct OwnedQrCode {
     payload: String,
     total_size: f32,

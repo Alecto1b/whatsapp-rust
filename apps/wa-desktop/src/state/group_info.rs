@@ -3,14 +3,14 @@
 use super::groups::GroupConfirm;
 use super::{AppState, Message};
 use crate::backend::api::{FeatureCommand, GroupCommand, GroupControls};
-use crate::model::{ChatId, RightDrawerMode};
+use crate::model::{AuthState, ChatId, NavTab, RightDrawerMode};
 use iced::Task;
 use std::sync::Arc;
 use wacore::iq::groups::GroupSubject;
 use wacore::protocol::StringLengthError;
 
 pub const GROUP_INFO_EDIT_ID: &str = "group-info-edit";
-const INVITE_PREFIX: &str = "https://chat.whatsapp.com/";
+const DEMO_INVITE_PREFIX: &str = "https://invite.example.invalid/demo/";
 const RESET_NOTICE: &str =
     "The previous invite link is now reset and a new invite link has been created.";
 
@@ -33,6 +33,26 @@ pub struct InviteLink {
     /// `None` while the link is being fetched.
     pub link: Option<Arc<str>>,
     demo_resets: u32,
+}
+
+#[derive(Debug)]
+pub(super) struct DemoInviteQr {
+    chat_id: ChatId,
+    link: Arc<str>,
+    revision: u32,
+    ticket: Arc<()>,
+    visible: bool,
+}
+
+impl DemoInviteQr {
+    fn matches(&self, invite: &InviteLink) -> bool {
+        self.chat_id == invite.chat_id
+            && self.revision == invite.demo_resets
+            && invite
+                .link
+                .as_ref()
+                .is_some_and(|link| Arc::ptr_eq(&self.link, link))
+    }
 }
 
 #[derive(Debug)]
@@ -140,6 +160,16 @@ impl AppState {
         }
     }
 
+    fn demo_invite_revision(&self, chat_id: &ChatId) -> Option<u32> {
+        self.demo_store.as_ref().map(|store| {
+            store
+                .invite_revisions
+                .get(chat_id)
+                .copied()
+                .unwrap_or_default()
+        })
+    }
+
     pub(super) fn open_invite_link(&mut self) {
         let Some(details) = self.active_group_details() else {
             return;
@@ -149,19 +179,19 @@ impl AppState {
         }
         let chat_id = details.chat_id.clone();
         self.set_right_drawer(RightDrawerMode::GroupInvite);
-        let known = self
-            .groups
-            .invite
-            .as_ref()
-            .is_some_and(|invite| invite.chat_id == chat_id);
+        let demo_revision = self.demo_invite_revision(&chat_id);
+        let demo_link = demo_revision.map(|revision| demo_invite_link(&chat_id, revision));
+        let known = self.groups.invite.as_ref().is_some_and(|invite| {
+            invite.chat_id == chat_id
+                && demo_revision.is_none_or(|revision| {
+                    invite.demo_resets == revision && invite.link == demo_link
+                })
+        });
         if !known {
             self.groups.invite = Some(InviteLink {
                 chat_id: chat_id.clone(),
-                link: self
-                    .demo_store
-                    .is_some()
-                    .then(|| demo_invite_link(&chat_id, 0)),
-                demo_resets: 0,
+                link: demo_link,
+                demo_resets: demo_revision.unwrap_or_default(),
             });
         }
         if self.demo_store.is_none() {
@@ -192,26 +222,36 @@ impl AppState {
     }
 
     pub(super) fn reset_invite_link(&mut self, chat_id: ChatId) {
-        if self.demo_store.is_none() {
+        let Some(store) = self.demo_store.as_mut() else {
             self.send_feature(FeatureCommand::Group(GroupCommand::InviteLink {
                 chat_id,
                 reset: true,
             }));
             return;
-        }
+        };
         if let Some(invite) = self
             .groups
             .invite
             .as_mut()
             .filter(|invite| invite.chat_id == chat_id)
         {
-            invite.demo_resets += 1;
-            invite.link = Some(demo_invite_link(&chat_id, invite.demo_resets));
+            let revision = store.invite_revisions.entry(chat_id.clone()).or_default();
+            let Some(next) = revision.checked_add(1) else {
+                return;
+            };
+            *revision = next;
+            invite.demo_resets = next;
+            invite.link = Some(demo_invite_link(&chat_id, next));
             self.toast_error = Some(RESET_NOTICE.to_string());
         }
     }
 
     pub(super) fn invite_link_loaded(&mut self, chat_id: &ChatId, link: Arc<str>, reset: bool) {
+        // The offline demo generates all of its invite revisions locally.
+        // A queued backend response must never replace that authority.
+        if self.demo_store.is_some() {
+            return;
+        }
         let Some(invite) = self
             .groups
             .invite
@@ -224,6 +264,103 @@ impl AppState {
         if reset {
             self.toast_error = Some(RESET_NOTICE.to_string());
         }
+    }
+
+    /// Synthetic links from an offline demo drawer only. Never inspect a live QR payload.
+    fn demo_invite_for_qr(&self) -> Option<&InviteLink> {
+        if self.demo_store.is_none()
+            || self.backend.is_some()
+            || !self.is_demo_mode()
+            || !matches!(
+                &self.auth,
+                AuthState::Connected { self_jid, .. }
+                    if self_jid.as_ref() == super::demo_seed::DEMO_SELF_JID
+            )
+            || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
+            || self.right_drawer != RightDrawerMode::GroupInvite
+            || self.has_modal()
+            || self.groups.confirm.is_some()
+            || self.groups.add_members.is_some()
+            || self.groups.editing.is_some()
+            || self
+                .active_attach_preview()
+                .is_some_and(|preview| preview.prompt.is_some())
+        {
+            return None;
+        }
+        let details = self.active_group_details()?;
+        if !self.group_controls(details).i_am_admin {
+            return None;
+        }
+        let invite = self
+            .groups
+            .invite
+            .as_ref()
+            .filter(|invite| invite.chat_id == details.chat_id)?;
+        let code = invite.link.as_deref()?.strip_prefix(DEMO_INVITE_PREFIX)?;
+        if code.len() != 22 || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        // A valid-looking inert payload must also belong to this local revision.
+        let revision = self.demo_invite_revision(&invite.chat_id)?;
+        let expected = demo_invite_link(&invite.chat_id, revision);
+        (invite.demo_resets == revision && invite.link.as_deref() == Some(expected.as_ref()))
+            .then_some(invite)
+    }
+
+    pub(super) fn reconcile_demo_invite_qr(&mut self) {
+        let Some(invite) = self.demo_invite_for_qr() else {
+            self.groups.demo_invite_qr = None;
+            return;
+        };
+        if self
+            .groups
+            .demo_invite_qr
+            .as_ref()
+            .is_some_and(|qr| qr.matches(invite))
+        {
+            return;
+        }
+        self.groups.demo_invite_qr = invite.link.as_ref().map(|link| DemoInviteQr {
+            chat_id: invite.chat_id.clone(),
+            link: Arc::clone(link),
+            revision: invite.demo_resets,
+            ticket: Arc::new(()),
+            visible: false,
+        });
+    }
+
+    pub(crate) fn demo_invite_qr_view(&self) -> Option<(&Arc<()>, Option<&str>)> {
+        let invite = self.demo_invite_for_qr()?;
+        let qr = self.groups.demo_invite_qr.as_ref()?;
+        qr.matches(invite)
+            .then_some((&qr.ticket, qr.visible.then_some(qr.link.as_ref())))
+    }
+
+    pub(super) fn set_demo_invite_qr(&mut self, ticket: Arc<()>, visible: bool) -> bool {
+        if !self
+            .demo_invite_qr_view()
+            .is_some_and(|(current, payload)| {
+                Arc::ptr_eq(current, &ticket) && payload.is_some() != visible
+            })
+        {
+            return false;
+        }
+        let Some(qr) = &mut self.groups.demo_invite_qr else {
+            return false;
+        };
+        qr.visible = visible;
+        // Reject delayed or duplicate clicks from the previous frame.
+        qr.ticket = Arc::new(());
+        true
+    }
+
+    /// Escape hides the synthetic preview before closing the original drawer.
+    pub(super) fn dismiss_demo_invite_qr(&mut self) -> bool {
+        let Some((ticket, Some(_))) = self.demo_invite_qr_view() else {
+            return false;
+        };
+        self.set_demo_invite_qr(Arc::clone(ticket), false)
     }
 
     /// The fetched link of the group whose invite drawer is open.
@@ -252,7 +389,7 @@ fn demo_invite_link(chat_id: &ChatId, resets: u32) -> Arc<str> {
             char::from(ALPHABET[(mixed % ALPHABET.len() as u64) as usize])
         })
         .collect();
-    Arc::from(format!("{INVITE_PREFIX}{code}"))
+    Arc::from(format!("{DEMO_INVITE_PREFIX}{code}"))
 }
 
 #[cfg(test)]
