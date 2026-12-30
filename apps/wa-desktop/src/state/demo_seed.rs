@@ -39,6 +39,7 @@ pub struct DemoStore {
     pub details_by_chat: HashMap<ChatId, ChatDetails>,
     pub next_msg_seq: u64,
     pub qr_refresh_nonce: u64,
+    pub(super) offchat_unstar_seed: Option<Arc<()>>,
     pub multi_select_polls: HashSet<Arc<str>>,
 }
 
@@ -1118,6 +1119,7 @@ pub fn build_demo_dataset() -> DemoDataset {
         details_by_chat,
         next_msg_seq: 1_000,
         qr_refresh_nonce: 1,
+        offchat_unstar_seed: None,
         multi_select_polls: HashSet::new(),
     };
 
@@ -2481,6 +2483,7 @@ mod tests {
                 details_by_chat: HashMap::new(),
                 next_msg_seq: 0,
                 qr_refresh_nonce: 0,
+                offchat_unstar_seed: None,
                 multi_select_polls: HashSet::new(),
             },
             chat_id,

@@ -406,7 +406,11 @@ fn starred_view(state: &AppState) -> Element<'_, Message> {
         let rows: Vec<Element<'_, Message>> = state
             .starred_messages
             .iter()
-            .map(|item| starred_message_row(mode, item, sender_photo(state, &item.message), now_ts))
+            .map(|item| {
+                let card =
+                    starred_message_row(mode, item, sender_photo(state, &item.message), now_ts);
+                demo_offchat_actions(state, item, card)
+            })
             .collect();
         scrollable(
             column(rows)
@@ -437,6 +441,46 @@ fn starred_view(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill)
     .style(styles::surface_panel(mode))
     .into()
+}
+
+/// The demo-only disclosure is a sibling of the ordinary navigation button,
+/// never nested inside it. No unstar click can become a SelectChat.
+fn demo_offchat_actions<'a>(
+    state: &'a AppState,
+    item: &'a StarredMessageItem,
+    card: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let mode = state.theme_mode;
+    if let Some((cancel, confirm)) = state.demo_offchat_menu_actions(item) {
+        let controls = column![
+            text("Remove this bookmark? (demo)").size(typography::CHAT_PREVIEW),
+            row![
+                button(text("Cancel unstar"))
+                    .style(styles::text_link_button(mode))
+                    .on_press(cancel),
+                button(text("Confirm unstar (demo)"))
+                    .style(styles::text_link_button(mode))
+                    .on_press(confirm),
+            ]
+            .spacing(spacing::SM),
+        ]
+        .spacing(spacing::XS)
+        .padding(spacing::SM);
+        return column![card, controls]
+            .spacing(spacing::XS)
+            .width(Length::Fill)
+            .into();
+    }
+    if let Some(open) = state.demo_offchat_open_action(item) {
+        let disclosure = button(text("Unstar (demo)"))
+            .style(styles::text_link_button(mode))
+            .on_press(open);
+        return column![card, disclosure]
+            .spacing(spacing::XS)
+            .width(Length::Fill)
+            .into();
+    }
+    card
 }
 
 fn starred_message_row<'a>(
