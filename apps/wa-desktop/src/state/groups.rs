@@ -82,6 +82,7 @@ pub struct Groups {
     pub confirm: Option<GroupConfirm>,
     pub editing: Option<InfoEdit>,
     pub invite: Option<InviteLink>,
+    pub(super) demo_invite_qr: Option<super::group_info::DemoInviteQr>,
     pub(super) controls: HashMap<ChatId, GroupControls>,
     pub(super) pending_settings: HashSet<(ChatId, GroupSetting)>,
 }
@@ -107,6 +108,7 @@ pub enum GroupAction {
     CancelInfoEdit,
     OpenInvite,
     CopyInviteLink,
+    SetDemoInviteQr { ticket: Arc<()>, visible: bool },
     ResetInviteLink,
     OpenPermissions,
     SetSetting(GroupSetting, bool),
@@ -153,6 +155,15 @@ impl AppState {
             GroupAction::CancelInfoEdit => self.groups.editing = None,
             GroupAction::OpenInvite => self.open_invite_link(),
             GroupAction::CopyInviteLink => return self.copy_invite_link(),
+            GroupAction::SetDemoInviteQr { ticket, visible } => {
+                if self.set_demo_invite_qr(ticket, visible) && visible {
+                    // Do not leave a background composer receiving Enter or text.
+                    // Closing the preview leaves the original drawer unchanged.
+                    return iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    );
+                }
+            }
             GroupAction::ResetInviteLink => self.ask_reset_invite_link(),
             GroupAction::OpenPermissions => self.open_group_permissions(),
             GroupAction::SetSetting(setting, on) => self.set_group_setting(setting, on),

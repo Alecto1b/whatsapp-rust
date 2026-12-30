@@ -41,6 +41,8 @@ pub struct DemoStore {
     pub qr_refresh_nonce: u64,
     pub(super) offchat_unstar_seed: Option<Arc<()>>,
     pub multi_select_polls: HashSet<Arc<str>>,
+    /// Local demo invite resets stay scoped to the group for this fixture.
+    pub(super) invite_revisions: HashMap<ChatId, u32>,
 }
 
 pub struct DemoDataset {
@@ -1121,6 +1123,7 @@ pub fn build_demo_dataset() -> DemoDataset {
         qr_refresh_nonce: 1,
         offchat_unstar_seed: None,
         multi_select_polls: HashSet::new(),
+        invite_revisions: HashMap::new(),
     };
 
     let (initial_messages, initial_has_more) = store.initial_page(&rust_core_id);
@@ -2485,6 +2488,7 @@ mod tests {
                 qr_refresh_nonce: 0,
                 offchat_unstar_seed: None,
                 multi_select_polls: HashSet::new(),
+                invite_revisions: HashMap::new(),
             },
             chat_id,
         )

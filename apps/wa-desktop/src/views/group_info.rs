@@ -1,7 +1,7 @@
 //! Group info surfaces: the editable subject and description, and the invite link drawer.
 
 use super::avatar::{AvatarSubject, avatar};
-use super::{FONT_MEDIUM, header_button};
+use super::{FONT_MEDIUM, header_button, pairing};
 use crate::model::{ChatDetails, RightDrawerMode, ThemeMode};
 use crate::state::group_info::{
     GROUP_INFO_EDIT_ID, InfoEdit, InfoField, can_edit_info, checked_group_subject,
@@ -11,6 +11,7 @@ use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, layout, palette, spacing, styles, typography};
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Length, Padding};
+use std::sync::Arc;
 
 const INVITE_AVATAR: f32 = 56.0;
 
@@ -268,16 +269,54 @@ pub fn invite_drawer(state: &AppState) -> Element<'_, Message> {
             link_ready.then_some(Message::Groups(GroupAction::ResetInviteLink)),
         ),
     ];
-    let body = column![
-        container(column![summary, note].spacing(spacing::LG))
-            .width(Length::Fill)
-            .padding(Padding::from([spacing::XL, spacing::XL]))
-            .style(styles::info_drawer_section(mode)),
-        container(actions)
-            .width(Length::Fill)
-            .style(styles::info_drawer_section(mode)),
-    ]
-    .spacing(spacing::SM);
+    let demo_qr_view = state.demo_invite_qr_view();
+    let prioritize_qr =
+        state.is_narrow_single_pane() && demo_qr_view.is_some_and(|(_, payload)| payload.is_some());
+    let mut demo_qr = demo_qr_view.map(|(ticket, payload)| {
+        let title = if payload.is_some() {
+            "Hide demo QR code"
+        } else {
+            "Show demo QR code"
+        };
+        container(
+            column![
+                button(title).on_press(Message::Groups(GroupAction::SetDemoInviteQr {
+                    ticket: Arc::clone(ticket),
+                    visible: payload.is_none(),
+                })),
+            ]
+            .push(payload.map(|payload| {
+                column![
+                    pairing::local_inert_qr(payload, 185.0),
+                    text("Demo only. This code cannot be used to join."),
+                ]
+                .spacing(spacing::SM)
+                .align_x(Alignment::Center)
+            }))
+            .spacing(spacing::MD)
+            .align_x(Alignment::Center),
+        )
+        .padding(spacing::MD)
+        .center_x(Length::Fill)
+        .style(styles::info_drawer_section(mode))
+    });
+    // On the smallest supported window, put the opened preview first so its
+    // whole code and explanation are visible without scrolling past actions.
+    let body = column![]
+        .push(if prioritize_qr { demo_qr.take() } else { None })
+        .push(
+            container(column![summary, note].spacing(spacing::LG))
+                .width(Length::Fill)
+                .padding(Padding::from([spacing::XL, spacing::XL]))
+                .style(styles::info_drawer_section(mode)),
+        )
+        .push(
+            container(actions)
+                .width(Length::Fill)
+                .style(styles::info_drawer_section(mode)),
+        )
+        .push(demo_qr)
+        .spacing(spacing::SM);
     column![
         header,
         scrollable(body)
