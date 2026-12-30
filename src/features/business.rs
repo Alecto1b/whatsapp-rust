@@ -787,6 +787,15 @@ fn parse_catalog_http_response(
     }
     let mut payload = payload
         .map_err(|_| BusinessError::malformed(operation, "invalid HTTP GraphQL response"))?;
+    // A malformed errors field must not turn partial data into a success.
+    // Preserve the existing GraphQL error-code and HTTP status priority above.
+    let errors = &payload["errors"];
+    if !errors.is_null() && !errors.is_array() {
+        return Err(BusinessError::malformed(
+            operation,
+            "GraphQL errors is not an array",
+        ));
+    }
     response_data(
         payload
             .get_mut("data")
@@ -1313,6 +1322,78 @@ mod tests {
         assert!(matches!(
             parse_catalog_http_response(response, "catalog"),
             Err(BusinessError::CatalogGraphQl { code: Some(100) })
+        ));
+    }
+
+    #[test]
+    fn catalog_http_rejects_malformed_errors_with_partial_data() {
+        for (operation, data) in [
+            (
+                "catalog",
+                json!({ "xwa_product_catalog_get_product_catalog": {
+                    "product_catalog": { "products": [{ "id": "fictional-1" }] }
+                } }),
+            ),
+            (
+                "collections",
+                json!({ "xwa_product_catalog_get_collections": {
+                    "collections": [{ "id": "fictional-1" }]
+                } }),
+            ),
+        ] {
+            for errors in [
+                json!({ "code": 123 }),
+                json!("failed"),
+                json!(123),
+                json!(false),
+            ] {
+                let response = crate::http::HttpResponse::new(
+                    200,
+                    serde_json::to_vec(&json!({ "data": data, "errors": errors })).unwrap(),
+                );
+                assert!(matches!(
+                    parse_catalog_http_response(response, operation),
+                    Err(BusinessError::MalformedResponse {
+                        operation: actual,
+                        detail,
+                    }) if actual == operation && detail == "GraphQL errors is not an array"
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_http_accepts_absent_null_or_empty_errors() {
+        for payload in [
+            json!({ "data": {} }),
+            json!({ "data": {}, "errors": null }),
+            json!({ "data": {}, "errors": [] }),
+        ] {
+            let response =
+                crate::http::HttpResponse::new(200, serde_json::to_vec(&payload).unwrap());
+            assert_eq!(
+                parse_catalog_http_response(response, "catalog").unwrap(),
+                json!({})
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_errors_do_not_change_existing_auth_or_http_error_priority() {
+        let auth = crate::http::HttpResponse::new(
+            200,
+            br#"{"data":{},"error":{"code":190},"errors":"malformed"}"#.to_vec(),
+        );
+        assert!(matches!(
+            parse_catalog_http_response(auth, "catalog"),
+            Err(BusinessError::CatalogGraphQl { code: Some(190) })
+        ));
+
+        let http =
+            crate::http::HttpResponse::new(503, br#"{"data":{},"errors":"malformed"}"#.to_vec());
+        assert!(matches!(
+            parse_catalog_http_response(http, "catalog"),
+            Err(BusinessError::CatalogHttp(HttpStatusError { status: 503 }))
         ));
     }
 
