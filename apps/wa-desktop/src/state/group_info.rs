@@ -251,7 +251,11 @@ impl AppState {
         if self.demo_store.is_none()
             || self.backend.is_some()
             || !self.is_demo_mode()
-            || !matches!(self.auth, AuthState::Connected { .. })
+            || !matches!(
+                &self.auth,
+                AuthState::Connected { self_jid, .. }
+                    if self_jid.as_ref() == super::demo_seed::DEMO_SELF_JID
+            )
             || !matches!(self.nav_tab, NavTab::Chats | NavTab::Archived)
             || self.right_drawer != RightDrawerMode::GroupInvite
             || self.has_modal()

@@ -2,7 +2,7 @@ use super::super::groups::GroupAction;
 use super::super::groups::tests::{group_commands, group_event, live, press, shows};
 use super::InfoField;
 use crate::backend::api::{GroupCommand, GroupControls, GroupEvent};
-use crate::model::{ChatId, RightDrawerMode, ThemeMode};
+use crate::model::{AuthState, BackendEvent, ChatId, RightDrawerMode, ThemeMode};
 use crate::state::demo_seed::CHAT_RUST_CORE;
 use crate::state::{AppState, Message};
 use crate::views::test_support::demo_state_with;
@@ -340,6 +340,114 @@ fn demo_invite_qr_never_connects_when_mock_live_backend_is_present() {
     assert!(state.demo_invite_qr_view().is_none());
     assert!(!shows(&state, SHOW_DEMO_QR));
     assert!(commands.is_empty());
+}
+
+fn set_demo_qr_auth(state: &mut AppState, auth: AuthState) {
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+        auth,
+    ))));
+}
+
+#[test]
+fn demo_invite_qr_requires_the_fixture_owner_and_rejects_old_click_after_owner_change() {
+    let mut state = offline_demo_invite("demo-invite-qr-owner");
+    let original_auth = state.auth.clone();
+    let other_auth = AuthState::Connected {
+        self_jid: Arc::from("15550109999@s.whatsapp.net"),
+        self_name: "Synthetic other".into(),
+        self_about: String::new(),
+    };
+    let stale = pending_demo_qr_click(&state, true);
+
+    set_demo_qr_auth(&mut state, other_auth.clone());
+    assert!(state.demo_invite_qr_view().is_none());
+    assert!(!shows(&state, SHOW_DEMO_QR));
+    group(&mut state, stale.clone());
+    assert!(state.demo_invite_qr_view().is_none());
+
+    set_demo_qr_auth(&mut state, original_auth.clone());
+    group(&mut state, stale);
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert!(shows(&state, SHOW_DEMO_QR));
+    press(&mut state, SHOW_DEMO_QR);
+    assert!(displayed_demo_qr(&state).is_some());
+
+    set_demo_qr_auth(&mut state, other_auth);
+    assert!(state.demo_invite_qr_view().is_none());
+    assert!(!shows(&state, INERT_DEMO_QR));
+    set_demo_qr_auth(&mut state, original_auth);
+    assert!(shows(&state, SHOW_DEMO_QR));
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert!(state.backend.is_none());
+}
+
+#[test]
+fn demo_invite_qr_rejects_non_demo_and_malformed_links_without_reusing_old_clicks() {
+    let mut state = offline_demo_invite("demo-invite-qr-prefix");
+    let original_link = Arc::clone(state.active_invite_link().unwrap());
+    // In-memory strings only; never open, copy or resolve them.
+    for link in [
+        "https://chat.whatsapp.com/0000000000000000000000",
+        "https://invite.example.invalid/demo/000000000000000000000!",
+        "https://invite.example.invalid/demo/short",
+    ] {
+        let stale = pending_demo_qr_click(&state, true);
+        group_event(
+            &mut state,
+            GroupEvent::InviteLink {
+                chat_id: ChatId::from(CHAT_RUST_CORE),
+                link: Arc::from(link),
+                reset: false,
+            },
+        );
+        group(&mut state, stale.clone());
+        assert!(state.demo_invite_qr_view().is_none());
+        assert!(!shows(&state, SHOW_DEMO_QR));
+
+        group_event(
+            &mut state,
+            GroupEvent::InviteLink {
+                chat_id: ChatId::from(CHAT_RUST_CORE),
+                link: Arc::clone(&original_link),
+                reset: false,
+            },
+        );
+        group(&mut state, stale);
+        assert_eq!(displayed_demo_qr(&state), None);
+        assert!(shows(&state, SHOW_DEMO_QR));
+    }
+    press(&mut state, SHOW_DEMO_QR);
+    assert_eq!(displayed_demo_qr(&state), Some(original_link.as_ref()));
+    assert!(state.backend.is_none());
+}
+
+#[test]
+fn demo_invite_qr_rejects_backend_even_when_demo_store_and_config_remain() {
+    let mut state = offline_demo_invite("demo-invite-qr-mixed");
+    let stale = pending_demo_qr_click(&state, true);
+    let (backend, commands) = crate::backend::BackendHandle::with_command_receiver(
+        &crate::backend::test_support::temp_dir("demo-invite-qr-mixed-receiver"),
+    )
+    .expect("mock backend");
+    state.backend = Some(backend);
+    assert!(state.demo_store.is_some());
+    assert!(state.is_demo_mode());
+
+    group(&mut state, stale.clone());
+    assert!(state.demo_invite_qr_view().is_none());
+    assert!(!shows(&state, SHOW_DEMO_QR));
+    assert!(commands.is_empty());
+
+    // Retain the mock handle through the assertion: its Drop queues Shutdown.
+    let retained_backend = state.backend.take().unwrap();
+    group(&mut state, GroupAction::CancelConfirm);
+    group(&mut state, stale);
+    assert_eq!(displayed_demo_qr(&state), None);
+    assert!(shows(&state, SHOW_DEMO_QR));
+    press(&mut state, SHOW_DEMO_QR);
+    assert!(displayed_demo_qr(&state).is_some());
+    assert!(commands.is_empty());
+    drop(retained_backend);
 }
 
 fn min_qr_demo(label: &str) -> AppState {
