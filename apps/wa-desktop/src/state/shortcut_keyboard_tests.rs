@@ -447,7 +447,10 @@ fn escape_keeps_existing_dismissal_when_a_desktop_link_stacks_a_contact_form() {
     let incoming = LaunchRequest::from_line("open 15550109876").expect("test number");
     let _ = state.update(Message::Desktop(DesktopAction::Launched(incoming)));
     assert_eq!(state.nav_tab, NavTab::NewChat);
-    assert!(state.drafts.contacts.is_some());
+    assert!(
+        state.drafts.contacts.is_none(),
+        "fictional picker retires on route away"
+    );
     assert!(state.drafts.contact_form.is_some());
     assert_eq!(state.active_chat_id, chat);
 

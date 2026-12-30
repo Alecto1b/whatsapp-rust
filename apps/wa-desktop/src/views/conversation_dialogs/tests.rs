@@ -864,6 +864,20 @@ fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
     assert_eq!(state.composer.text(), "Unsent composer fixture");
 }
 
+fn pick_contact_widget(state: &mut AppState, jid: &str) {
+    let name = state
+        .library
+        .contacts
+        .iter()
+        .find(|c| c.jid.as_str() == jid)
+        .unwrap()
+        .name
+        .clone();
+    interact(state, dialog, |ui| {
+        ui.click(name.as_ref()).expect("actual contact row");
+    });
+}
+
 #[test]
 fn first_contact_picker_enter_reviews_without_sending_the_demo_card() {
     use crate::state::compose::CONTACT_SEARCH_ID;
@@ -871,9 +885,7 @@ fn first_contact_picker_enter_reviews_without_sending_the_demo_card() {
 
     let mut state = demo_state("contact-picker-first-enter");
     let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
-    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
-        ChatId::from(CHAT_OWEN),
-    )));
+    pick_contact_widget(&mut state, CHAT_OWEN);
     let name = state
         .library
         .contacts
@@ -960,9 +972,7 @@ fn contact_review_keeps_enter_away_from_the_retained_root_composer() {
     let cache = ui.into_cache();
 
     let opening = state.update(Message::Compose(ComposeAction::OpenContactPicker));
-    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
-        ChatId::from(CHAT_OWEN),
-    )));
+    pick_contact_widget(&mut state, CHAT_OWEN);
     let mut ui = UserInterface::build(crate::views::root(&state), size, cache, &mut renderer);
     let mut effects = task::into_stream(opening).expect("search focus");
     block_on(async {
@@ -1034,26 +1044,41 @@ fn demo_contact_pointer_requires_a_separate_confirm_after_review() {
         .expect("visible disabled Review");
     assert!(empty_picker.into_messages().next().is_none());
     for jid in [CHAT_OWEN, CHAT_PRIYA] {
-        let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
-            ChatId::from(jid),
-        )));
+        pick_contact_widget(&mut state, jid);
     }
 
     {
-        // Render the non-demo branch with synthetic contacts; do not run a live send.
+        // The old mixed-mode snapshot must not expose cached names/numbers.
         let mut live_picker = state.drafts.contacts.clone().expect("fixture picker");
         live_picker.demo_stage = None;
-        let mut live = Simulator::with_size(
+        let mut mixed = Simulator::with_size(
             settings(),
             size,
             super::picker::contacts(&state, &live_picker),
         );
+        assert!(mixed.find("Contact picker unavailable").is_ok());
+        assert!(mixed.find("Send contacts").is_err());
+        for name in &names {
+            assert!(mixed.find(name.as_ref()).is_err());
+        }
+
+        // Coherent no-store fake live receiver: legacy view remains unchanged.
+        let (mut live_state, commands) = crate::state::chat_search::fixture_with_backend();
+        live_state.config.demo_mode = crate::model::DemoMode::Live;
+        live_state.library.contacts = state.library.contacts.clone();
+        live_state.drafts.contacts = Some(live_picker.clone());
+        let mut live = Simulator::with_size(
+            settings(),
+            size,
+            super::picker::contacts(&live_state, &live_picker),
+        );
         assert!(live.find("Send contacts").is_ok());
         assert!(live.find("Review").is_err());
+        assert!(commands.try_recv().is_err());
     }
 
     let mut picker = Simulator::with_size(settings(), size, dialog(&state));
-    assert!(picker.find("Confirm share").is_err());
+    assert!(picker.find("Confirm demo share").is_err());
     picker.click("Review").expect("visible enabled Review");
     let review: Vec<_> = picker.into_messages().collect();
     assert!(matches!(
@@ -1067,12 +1092,17 @@ fn demo_contact_pointer_requires_a_separate_confirm_after_review() {
 
     let mut confirmation = Simulator::with_size(settings(), size, dialog(&state));
     assert!(confirmation.find("Review contacts").is_ok());
+    assert!(
+        confirmation
+            .find("Fictional demo · local simulation only")
+            .is_ok()
+    );
     assert!(confirmation.find(destination.as_ref()).is_ok());
     for name in &names {
         assert!(confirmation.find(name.as_ref()).is_ok());
     }
     confirmation
-        .click("Confirm share")
+        .click("Confirm demo share")
         .expect("distinct confirm button");
     let send: Vec<_> = confirmation.into_messages().collect();
     assert!(matches!(
@@ -1088,4 +1118,257 @@ fn demo_contact_pointer_requires_a_separate_confirm_after_review() {
         MessageContent::Unsupported("2 contacts".into())
     );
     assert!(state.drafts.contacts.is_none());
+}
+
+#[test]
+fn demo_contact_review_widget_hides_changed_identity_before_delayed_confirm() {
+    use iced_test::Simulator;
+    use std::sync::Arc;
+    let mut state = demo_state("contact-demo-widget-stale-identity");
+    let before = state.messages.len();
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let row = state
+        .library
+        .contacts
+        .iter()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap();
+    let name = row.name.clone();
+    let mut picker =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+    picker.click(name.as_ref()).unwrap();
+    for action in picker.into_messages() {
+        let _ = state.update(action);
+    }
+    let mut picker =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+    picker.click("Review").unwrap();
+    for action in picker.into_messages() {
+        let _ = state.update(action);
+    }
+    let mut review =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+    review.click("Confirm demo share").unwrap();
+    let callbacks: Vec<_> = review.into_messages().collect();
+    assert!(matches!(
+        callbacks.as_slice(),
+        [Message::Compose(ComposeAction::ConfirmDemoContacts(_))]
+    ));
+
+    // A cached contact identity changes before dispatch of the captured click.
+    // Even direct rendering of the old picker must no longer show its snapshot.
+    state
+        .library
+        .contacts
+        .iter_mut()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap()
+        .name = Arc::from("Other fictional identity");
+    let mut blocked =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+    assert!(blocked.find("Demo contact unavailable").is_ok());
+    assert!(blocked.find(name.as_ref()).is_err());
+    blocked.click("Confirm demo share").unwrap();
+    assert!(
+        blocked.into_messages().next().is_none(),
+        "disabled old review cannot dispatch"
+    );
+    for action in callbacks {
+        let _ = state.update(action);
+    }
+    assert_eq!(state.messages.len(), before);
+    assert!(state.drafts.contacts.is_none());
+}
+
+#[test]
+fn actual_demo_contact_cancel_is_ticketed_and_keeps_newer_review_or_poll() {
+    use iced_test::Simulator;
+    let mut state = demo_state("contact-demo-cancel-real-widget");
+    let before = state.messages.len();
+    let open_review = |state: &mut AppState| {
+        let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+        pick_contact_widget(state, CHAT_OWEN);
+        let mut picker =
+            Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(state));
+        picker.click("Review").unwrap();
+        for message in picker.into_messages() {
+            let _ = state.update(message);
+        }
+    };
+    open_review(&mut state);
+    let mut review =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+    review.click("Cancel").unwrap();
+    let cancelled: Vec<_> = review.into_messages().collect();
+    assert!(matches!(
+        cancelled.as_slice(),
+        [Message::Compose(ComposeAction::CancelDemoContacts(_))]
+    ));
+    let stale = cancelled.into_iter().next().unwrap();
+    let _ = state.update(stale.clone());
+    assert!(state.drafts.contacts.is_none());
+    open_review(&mut state);
+    let _ = state.update(stale.clone());
+    let mut fresh =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(&state));
+    assert!(fresh.find("Review contacts").is_ok());
+    assert!(fresh.find("Confirm demo share").is_ok());
+    drop(fresh);
+    let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+    let _ = state.update(stale);
+    assert!(state.drafts.contacts.is_none());
+    assert!(state.drafts.poll.is_some());
+    assert_eq!(state.messages.len(), before);
+}
+
+// Capture real widget actions, but delay the update until the test has
+// deliberately replaced the originating Pick visit.
+fn contact_picker_callbacks(state: &AppState, name: &str) -> (Message, Message) {
+    use crate::state::compose::CONTACT_SEARCH_ID;
+    use iced_test::Simulator;
+
+    let mut row = Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(state));
+    row.click(name).expect("actual contact row");
+    let mut row_messages = row.into_messages();
+    let toggle = row_messages.next().expect("contact toggle");
+    assert!(row_messages.next().is_none());
+
+    let mut search =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(state));
+    search
+        .click(iced::widget::Id::new(CONTACT_SEARCH_ID))
+        .expect("contact search");
+    let _ = search.typewrite("x");
+    let mut query_messages = search.into_messages();
+    let query = query_messages.next().expect("contact query changed");
+    assert!(query_messages.next().is_none());
+    (toggle, query)
+}
+
+#[test]
+fn stale_demo_picker_rows_and_query_cannot_modify_new_pick_or_review_back() {
+    use crate::state::compose::DemoContactStage;
+    let mut state = demo_state("contact-demo-picker-widget-replay");
+    let before = state.messages.len();
+    state.type_draft("Unsent contact search fixture");
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let name = state
+        .library
+        .contacts
+        .iter()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap()
+        .name
+        .clone();
+    let (old_toggle, old_query) = contact_picker_callbacks(&state, name.as_ref());
+    let old_ticket = match state
+        .drafts
+        .contacts
+        .as_ref()
+        .and_then(|p| p.demo_stage.clone())
+    {
+        Some(DemoContactStage::Pick(ticket)) => ticket,
+        _ => panic!("current demo Pick required"),
+    };
+    assert!(
+        matches!(&old_toggle, Message::Compose(ComposeAction::ToggleDemoContact {ticket, jid})
+        if ticket == &old_ticket && jid.as_str() == CHAT_OWEN)
+    );
+    assert!(
+        matches!(&old_query, Message::Compose(ComposeAction::DemoContactQueryChanged {ticket, query})
+        if ticket == &old_ticket && query == "x")
+    );
+
+    let _ = state.update(Message::Compose(ComposeAction::CancelDemoContacts(
+        old_ticket,
+    )));
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let fresh = state.drafts.contacts.clone().unwrap();
+    let _ = state.update(old_toggle.clone());
+    let _ = state.update(old_query.clone());
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        ChatId::from(CHAT_OWEN),
+    )));
+    let _ = state.update(Message::Compose(ComposeAction::ContactQueryChanged(
+        "legacy".into(),
+    )));
+    assert_eq!(state.drafts.contacts.as_ref(), Some(&fresh));
+
+    let (new_toggle, new_query) = contact_picker_callbacks(&state, name.as_ref());
+    let _ = state.update(new_toggle.clone());
+    let _ = state.update(new_query.clone());
+    let picker = state.drafts.contacts.as_ref().unwrap();
+    assert_eq!(picker.selected, vec![ChatId::from(CHAT_OWEN)]);
+    assert_eq!(picker.query, "x");
+    let Some(DemoContactStage::Pick(ticket)) = picker.demo_stage.clone() else {
+        panic!("Pick")
+    };
+    let _ = state.update(Message::Compose(ComposeAction::ReviewDemoContacts(ticket)));
+    let review = state.drafts.contacts.clone().unwrap();
+    let _ = state.update(new_toggle.clone());
+    let _ = state.update(new_query.clone());
+    assert_eq!(state.drafts.contacts.as_ref(), Some(&review));
+    let Some(DemoContactStage::Review { ticket, .. }) = review.demo_stage else {
+        panic!("Review")
+    };
+    let _ = state.update(Message::Compose(ComposeAction::BackFromDemoContactReview(
+        ticket,
+    )));
+    let replacement = state.drafts.contacts.clone().unwrap();
+    let _ = state.update(new_toggle);
+    let _ = state.update(new_query);
+    assert_eq!(state.drafts.contacts.as_ref(), Some(&replacement));
+
+    assert_eq!(state.messages.len(), before);
+    assert_eq!(state.composer.text(), "Unsent contact search fixture");
+    assert!(state.backend.is_none());
+}
+
+#[test]
+fn demo_picker_callbacks_cannot_modify_coherent_mock_live_picker() {
+    use crate::model::DemoMode;
+    let mut state = demo_state("contact-demo-to-fake-live-replay");
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let name = state
+        .library
+        .contacts
+        .iter()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap()
+        .name
+        .clone();
+    let (old_toggle, old_query) = contact_picker_callbacks(&state, name.as_ref());
+
+    // A disconnected test state with only an inert command receiver; no
+    // actual account, connection, contact send or backend worker involved.
+    let (mut live_state, commands) = crate::state::chat_search::fixture_with_backend();
+    live_state.config.demo_mode = DemoMode::Live;
+    live_state.library.contacts = state.library.contacts.clone();
+    let before = live_state.messages.len();
+    let _ = live_state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    while commands.try_recv().is_ok() {}
+    let live = live_state.drafts.contacts.clone().unwrap();
+    assert!(live.demo_stage.is_none());
+    let _ = live_state.update(old_toggle);
+    let _ = live_state.update(old_query);
+    assert_eq!(live_state.drafts.contacts.as_ref(), Some(&live));
+    assert!(commands.try_recv().is_err());
+
+    let (toggle, query) = contact_picker_callbacks(&live_state, name.as_ref());
+    assert!(
+        matches!(&toggle, Message::Compose(ComposeAction::ToggleContact(jid)) if jid.as_str() == CHAT_OWEN)
+    );
+    assert!(matches!(&query, Message::Compose(ComposeAction::ContactQueryChanged(q)) if q == "x"));
+    let _ = live_state.update(toggle);
+    let _ = live_state.update(query);
+    assert_eq!(
+        live_state.drafts.contacts.as_ref().unwrap().selected,
+        vec![ChatId::from(CHAT_OWEN)]
+    );
+    assert_eq!(live_state.drafts.contacts.as_ref().unwrap().query, "x");
+    assert_eq!(live_state.messages.len(), before);
+    assert!(
+        commands.try_recv().is_err(),
+        "picker edits do not dispatch sends"
+    );
 }

@@ -654,9 +654,7 @@ fn events_need_a_future_start() {
 fn picked_contacts_are_sent_as_a_card() {
     let mut state = demo_state("contacts");
     let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
-    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
-        ChatId::from(CHAT_OWEN),
-    )));
+    toggle_demo_contact(&mut state, ChatId::from(CHAT_OWEN));
     let name = state
         .library
         .contacts
@@ -2047,4 +2045,382 @@ fn pin_chat_limit_later_unrelated_observation_keeps_earlier_reliable_pin() {
             7,
         );
     }
+}
+
+fn toggle_demo_contact(state: &mut AppState, jid: ChatId) {
+    let Some(DemoContactStage::Pick(ticket)) = state
+        .drafts
+        .contacts
+        .as_ref()
+        .and_then(|p| p.demo_stage.clone())
+    else {
+        panic!("known fictional picker expected");
+    };
+    let _ = state.update(Message::Compose(ComposeAction::ToggleDemoContact {
+        ticket,
+        jid,
+    }));
+}
+
+fn demo_contact_review_ticket(state: &mut AppState) -> iced::widget::Id {
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    toggle_demo_contact(state, ChatId::from(CHAT_OWEN));
+    let Some(DemoContactStage::Pick(open)) = state
+        .drafts
+        .contacts
+        .as_ref()
+        .and_then(|p| p.demo_stage.clone())
+    else {
+        panic!("known fictional picker expected");
+    };
+    let _ = state.update(Message::Compose(ComposeAction::ReviewDemoContacts(open)));
+    let Some(DemoContactStage::Review { ticket, .. }) = state
+        .drafts
+        .contacts
+        .as_ref()
+        .and_then(|p| p.demo_stage.clone())
+    else {
+        panic!("known fictional review expected");
+    };
+    ticket
+}
+
+#[test]
+fn demo_contact_review_cannot_survive_foreign_owner_round_trip() {
+    let mut state = demo_state("contact-demo-owner-roundtrip");
+    let count = state.messages.len();
+    let original = state.auth.clone();
+    let stale = demo_contact_review_ticket(&mut state);
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+        AuthState::Connected {
+            self_jid: Arc::from("15550100099@s.whatsapp.net"),
+            self_name: "Another fictional fixture".into(),
+            self_about: String::new(),
+        },
+    ))));
+    assert!(state.drafts.contacts.is_none());
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    assert!(
+        state.drafts.contacts.is_none(),
+        "foreign owner cannot mint demo review"
+    );
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(
+        stale.clone(),
+    )));
+    let _ = state.update(Message::BackendEvent(Box::new(BackendEvent::AuthChanged(
+        original,
+    ))));
+    let fresh = demo_contact_review_ticket(&mut state);
+    let _ = state.update(Message::Compose(ComposeAction::BackFromDemoContactReview(
+        stale.clone(),
+    )));
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(stale)));
+    assert!(matches!(
+        state.drafts.contacts.as_ref().and_then(|p| p.demo_stage.as_ref()),
+        Some(DemoContactStage::Review { ticket, .. }) if ticket == &fresh
+    ));
+    assert_eq!(state.messages.len(), count);
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(fresh)));
+    assert_eq!(state.messages.len(), count + 1);
+    assert_eq!(
+        state.messages.last().unwrap().sender_jid.as_ref(),
+        super::demo_seed::DEMO_SELF_JID
+    );
+    assert!(state.backend.is_none());
+}
+
+#[test]
+fn demo_contact_mixed_backend_or_missing_store_never_uses_legacy_send() {
+    let mut state = demo_state("contact-demo-mixed-backend");
+    let before = state.messages.len();
+    let stale = demo_contact_review_ticket(&mut state);
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("contact-demo-mixed-no-dispatch")).unwrap();
+    state.backend = Some(backend);
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(stale)));
+    assert!(state.drafts.contacts.is_none());
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    assert!(state.drafts.contacts.is_none());
+    state.config.demo_mode = DemoMode::Live;
+    assert!(state.demo_store.is_some());
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let _ = state.update(Message::Compose(ComposeAction::SendContacts));
+    assert!(state.drafts.contacts.is_none());
+    assert_eq!(state.messages.len(), before);
+    assert!(
+        commands.try_recv().is_err(),
+        "mixed state dispatches nothing"
+    );
+
+    state.backend = None;
+    state.config.demo_mode = DemoMode::DemoPairing;
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    assert!(state.drafts.contacts.is_none());
+    state.config.demo_mode = DemoMode::DemoChats;
+    state.demo_store = None;
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    assert!(
+        state.drafts.contacts.is_none(),
+        "a named demo mode alone grants no authority"
+    );
+    assert_eq!(state.messages.len(), before);
+}
+
+#[test]
+fn demo_contact_unknown_fixture_or_duplicate_contact_has_no_review() {
+    use crate::backend::store::phone_display_from_jid;
+    let mut state = demo_state("contact-demo-invalid-row");
+    let before = state.messages.len();
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let valid = ChatId::from(CHAT_OWEN);
+    let unknown = ChatId::from("15550100999@s.whatsapp.net");
+    let mut fake_chat = state
+        .chats
+        .iter()
+        .find(|row| row.id == valid)
+        .unwrap()
+        .clone();
+    fake_chat.id = unknown.clone();
+    fake_chat.title = Arc::from("Unknown fictional cached row");
+    let mut fake_contact = state
+        .library
+        .contacts
+        .iter()
+        .find(|row| row.jid == valid)
+        .unwrap()
+        .clone();
+    fake_contact.jid = unknown.clone();
+    fake_contact.name = Arc::clone(&fake_chat.title);
+    fake_contact.phone = phone_display_from_jid(unknown.as_str()).unwrap();
+    state.chats.push(fake_chat);
+    state.library.contacts.push(fake_contact);
+    // Even if an arbitrary row is injected into both demo store maps, its ID is
+    // not part of the known populated fixture.
+    let store = state.demo_store.as_mut().unwrap();
+    let mut messages = store.messages_by_chat[&valid].clone();
+    for message in &mut messages {
+        message.chat_id = unknown.clone();
+    }
+    store.messages_by_chat.insert(unknown.clone(), messages);
+    let mut details = store.details_by_chat[&valid].clone();
+    details.chat_id = unknown.clone();
+    store.details_by_chat.insert(unknown.clone(), details);
+    assert!(
+        !state
+            .contact_candidates()
+            .iter()
+            .any(|row| row.jid == unknown)
+    );
+    toggle_demo_contact(&mut state, unknown);
+    assert!(state.drafts.contacts.as_ref().unwrap().selected.is_empty());
+
+    toggle_demo_contact(&mut state, valid.clone());
+    let copy = state
+        .library
+        .contacts
+        .iter()
+        .find(|row| row.jid == valid)
+        .unwrap()
+        .clone();
+    state.library.contacts.push(copy);
+    let Some(DemoContactStage::Pick(open)) = state
+        .drafts
+        .contacts
+        .as_ref()
+        .and_then(|p| p.demo_stage.clone())
+    else {
+        panic!("picker");
+    };
+    let _ = state.update(Message::Compose(ComposeAction::ReviewDemoContacts(open)));
+    assert!(
+        state.drafts.contacts.is_none(),
+        "duplicate current identity invalidates the picker"
+    );
+    assert_eq!(state.messages.len(), before);
+}
+
+#[test]
+fn demo_contact_review_requires_exact_current_phone_and_unlocked_destination() {
+    let mut state = demo_state("contact-demo-current-identity");
+    let before = state.messages.len();
+    let stale = demo_contact_review_ticket(&mut state);
+    let row = state
+        .library
+        .contacts
+        .iter_mut()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap();
+    let old_phone = row.phone.clone();
+    row.phone = "+1 555 019 9999".into();
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(stale)));
+    assert_eq!(state.messages.len(), before);
+    assert!(state.drafts.contacts.is_none());
+
+    // A legitimate fictional rename is allowed when current roster identity
+    // and saved contact agree; only the old review is invalidated.
+    let renamed: Arc<str> = Arc::from("Renamed fictional contact");
+    let row = state
+        .library
+        .contacts
+        .iter_mut()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap();
+    row.phone = old_phone;
+    row.name = Arc::clone(&renamed);
+    state
+        .chats
+        .iter_mut()
+        .find(|c| c.id.as_str() == CHAT_OWEN)
+        .unwrap()
+        .title = Arc::clone(&renamed);
+    let stale = demo_contact_review_ticket(&mut state);
+    let dest = state.active_chat_id.clone().unwrap();
+    state
+        .chats
+        .iter_mut()
+        .find(|c| c.id == dest)
+        .unwrap()
+        .is_locked = true;
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(stale)));
+    assert_eq!(state.messages.len(), before);
+    assert!(state.drafts.contacts.is_none());
+
+    state
+        .chats
+        .iter_mut()
+        .find(|c| c.id == dest)
+        .unwrap()
+        .is_locked = false;
+    let fresh = demo_contact_review_ticket(&mut state);
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(fresh)));
+    assert_eq!(state.messages.len(), before + 1);
+    assert_eq!(
+        last_content(&state),
+        &MessageContent::Unsupported(format!("Contact: {renamed}"))
+    );
+}
+
+#[test]
+fn coherent_live_shaped_contact_picker_still_uses_its_existing_mock_command() {
+    use crate::backend::api::FeatureCommand;
+    let mut state = demo_state("contact-legacy-coherent-fake");
+    let before = state.messages.len();
+    // Populate fictional contacts before changing to the inert live-shaped fixture.
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    let card = state
+        .library
+        .contacts
+        .iter()
+        .find(|c| c.jid.as_str() == CHAT_OWEN)
+        .unwrap()
+        .clone();
+    state.drafts.contacts = None;
+    state.demo_store = None;
+    state.config.demo_mode = DemoMode::Live;
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("contact-legacy-fake-outbox")).unwrap();
+    state.backend = Some(backend);
+    let _ = state.update(Message::Compose(ComposeAction::OpenContactPicker));
+    assert!(state.drafts.contacts.as_ref().unwrap().demo_stage.is_none());
+    let _ = state.update(Message::Compose(ComposeAction::ToggleContact(
+        card.jid.clone(),
+    )));
+    while commands.try_recv().is_ok() {}
+    let _ = state.update(Message::Compose(ComposeAction::SendContacts));
+    let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    assert!(matches!(
+        sent.as_slice(),
+        [BackendCommand::Feature(feature)] if matches!(feature.as_ref(), FeatureCommand::SendContacts { chat_id, contacts }
+            if Some(chat_id) == state.active_chat_id.as_ref() && contacts.len() == 1
+                && contacts[0].name == card.name.as_ref() && contacts[0].phone == card.phone)
+    ));
+    assert_eq!(state.messages.len(), before);
+    assert!(state.drafts.contacts.is_none());
+}
+
+#[test]
+fn demo_contact_review_retires_across_route_away_even_when_active_chat_survives() {
+    for nav in [
+        crate::model::NavTab::Settings,
+        crate::model::NavTab::Calls,
+        crate::model::NavTab::Starred,
+        crate::model::NavTab::Archived,
+    ] {
+        let mut state = demo_state("contact-demo-route-retired");
+        let before = state.messages.len();
+        let active = state.active_chat_id.clone();
+        let stale = demo_contact_review_ticket(&mut state);
+        let _ = state.update(Message::SelectNavTab(nav));
+        assert!(
+            state.drafts.contacts.is_none(),
+            "leaving the picker visit retires its review"
+        );
+        assert_eq!(state.active_chat_id, active);
+        let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(
+            stale.clone(),
+        )));
+        assert_eq!(
+            state.messages.len(),
+            before,
+            "hidden route cannot receive the simulated card"
+        );
+        let _ = state.update(Message::SelectNavTab(crate::model::NavTab::Chats));
+        let fresh = demo_contact_review_ticket(&mut state);
+        let _ = state.update(Message::Compose(ComposeAction::CancelDemoContacts(
+            stale.clone(),
+        )));
+        let _ = state.update(Message::Compose(ComposeAction::BackFromDemoContactReview(
+            stale.clone(),
+        )));
+        let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(stale)));
+        assert!(
+            matches!(state.drafts.contacts.as_ref().and_then(|p| p.demo_stage.as_ref()),
+            Some(DemoContactStage::Review { ticket, .. }) if ticket == &fresh)
+        );
+        assert_eq!(state.messages.len(), before);
+        let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(fresh)));
+        assert_eq!(state.messages.len(), before + 1);
+    }
+}
+
+#[test]
+fn retired_demo_contact_cancel_does_not_clear_replacement_poll_or_event() {
+    let mut state = demo_state("contact-demo-cancel-new-drafts");
+    let before = state.messages.len();
+    let stale = demo_contact_review_ticket(&mut state);
+    let _ = state.update(Message::Compose(ComposeAction::CancelDemoContacts(
+        stale.clone(),
+    )));
+    assert!(state.drafts.contacts.is_none());
+
+    let fresh = demo_contact_review_ticket(&mut state);
+    let _ = state.update(Message::Compose(ComposeAction::CancelDemoContacts(
+        stale.clone(),
+    )));
+    assert!(
+        matches!(state.drafts.contacts.as_ref().and_then(|p| p.demo_stage.as_ref()),
+        Some(DemoContactStage::Review { ticket, .. }) if ticket == &fresh)
+    );
+    let _ = state.update(Message::Compose(ComposeAction::OpenPoll));
+    assert!(state.drafts.poll.is_some());
+    assert!(
+        state.drafts.contacts.is_none(),
+        "a higher poll draft retires contact authority"
+    );
+    let _ = state.update(Message::Compose(ComposeAction::CancelDemoContacts(
+        stale.clone(),
+    )));
+    let _ = state.update(Message::Compose(ComposeAction::ConfirmDemoContacts(fresh)));
+    assert!(state.drafts.poll.is_some());
+
+    let _ = state.update(Message::Compose(ComposeAction::Cancel));
+    let _ = state.update(Message::Compose(ComposeAction::OpenEvent));
+    assert!(state.drafts.event.is_some());
+    let _ = state.update(Message::Compose(ComposeAction::CancelDemoContacts(stale)));
+    assert!(
+        state.drafts.event.is_some(),
+        "old contact cancel cannot clear the newer event"
+    );
+    assert_eq!(state.messages.len(), before);
+    assert!(state.backend.is_none());
 }
