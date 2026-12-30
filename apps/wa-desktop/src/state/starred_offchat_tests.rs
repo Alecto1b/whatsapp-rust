@@ -589,7 +589,7 @@ fn actual_escape_key_dismisses_only_demo_unstar_and_retires_old_confirm() {
     assert!(
         matches!(
             messages.as_slice(),
-            [Message::Shortcut(shortcuts::Shortcut::Escape)] | [Message::EscapePressed]
+            [Message::Shortcut(Shortcut::Escape)] | [Message::EscapePressed]
         ),
         "one real Escape path, no ordinary chat action: {messages:?}"
     );
