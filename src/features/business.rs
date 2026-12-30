@@ -1098,6 +1098,24 @@ fn parse_importer_address(value: &Value) -> Option<ImporterAddress> {
     (!empty).then_some(address)
 }
 
+/// Missing, null, and empty cursors mean no continuation. A present cursor of
+/// the wrong type must not masquerade as the end of the catalog.
+fn parse_cursor(
+    operation: &'static str,
+    paging: &Value,
+    field: &'static str,
+) -> Result<Option<String>, BusinessError> {
+    let value = &paging[field];
+    if value.is_null() || value.is_string() {
+        Ok(opt_str(value))
+    } else {
+        Err(BusinessError::malformed(
+            operation,
+            format!("paging.{field} is not a string"),
+        ))
+    }
+}
+
 fn parse_catalog(data: &Value) -> Result<Catalog, BusinessError> {
     const OP: &str = "catalog";
 
@@ -1125,8 +1143,8 @@ fn parse_catalog(data: &Value) -> Result<Catalog, BusinessError> {
 
     Ok(Catalog {
         products,
-        after_cursor: opt_str(&paging["after"]),
-        before_cursor: opt_str(&paging["before"]),
+        after_cursor: parse_cursor(OP, paging, "after")?,
+        before_cursor: parse_cursor(OP, paging, "before")?,
     })
 }
 
@@ -1188,7 +1206,7 @@ fn parse_collections(data: &Value) -> Result<Collections, BusinessError> {
 
     Ok(Collections {
         collections,
-        after_cursor: opt_str(&object(OP, root, "paging")?["after"]),
+        after_cursor: parse_cursor(OP, object(OP, root, "paging")?, "after")?,
     })
 }
 
@@ -1743,6 +1761,123 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn malformed_catalog_cursor_fields_are_errors() {
+        for root in [
+            "xfb_whatsapp_catalog",
+            "xwa_product_catalog_get_product_catalog",
+        ] {
+            for field in ["after", "before"] {
+                for invalid in [json!(42), json!(false), json!([]), json!({})] {
+                    let mut paging = json!({ "after": "next", "before": "previous" });
+                    paging[field] = invalid;
+                    let mut response = json!({});
+                    response[root] = json!({
+                        "product_catalog": {
+                            "products": [{ "id": "fictional-1" }],
+                            "paging": paging
+                        }
+                    });
+                    assert!(matches!(
+                        parse_catalog(&response),
+                        Err(BusinessError::MalformedResponse {
+                            operation: "catalog",
+                            detail,
+                        }) if detail == format!("paging.{field} is not a string")
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_collections_cursor_fields_are_errors() {
+        for root in [
+            "xfb_whatsapp_catalog_collections",
+            "xwa_product_catalog_get_collections",
+        ] {
+            for invalid in [json!(42), json!(false), json!([]), json!({})] {
+                let mut response = json!({});
+                response[root] = json!({
+                    "collections": [{ "id": "fictional-1" }],
+                    "paging": { "after": invalid }
+                });
+                assert!(matches!(
+                    parse_collections(&response),
+                    Err(BusinessError::MalformedResponse {
+                        operation: "collections",
+                        detail,
+                    }) if detail == "paging.after is not a string"
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_cursor_values_keep_missing_and_opaque_string_semantics() {
+        for root in [
+            "xfb_whatsapp_catalog",
+            "xwa_product_catalog_get_product_catalog",
+        ] {
+            let mut response = json!({});
+            response[root] = json!({ "product_catalog": { "products": [] } });
+            let first = parse_catalog(&response).unwrap();
+            assert_eq!(first.after_cursor, None);
+            assert_eq!(first.before_cursor, None);
+
+            for paging in [
+                json!(null),
+                json!({}),
+                json!({ "after": null, "before": null }),
+                json!({ "after": "", "before": "" }),
+            ] {
+                response[root]["product_catalog"]["paging"] = paging;
+                let page = parse_catalog(&response).unwrap();
+                assert_eq!(page.after_cursor, None);
+                assert_eq!(page.before_cursor, None);
+            }
+
+            response[root]["product_catalog"]["paging"] =
+                json!({ "after": " next+/= ", "before": " previous; " });
+            let page = parse_catalog(&response).unwrap();
+            assert_eq!(page.after_cursor.as_deref(), Some(" next+/= "));
+            assert_eq!(page.before_cursor.as_deref(), Some(" previous; "));
+        }
+    }
+
+    #[test]
+    fn collections_cursor_values_keep_missing_and_opaque_string_semantics() {
+        for root in [
+            "xfb_whatsapp_catalog_collections",
+            "xwa_product_catalog_get_collections",
+        ] {
+            let mut response = json!({});
+            response[root] = json!({ "collections": [] });
+            assert_eq!(parse_collections(&response).unwrap().after_cursor, None);
+
+            for paging in [
+                json!(null),
+                json!({}),
+                json!({ "after": null }),
+                json!({ "after": "" }),
+            ] {
+                response[root]["paging"] = paging;
+                assert_eq!(parse_collections(&response).unwrap().after_cursor, None);
+            }
+
+            // Collections only defines a forward cursor. Unknown fields remain
+            // ignored rather than introducing a new backward-paging contract.
+            response[root]["paging"] = json!({ "after": " next+/= ", "before": 42 });
+            assert_eq!(
+                parse_collections(&response)
+                    .unwrap()
+                    .after_cursor
+                    .as_deref(),
+                Some(" next+/= ")
+            );
+        }
     }
 
     #[test]
