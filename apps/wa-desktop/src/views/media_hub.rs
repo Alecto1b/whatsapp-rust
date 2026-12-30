@@ -266,11 +266,6 @@ fn body(context: Hub<'_>) -> Element<'_, Message> {
     let view_more = (!searching && listed.next.is_some() && !listed.loading)
         .then(|| more_button(mode, "View more", HubSection::Listing));
     if found.is_empty() && view_more.is_none() {
-        let find = match hub.tab {
-            HubTab::Media => "media",
-            HubTab::Docs => "docs",
-            HubTab::Links => "links",
-        };
         return if hub.loading() {
             container(
                 text("Loading")
@@ -280,7 +275,7 @@ fn body(context: Hub<'_>) -> Element<'_, Message> {
             .center(Length::Fill)
             .into()
         } else {
-            no_results(mode, find)
+            no_results(mode, hub.tab)
         };
     }
 
@@ -320,20 +315,36 @@ fn body(context: Hub<'_>) -> Element<'_, Message> {
     .into()
 }
 
-fn no_results<'a>(mode: ThemeMode, find: &str) -> Element<'a, Message> {
+// Web's help describes a recent window; our query walks eligible locally
+// cached message history, with no message-age cutoff or completeness proof.
+// Do not tell users that an older cached result cannot appear here.
+// https://faq.whatsapp.com/842274731791640/?cms_platform=web
+fn cached_history_detail(tab: HubTab) -> &'static str {
+    match tab {
+        HubTab::Media => {
+            "Uses locally cached message history. More photos and videos may be in your chats or on your phone."
+        }
+        HubTab::Docs => {
+            "Uses locally cached message history. More documents may be in your chats or on your phone."
+        }
+        HubTab::Links => {
+            "Uses locally cached message history. More links may be in your chats or on your phone."
+        }
+    }
+}
+
+fn no_results<'a>(mode: ThemeMode, tab: HubTab) -> Element<'a, Message> {
     let p = palette(mode);
     container(
         column![
             icon(Icon::MediaLibrary, 64.0, p.text_muted),
-            text("No recent results")
+            text("No results to show")
                 .size(typography::SECTION_TITLE)
                 .font(FONT_BOLD)
                 .color(p.text_primary),
-            text(format!(
-                "To find {find} from more than 14 days ago, try searching your chats."
-            ))
-            .size(typography::CHAT_PREVIEW)
-            .color(p.text_secondary),
+            text(cached_history_detail(tab))
+                .size(typography::CHAT_PREVIEW)
+                .color(p.text_secondary),
         ]
         .spacing(spacing::MD)
         .align_x(Alignment::Center),
@@ -344,27 +355,13 @@ fn no_results<'a>(mode: ThemeMode, find: &str) -> Element<'a, Message> {
 
 fn footer<'a>(mode: ThemeMode, tab: HubTab) -> Element<'a, Message> {
     let p = palette(mode);
-    let (title, detail) = match tab {
-        HubTab::Media => (
-            "Recent media only",
-            "You can find older photos and videos in your chats or on your phone.",
-        ),
-        HubTab::Docs => (
-            "Recent docs only",
-            "You can find older docs in your chats or on your phone.",
-        ),
-        HubTab::Links => (
-            "Recent links only",
-            "You can find older links in your chats or on your phone.",
-        ),
-    };
     container(
         column![
-            text(title)
+            text("Results from cached history")
                 .size(typography::CHAT_PREVIEW)
                 .font(FONT_MEDIUM)
                 .color(p.text_primary),
-            text(detail)
+            text(cached_history_detail(tab))
                 .size(typography::FILTER_CHIP)
                 .color(p.text_secondary),
         ]
@@ -934,6 +931,51 @@ fn link_row<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_scope_copy_is_truthful_for_each_media_hub_tab() {
+        for (tab, detail, old_title, old_find) in [
+            (
+                HubTab::Media,
+                "Uses locally cached message history. More photos and videos may be in your chats or on your phone.",
+                "Recent media only",
+                "media",
+            ),
+            (
+                HubTab::Docs,
+                "Uses locally cached message history. More documents may be in your chats or on your phone.",
+                "Recent docs only",
+                "docs",
+            ),
+            (
+                HubTab::Links,
+                "Uses locally cached message history. More links may be in your chats or on your phone.",
+                "Recent links only",
+                "links",
+            ),
+        ] {
+            let mut empty = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (1000.0, 500.0),
+                no_results(ThemeMode::Dark, tab),
+            );
+            assert!(empty.find("No results to show").is_ok());
+            assert!(empty.find(detail).is_ok());
+            assert!(empty.find("No recent results").is_err());
+            let old_hint =
+                format!("To find {old_find} from more than 14 days ago, try searching your chats.");
+            assert!(empty.find(old_hint.as_str()).is_err());
+
+            let mut listed = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (1000.0, 500.0),
+                footer(ThemeMode::Dark, tab),
+            );
+            assert!(listed.find("Results from cached history").is_ok());
+            assert!(listed.find(detail).is_ok());
+            assert!(listed.find(old_title).is_err());
+        }
+    }
 
     #[test]
     fn dates_group_as_today_yesterday_last_week_then_month() {
