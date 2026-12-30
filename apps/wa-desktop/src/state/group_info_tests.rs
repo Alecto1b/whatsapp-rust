@@ -276,17 +276,15 @@ fn demo_invite_qr_renders_only_after_show_and_drops_stale_click_after_hide() {
 fn demo_invite_qr_requires_a_fresh_click_after_link_replacement_and_drawer_exit() {
     let mut state = offline_demo_invite("demo-invite-qr-link-context");
     let stale_link = pending_demo_qr_click(&state, true);
-    let group_id = ChatId::from(CHAT_RUST_CORE);
-    // Replace only the in-memory demo response: no reset, clipboard or fetch command.
-    let replacement = super::demo_invite_link(&group_id, 99);
-    group_event(
-        &mut state,
-        GroupEvent::InviteLink {
-            chat_id: group_id,
-            link: Arc::clone(&replacement),
-            reset: false,
-        },
-    );
+    let original = state
+        .active_invite_link()
+        .cloned()
+        .expect("initial demo link");
+    // A confirmed reset is entirely local in this demo fixture.
+    group(&mut state, GroupAction::ResetInviteLink);
+    group(&mut state, GroupAction::Confirm);
+    let replacement = state.active_invite_link().cloned().expect("new demo link");
+    assert_ne!(replacement, original);
     group(&mut state, stale_link);
     assert_eq!(displayed_demo_qr(&state), None);
     let stale_drawer = pending_demo_qr_click(&state, true);
@@ -385,39 +383,138 @@ fn demo_invite_qr_requires_the_fixture_owner_and_rejects_old_click_after_owner_c
 fn demo_invite_qr_rejects_non_demo_and_malformed_links_without_reusing_old_clicks() {
     let mut state = offline_demo_invite("demo-invite-qr-prefix");
     let original_link = Arc::clone(state.active_invite_link().unwrap());
-    // In-memory strings only; never open, copy or resolve them.
+    let wrong_generation = super::demo_invite_link(&ChatId::from(CHAT_RUST_CORE), 99);
+    // Direct test-only corruption of the stored payload. The demo now rejects
+    // even well-shaped unsolicited backend invite events at the source.
     for link in [
         "https://chat.whatsapp.com/0000000000000000000000",
         "https://invite.example.invalid/demo/000000000000000000000!",
         "https://invite.example.invalid/demo/short",
+        wrong_generation.as_ref(),
     ] {
         let stale = pending_demo_qr_click(&state, true);
-        group_event(
-            &mut state,
-            GroupEvent::InviteLink {
-                chat_id: ChatId::from(CHAT_RUST_CORE),
-                link: Arc::from(link),
-                reset: false,
-            },
-        );
+        state.groups.invite.as_mut().expect("demo invite").link = Some(Arc::from(link));
+        group(&mut state, GroupAction::CancelConfirm);
         group(&mut state, stale.clone());
         assert!(state.demo_invite_qr_view().is_none());
         assert!(!shows(&state, SHOW_DEMO_QR));
 
-        group_event(
-            &mut state,
-            GroupEvent::InviteLink {
-                chat_id: ChatId::from(CHAT_RUST_CORE),
-                link: Arc::clone(&original_link),
-                reset: false,
-            },
-        );
+        state.groups.invite.as_mut().expect("demo invite").link = Some(Arc::clone(&original_link));
+        group(&mut state, GroupAction::CancelConfirm);
         group(&mut state, stale);
         assert_eq!(displayed_demo_qr(&state), None);
         assert!(shows(&state, SHOW_DEMO_QR));
     }
     press(&mut state, SHOW_DEMO_QR);
     assert_eq!(displayed_demo_qr(&state), Some(original_link.as_ref()));
+    assert!(state.backend.is_none());
+}
+
+#[test]
+fn demo_invite_qr_never_exposes_a_previous_revision_after_a_delayed_link_event() {
+    let mut state = offline_demo_invite("demo-invite-qr-late-link");
+    let old = state
+        .active_invite_link()
+        .cloned()
+        .expect("first demo link");
+    let stale_show = pending_demo_qr_click(&state, true);
+
+    group(&mut state, GroupAction::ResetInviteLink);
+    group(&mut state, GroupAction::Confirm);
+    let current = state
+        .active_invite_link()
+        .cloned()
+        .expect("reset demo link");
+    assert_ne!(old, current);
+    assert_eq!(state.groups.invite.as_ref().unwrap().demo_resets, 1);
+    let current_show = pending_demo_qr_click(&state, true);
+    let late_event = |reset| GroupEvent::InviteLink {
+        chat_id: ChatId::from(CHAT_RUST_CORE),
+        link: Arc::clone(&old),
+        reset,
+    };
+
+    group_event(&mut state, late_event(false));
+    assert!(Arc::ptr_eq(state.active_invite_link().unwrap(), &current));
+    group(&mut state, stale_show);
+    assert_eq!(displayed_demo_qr(&state), None);
+    group(&mut state, current_show);
+    assert_eq!(displayed_demo_qr(&state), Some(current.as_ref()));
+
+    // A delayed reset response cannot replace an already-visible current QR.
+    group_event(&mut state, late_event(true));
+    assert!(Arc::ptr_eq(state.active_invite_link().unwrap(), &current));
+    assert_eq!(displayed_demo_qr(&state), Some(current.as_ref()));
+    press(&mut state, HIDE_DEMO_QR);
+    press(&mut state, SHOW_DEMO_QR);
+    assert_eq!(displayed_demo_qr(&state), Some(current.as_ref()));
+    assert!(state.backend.is_none());
+    assert!(state.demo_store.is_some());
+}
+
+#[test]
+fn demo_invite_qr_keeps_each_group_revision_after_switching_groups() {
+    let mut state = offline_demo_invite("demo-invite-qr-reopen-groups");
+    let first_id = ChatId::from(CHAT_RUST_CORE);
+    let second_id = ChatId::from(crate::state::demo_seed::CHAT_CYCLING);
+    let initial_a = state
+        .active_invite_link()
+        .cloned()
+        .expect("first demo group");
+    let stale_a = pending_demo_qr_click(&state, true);
+    group(&mut state, GroupAction::ResetInviteLink);
+    group(&mut state, GroupAction::Confirm);
+    let reset_a = state
+        .active_invite_link()
+        .cloned()
+        .expect("reset first group");
+    assert_ne!(initial_a, reset_a);
+
+    // Grant admin only in the second fictional group's local test data.
+    state.edit_demo_group(&second_id, |details| {
+        details
+            .participants
+            .iter_mut()
+            .find(|member| member.jid.as_ref() == crate::state::demo_seed::DEMO_SELF_JID)
+            .expect("second demo member")
+            .is_admin = true;
+    });
+    let _ = state.update(Message::SelectChat(second_id.clone()));
+    group(&mut state, GroupAction::OpenInvite);
+    assert_eq!(state.right_drawer, RightDrawerMode::GroupInvite);
+    let initial_b = state
+        .active_invite_link()
+        .cloned()
+        .expect("second demo group");
+    assert_ne!(initial_b, reset_a);
+    group(&mut state, GroupAction::ResetInviteLink);
+    group(&mut state, GroupAction::Confirm);
+    let reset_b = state
+        .active_invite_link()
+        .cloned()
+        .expect("reset second group");
+    assert_ne!(initial_b, reset_b);
+
+    let _ = state.update(Message::SelectChat(first_id));
+    group(&mut state, GroupAction::OpenInvite);
+    assert_eq!(
+        state.active_invite_link().unwrap().as_ref(),
+        reset_a.as_ref()
+    );
+    group(&mut state, stale_a);
+    assert_eq!(displayed_demo_qr(&state), None);
+    press(&mut state, SHOW_DEMO_QR);
+    assert_eq!(displayed_demo_qr(&state), Some(reset_a.as_ref()));
+
+    let _ = state.update(Message::SelectChat(second_id));
+    group(&mut state, GroupAction::OpenInvite);
+    assert_eq!(
+        state.active_invite_link().unwrap().as_ref(),
+        reset_b.as_ref()
+    );
+    assert_eq!(displayed_demo_qr(&state), None);
+    press(&mut state, SHOW_DEMO_QR);
+    assert_eq!(displayed_demo_qr(&state), Some(reset_b.as_ref()));
     assert!(state.backend.is_none());
 }
 

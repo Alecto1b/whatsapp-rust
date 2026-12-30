@@ -160,6 +160,16 @@ impl AppState {
         }
     }
 
+    fn demo_invite_revision(&self, chat_id: &ChatId) -> Option<u32> {
+        self.demo_store.as_ref().map(|store| {
+            store
+                .invite_revisions
+                .get(chat_id)
+                .copied()
+                .unwrap_or_default()
+        })
+    }
+
     pub(super) fn open_invite_link(&mut self) {
         let Some(details) = self.active_group_details() else {
             return;
@@ -169,19 +179,19 @@ impl AppState {
         }
         let chat_id = details.chat_id.clone();
         self.set_right_drawer(RightDrawerMode::GroupInvite);
-        let known = self
-            .groups
-            .invite
-            .as_ref()
-            .is_some_and(|invite| invite.chat_id == chat_id);
+        let demo_revision = self.demo_invite_revision(&chat_id);
+        let demo_link = demo_revision.map(|revision| demo_invite_link(&chat_id, revision));
+        let known = self.groups.invite.as_ref().is_some_and(|invite| {
+            invite.chat_id == chat_id
+                && demo_revision.is_none_or(|revision| {
+                    invite.demo_resets == revision && invite.link == demo_link
+                })
+        });
         if !known {
             self.groups.invite = Some(InviteLink {
                 chat_id: chat_id.clone(),
-                link: self
-                    .demo_store
-                    .is_some()
-                    .then(|| demo_invite_link(&chat_id, 0)),
-                demo_resets: 0,
+                link: demo_link,
+                demo_resets: demo_revision.unwrap_or_default(),
             });
         }
         if self.demo_store.is_none() {
@@ -212,26 +222,36 @@ impl AppState {
     }
 
     pub(super) fn reset_invite_link(&mut self, chat_id: ChatId) {
-        if self.demo_store.is_none() {
+        let Some(store) = self.demo_store.as_mut() else {
             self.send_feature(FeatureCommand::Group(GroupCommand::InviteLink {
                 chat_id,
                 reset: true,
             }));
             return;
-        }
+        };
         if let Some(invite) = self
             .groups
             .invite
             .as_mut()
             .filter(|invite| invite.chat_id == chat_id)
         {
-            invite.demo_resets += 1;
-            invite.link = Some(demo_invite_link(&chat_id, invite.demo_resets));
+            let revision = store.invite_revisions.entry(chat_id.clone()).or_default();
+            let Some(next) = revision.checked_add(1) else {
+                return;
+            };
+            *revision = next;
+            invite.demo_resets = next;
+            invite.link = Some(demo_invite_link(&chat_id, next));
             self.toast_error = Some(RESET_NOTICE.to_string());
         }
     }
 
     pub(super) fn invite_link_loaded(&mut self, chat_id: &ChatId, link: Arc<str>, reset: bool) {
+        // The offline demo generates all of its invite revisions locally.
+        // A queued backend response must never replace that authority.
+        if self.demo_store.is_some() {
+            return;
+        }
         let Some(invite) = self
             .groups
             .invite
@@ -278,7 +298,13 @@ impl AppState {
             .as_ref()
             .filter(|invite| invite.chat_id == details.chat_id)?;
         let code = invite.link.as_deref()?.strip_prefix(DEMO_INVITE_PREFIX)?;
-        (code.len() == 22 && code.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        if code.len() != 22 || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        // A valid-looking inert payload must also belong to this local revision.
+        let revision = self.demo_invite_revision(&invite.chat_id)?;
+        let expected = demo_invite_link(&invite.chat_id, revision);
+        (invite.demo_resets == revision && invite.link.as_deref() == Some(expected.as_ref()))
             .then_some(invite)
     }
 
