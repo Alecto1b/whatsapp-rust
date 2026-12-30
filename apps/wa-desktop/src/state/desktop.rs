@@ -1,8 +1,10 @@
 //! The window lives and dies inside an `iced::daemon`: winit cannot hide a Wayland
 //! window, so hiding to the tray closes it and showing opens a fresh one.
 
+use super::audio_devices::AudioDevices;
 use super::chats::ChatsAction;
 use super::{AppState, Message};
+use crate::backend::playback::PlaybackEngine;
 use crate::desktop::link::{LaunchRequest, PhoneLink};
 use crate::desktop::tray::{self, TrayEvent, TrayHandle, TrayModel};
 use crate::desktop::window_prefs::{WindowPrefs, ZoomLevel};
@@ -139,8 +141,17 @@ impl AppState {
         launch: DesktopLaunch,
         theme_override: Option<crate::model::ThemeMode>,
     ) -> (Self, Task<Message>) {
+        Self::boot_desktop_with_audio(config, launch, theme_override, None)
+    }
+
+    pub(super) fn boot_desktop_with_audio(
+        config: AppConfig,
+        launch: DesktopLaunch,
+        theme_override: Option<crate::model::ThemeMode>,
+        audio: Option<(AudioDevices, PlaybackEngine)>,
+    ) -> (Self, Task<Message>) {
         let data_dir = config.data_dir.clone();
-        let (mut state, boot) = Self::boot_with_theme_override(config, theme_override);
+        let (mut state, boot) = Self::boot_with_theme_override(config, theme_override, audio);
         let (tray_tx, tray_rx) = async_channel::unbounded();
         state.desktop = DesktopShell {
             prefs: WindowPrefs::load(&data_dir),

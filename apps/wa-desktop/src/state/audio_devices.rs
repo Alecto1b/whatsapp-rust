@@ -49,7 +49,7 @@ impl AudioDevices {
         })
     }
 
-    fn new(router: AudioRouter) -> Self {
+    pub(super) fn new(router: AudioRouter) -> Self {
         Self {
             router,
             listed: DeviceList::default(),

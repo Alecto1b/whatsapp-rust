@@ -23,6 +23,9 @@ use std::path::PathBuf;
 struct Cli {
     #[arg(long, help = "Launch with populated sample chats for UI/RAM preview")]
     demo: bool,
+    #[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+    #[arg(long, hide = true, requires_all = ["demo", "data_dir"], conflicts_with_all = ["demo_pairing", "phone", "link", "start_hidden"])]
+    qa_media_window: bool,
     #[arg(long, help = "Launch on the QR/phone pairing screen in preview mode")]
     demo_pairing: bool,
     #[arg(
@@ -58,6 +61,10 @@ fn default_xdg_dir(env_key: &str, fallback_suffix: &str) -> PathBuf {
 }
 
 fn view(state: &AppState, _window: iced::window::Id) -> iced::Element<'_, state::Message> {
+    #[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+    if state::media_window_qa::show_witness(state) {
+        return state::media_window_qa::witness(views::root(state));
+    }
     views::root(state)
 }
 
@@ -76,6 +83,13 @@ fn main() -> iced::Result {
         .data_dir
         .unwrap_or_else(|| default_xdg_dir("XDG_DATA_HOME", ".local/share"));
     let cache_dir = default_xdg_dir("XDG_CACHE_HOME", ".cache");
+    #[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+    let qa_clip = cli.qa_media_window.then(|| {
+        state::media_window_qa::locate(&data_dir).unwrap_or_else(|e| {
+            eprintln!("Could not initialize the visual QA profile: {e}");
+            std::process::exit(2);
+        })
+    });
     let request = LaunchRequest::from_arg(cli.link.as_deref());
     let later_requests = match desktop::claim_instance(&data_dir, &request) {
         Instance::Primary(requests) => requests,
@@ -107,7 +121,18 @@ fn main() -> iced::Result {
     };
 
     let app = iced::daemon(
-        move || AppState::boot_desktop(config.clone(), launch.clone(), theme_override),
+        move || {
+            #[cfg(all(wa_media_window_debug, debug_assertions, target_os = "linux"))]
+            if let Some(clip) = qa_clip.as_deref() {
+                return state::media_window_qa::boot(
+                    config.clone(),
+                    launch.clone(),
+                    theme_override,
+                    clip,
+                );
+            }
+            AppState::boot_desktop(config.clone(), launch.clone(), theme_override)
+        },
         state::desktop::update,
         view,
     );
