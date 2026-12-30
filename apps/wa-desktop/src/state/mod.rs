@@ -2095,7 +2095,10 @@ impl AppState {
 
     fn handle_download_media(&mut self, chat_id: ChatId, message_id: Arc<str>) {
         if let Some(store) = &mut self.demo_store {
-            if let Some(msg) = self.messages.iter_mut().find(|m| m.id == message_id)
+            if let Some(msg) = self
+                .messages
+                .iter_mut()
+                .find(|m| m.chat_id == chat_id && m.id == message_id)
                 && let MessageContent::Media { attachment, .. } = &mut msg.content
             {
                 attachment.download_state = MediaDownloadState::Ready;
@@ -2886,6 +2889,7 @@ impl AppState {
                 };
                 let owner_changed = self.self_identity().map(|(owner, _, _)| owner) != next_owner;
                 if owner_changed {
+                    self.retire_media_hub_owner();
                     self.playback_rate_claim = None;
                     self.reset_chat_pin_quota();
                 }
