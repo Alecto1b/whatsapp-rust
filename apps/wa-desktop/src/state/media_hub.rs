@@ -5,9 +5,11 @@ use super::media_viewer::MediaViewer;
 use super::{AppState, COMPOSER_ID, Message};
 use crate::backend::api::FeatureCommand;
 use crate::backend::store::UiCacheStore;
+#[cfg(test)]
+use crate::model::UiMessage;
 use crate::model::{
     AppError, ChatId, HubCursor, HubFilter, HubItem, HubPage, HubQuery, HubSection, HubSort,
-    HubTab, HubTicket, MediaDownloadState, MediaKind, MessageContent, Popup, SentBy, UiMessage,
+    HubTab, HubTicket, MediaDownloadState, MediaKind, MessageContent, Popup, SentBy,
 };
 use iced::Task;
 use iced::widget::operation;
