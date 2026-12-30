@@ -865,6 +865,8 @@ fn assert_orphaned_poll_focus(tree: PollFocusTreeAfterMove) {
 }
 
 fn pick_contact_widget(state: &mut AppState, jid: &str) {
+    use crate::state::compose::{CONTACT_SEARCH_ID, DemoContactStage};
+    use iced_test::Simulator;
     let name = state
         .library
         .contacts
@@ -873,9 +875,70 @@ fn pick_contact_widget(state: &mut AppState, jid: &str) {
         .unwrap()
         .name
         .clone();
+    // The contact list is scrollable, so a matching row can exist below
+    // the viewport. Use the real search field to bring this row into view
+    // at the same window size, rather than synthesizing a reducer action.
+    let query = name
+        .split_whitespace()
+        .next()
+        .expect("fictional first name");
+    assert_ne!(query, name.as_ref(), "search field and row labels differ");
+    assert!(state.drafts.contacts.as_ref().unwrap().query.is_empty());
     interact(state, dialog, |ui| {
-        ui.click(name.as_ref()).expect("actual contact row");
+        ui.click(iced::widget::Id::new(CONTACT_SEARCH_ID))
+            .expect("contact search");
+        let _ = ui.typewrite(query);
     });
+    assert_eq!(state.drafts.contacts.as_ref().unwrap().query, query);
+    assert!(
+        matches!(state.contact_candidates().as_slice(), [contact] if contact.jid.as_str() == jid)
+    );
+    let ticket = match state
+        .drafts
+        .contacts
+        .as_ref()
+        .and_then(|p| p.demo_stage.as_ref())
+    {
+        Some(DemoContactStage::Pick(ticket)) => ticket.clone(),
+        _ => panic!("current fictional Pick visit"),
+    };
+    let mut picker =
+        Simulator::with_size(iced::Settings::default(), (1200.0, 800.0), dialog(state));
+    picker
+        .click(name.as_ref())
+        .expect("actual visible contact row");
+    let actions: Vec<_> = picker.into_messages().collect();
+    assert!(
+        matches!(actions.as_slice(),
+            [Message::Compose(ComposeAction::ToggleDemoContact { ticket: current, jid: selected })]
+                if current == &ticket && selected.as_str() == jid
+        ),
+        "the actual row emits one ticketed toggle, not a search interaction"
+    );
+    for action in actions {
+        let _ = state.update(action);
+    }
+    assert!(
+        state
+            .drafts
+            .contacts
+            .as_ref()
+            .unwrap()
+            .selected
+            .contains(&ChatId::from(jid))
+    );
+
+    // Restore the empty search for the next distinct contact and the
+    // existing Enter/focus acceptance checks, using real keyboard input.
+    interact(state, dialog, |ui| {
+        ui.click(iced::widget::Id::new(CONTACT_SEARCH_ID))
+            .expect("contact search");
+        let _ = ui.simulate(press(Named::End, Modifiers::empty()));
+        for _ in query.chars() {
+            let _ = ui.simulate(press(Named::Backspace, Modifiers::empty()));
+        }
+    });
+    assert!(state.drafts.contacts.as_ref().unwrap().query.is_empty());
 }
 
 #[test]
