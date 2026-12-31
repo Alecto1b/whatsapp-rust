@@ -1117,3 +1117,336 @@ fn emoji_shortcut_selects_emoji_after_stickers_without_sending() {
         assert_eq!(state.popup, Popup::None, "visible Emoji still toggles off");
     }
 }
+
+fn settings_chords() -> [(&'static str, Code, Modifiers); 2] {
+    [
+        (",", Code::Comma, Modifiers::CTRL | Modifiers::ALT),
+        ("s", Code::KeyS, Modifiers::ALT),
+    ]
+}
+
+fn dispatch_settings_key(
+    state: &mut crate::state::AppState,
+    event: Event,
+    size: Size,
+) -> iced::Task<Message> {
+    let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        .expect("headless renderer");
+    let mut ui = DesktopUi::build(
+        crate::views::root(state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let (statuses, messages) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+    assert!(
+        messages.is_empty(),
+        "unexpected widget action: {messages:?}"
+    );
+    drop(ui);
+    let mapped = from_event(event, statuses[0], iced::window::Id::unique());
+    assert!(matches!(
+        mapped,
+        Some(Message::Shortcut(Shortcut::Settings))
+    ));
+    state.update(mapped.expect("Settings shortcut routed from real widget event"))
+}
+
+#[test]
+fn settings_shortcuts_open_one_settings_panel_without_editing_the_composer() {
+    use crate::backend::{BackendHandle, test_support::temp_dir};
+    use crate::model::{BackendCommand, SettingsPage};
+    use crate::views::test_support::shows_label;
+
+    for (key, code, chord) in settings_chords() {
+        let mut state = demo_state("keyboard-settings");
+        let size = Size::new(1440.0, 900.0);
+        let _ = state.update(Message::WindowResized(size.width, size.height));
+        state.type_draft("Draft ");
+        let active = state.active_chat_id.clone();
+        let messages = state.messages.len();
+        let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+            .expect("headless renderer");
+        let mut ui = DesktopUi::build(
+            crate::views::root(&state),
+            size,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        ui.operate(&renderer, &mut focusable::focus(COMPOSER_ID.into()));
+        let plain = key_character("s", Code::KeyS, Modifiers::empty(), true);
+        let (statuses, typed) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&plain));
+        assert!(matches!(typed.as_slice(), [Message::ComposerAction(_)]));
+        assert!(from_event(plain, statuses[0], iced::window::Id::unique()).is_none());
+        let cache = ui.into_cache();
+        for message in typed {
+            let _ = state.update(message);
+        }
+        assert_eq!(state.composer.text(), "Draft s");
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir("keyboard-settings-commands"))
+                .expect("private fake backend");
+        state.backend = Some(backend);
+
+        let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        ui.operate(&renderer, &mut focusable::focus(COMPOSER_ID.into()));
+        // Even an event carrying a printable text payload is a shortcut, not composer input.
+        let event = key_character(key, code, chord, true);
+        let (statuses, actions) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+        drop(ui);
+        assert!(
+            actions.is_empty(),
+            "shortcut typed into the composer: {actions:?}"
+        );
+        let mapped = from_event(event, statuses[0], iced::window::Id::unique());
+        assert!(matches!(
+            mapped,
+            Some(Message::Shortcut(Shortcut::Settings))
+        ));
+        let _ = state.update(mapped.unwrap());
+
+        assert_eq!(state.nav_tab, NavTab::Settings);
+        assert_eq!(state.settings_page, SettingsPage::Root);
+        assert!(shows_label(&state, "Account"));
+        assert_eq!(state.active_chat_id, active);
+        assert_eq!(state.messages.len(), messages);
+        assert_eq!(state.composer.text(), "Draft s");
+        let observed: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(matches!(
+            observed.as_slice(),
+            [BackendCommand::RequestMemoryStats]
+        ));
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        assert_eq!(state.active_chat_id, active);
+        assert_eq!(state.composer.text(), "Draft s");
+        assert_eq!(state.messages.len(), messages);
+        let returned: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            returned.is_empty()
+                || matches!(returned.as_slice(), [BackendCommand::LoadChats { .. }])
+        );
+    }
+}
+
+#[test]
+fn settings_shortcuts_keep_an_unsaved_edit_in_front() {
+    use crate::backend::{BackendHandle, test_support::temp_dir};
+    use crate::model::MessageContent;
+
+    for (key, code, chord) in settings_chords() {
+        let mut state = demo_state("keyboard-settings-edit");
+        let size = Size::new(1440.0, 900.0);
+        let _ = state.update(Message::WindowResized(size.width, size.height));
+        let target = send_text(&mut state, "Original");
+        state.type_draft("Ordinary draft");
+        let focus = state.update(Message::Edit(EditAction::Open(target.clone())));
+        state.type_edit("Unsaved edit");
+        let (backend, commands) =
+            BackendHandle::with_command_receiver(&temp_dir("keyboard-settings-edit-commands"))
+                .expect("private fake backend");
+        state.backend = Some(backend);
+        let mut renderer = block_on(Renderer::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+            .expect("headless renderer");
+        let mut ui = DesktopUi::build(
+            crate::views::root(&state),
+            size,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        apply_widget_tasks(&mut ui, &renderer, focus);
+        let event = key_character(key, code, chord, true);
+        let (statuses, actions) = run_keys(&mut ui, &mut renderer, std::slice::from_ref(&event));
+        let cache = ui.into_cache();
+        assert!(actions.is_empty());
+        let mapped = from_event(event, statuses[0], iced::window::Id::unique());
+        assert!(matches!(
+            mapped,
+            Some(Message::Shortcut(Shortcut::Settings))
+        ));
+        let task = state.update(mapped.unwrap());
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        let edit = state.edit_draft.as_ref().expect("Edit stays open");
+        assert_eq!(edit.message_id, target);
+        assert_eq!(edit.input.text(), "Unsaved edit");
+        let mut ui = DesktopUi::build(crate::views::root(&state), size, cache, &mut renderer);
+        apply_widget_tasks(&mut ui, &renderer, task);
+        let (_, typed) = run_keys(
+            &mut ui,
+            &mut renderer,
+            &[key_character("x", Code::KeyX, Modifiers::empty(), true)],
+        );
+        drop(ui);
+        assert!(matches!(
+            typed.as_slice(),
+            [Message::Edit(EditAction::Input(_))]
+        ));
+        for message in typed {
+            let _ = state.update(message);
+        }
+        assert_eq!(
+            state.edit_draft.as_ref().unwrap().input.text(),
+            "Unsaved editx"
+        );
+        assert_eq!(state.composer.text(), "Ordinary draft");
+        assert!(state.messages.iter().any(|message| {
+            message.id == target
+                && matches!(&message.content, MessageContent::Text(text) if text == "Original")
+        }));
+        assert!(
+            commands.try_recv().is_err(),
+            "blocked chord dispatched a command"
+        );
+    }
+}
+
+#[test]
+fn settings_shortcuts_keep_attachment_discard_in_front() {
+    use crate::backend::{BackendHandle, test_support::temp_dir};
+    use crate::model::SendAs;
+    use crate::state::attach_preview::{PreviewAction, PreviewPrompt, read_items};
+
+    let mut state = demo_state("keyboard-settings-attachment");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let chat_id = state.active_chat_id.clone().unwrap();
+    let file = temp_dir("keyboard-settings-attachment-file").join("draft.txt");
+    std::fs::write(&file, "synthetic fixture").unwrap();
+    let _ = state.update(Message::AttachPreview(PreviewAction::Loaded {
+        chat_id,
+        send_as: SendAs::Document,
+        items: read_items(vec![file], SendAs::Document),
+    }));
+    let _ = state.update(Message::AttachPreview(PreviewAction::Close));
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("keyboard-settings-attachment-commands"))
+            .expect("private fake backend");
+    state.backend = Some(backend);
+    for (key, code, chord) in settings_chords() {
+        let _ = dispatch_settings_key(&mut state, key_character(key, code, chord, false), size);
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        assert_eq!(
+            state.active_attach_preview().unwrap().prompt,
+            Some(PreviewPrompt::Discard)
+        );
+        assert!(commands.try_recv().is_err());
+    }
+}
+
+#[test]
+fn settings_shortcuts_do_not_navigate_behind_drawer_scrims_or_pairing() {
+    use crate::model::AuthState;
+
+    for width in [820.0, 650.0] {
+        let mut state = demo_state("keyboard-settings-covered-drawer");
+        let size = Size::new(width, 720.0);
+        let _ = state.update(Message::WindowResized(size.width, size.height));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        assert!(state.is_right_drawer_overlay());
+        for (key, code, chord) in settings_chords() {
+            let _ = dispatch_settings_key(&mut state, key_character(key, code, chord, false), size);
+            assert_eq!(state.right_drawer, RightDrawerMode::ChatInfo);
+            assert_eq!(state.nav_tab, NavTab::Chats);
+        }
+    }
+
+    // On a wide shell, the drawer is beside the nav rail, not covering it.
+    for (key, code, chord) in settings_chords() {
+        let mut state = demo_state("keyboard-settings-wide-drawer");
+        let size = Size::new(1440.0, 900.0);
+        let _ = state.update(Message::WindowResized(size.width, size.height));
+        let _ = state.update(Message::ToggleRightDrawer(RightDrawerMode::ChatInfo));
+        assert!(!state.is_right_drawer_overlay());
+        let _ = dispatch_settings_key(&mut state, key_character(key, code, chord, false), size);
+        assert_eq!(state.nav_tab, NavTab::Settings);
+        assert_eq!(state.right_drawer, RightDrawerMode::Closed);
+    }
+
+    let mut state = demo_state("keyboard-settings-pairing");
+    state.auth = AuthState::LoggedOut {
+        reason: "synthetic logged-out session".into(),
+    };
+    let size = Size::new(1440.0, 900.0);
+    assert!(!crate::views::shows_shell(
+        &state.auth,
+        !state.chats.is_empty()
+    ));
+    for (key, code, chord) in settings_chords() {
+        let _ = dispatch_settings_key(&mut state, key_character(key, code, chord, false), size);
+        assert_eq!(state.nav_tab, NavTab::Chats);
+    }
+}
+
+#[test]
+fn settings_shortcut_does_not_steal_stickers_or_other_modifiers() {
+    use crate::model::Popup;
+    use crate::views::test_support::shows_label;
+
+    let mut state = demo_state("keyboard-settings-stickers");
+    let _ = state.update(sticker_panel_shortcut());
+    assert!(shows_label(&state, "Stickers"));
+    assert_eq!(state.popup, Popup::EmojiPanel);
+    for modifiers in [
+        Modifiers::empty(),
+        Modifiers::CTRL,
+        Modifiers::SHIFT,
+        Modifiers::ALT | Modifiers::SHIFT,
+        Modifiers::ALT | Modifiers::LOGO,
+        Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+    ] {
+        let event = key_character("s", Code::KeyS, modifiers, false);
+        assert!(
+            from_event(
+                event,
+                iced::event::Status::Ignored,
+                iced::window::Id::unique()
+            )
+            .is_none()
+        );
+    }
+    assert_eq!(state.nav_tab, NavTab::Chats);
+    let _ = state.update(Message::EscapePressed);
+    assert_eq!(state.popup, Popup::None);
+}
+
+#[test]
+fn settings_shortcuts_keep_unsent_new_group_draft_visible() {
+    use crate::backend::{BackendHandle, test_support::temp_dir};
+    use crate::model::ChatId;
+    use crate::state::demo_seed::CHAT_OWEN;
+    use crate::state::groups::{GroupAction, NewGroupStep};
+    use crate::views::test_support::shows_label;
+
+    let mut state = demo_state("keyboard-settings-unsent-new-group");
+    let size = Size::new(1440.0, 900.0);
+    let _ = state.update(Message::WindowResized(size.width, size.height));
+    let _ = state.update(Message::SelectNavTab(NavTab::NewChat));
+    let _ = state.update(Message::Groups(GroupAction::StartNewGroup));
+    let _ = state.update(Message::Groups(GroupAction::TogglePick(
+        ChatId::from(CHAT_OWEN),
+        "Owen Brooks".into(),
+    )));
+    let _ = state.update(Message::Groups(GroupAction::Next));
+    let _ = state.update(Message::Groups(GroupAction::SubjectChanged(
+        "Unsent group".into(),
+    )));
+    let draft = state.groups.new_group.clone().expect("new-group draft");
+    assert_eq!(draft.step, NewGroupStep::Subject);
+    assert_eq!(draft.picker.picked.len(), 1);
+    assert_eq!(draft.subject, "Unsent group");
+    let chats = state.chats.len();
+    let messages = state.messages.len();
+    let (backend, commands) =
+        BackendHandle::with_command_receiver(&temp_dir("keyboard-settings-new-group-commands"))
+            .expect("private fake backend");
+    state.backend = Some(backend);
+    for (key, code, chord) in settings_chords() {
+        let _ = dispatch_settings_key(&mut state, key_character(key, code, chord, false), size);
+        assert_eq!(state.nav_tab, NavTab::NewChat);
+        assert_eq!(state.groups.new_group.as_ref(), Some(&draft));
+        assert!(shows_label(&state, "New group"));
+        assert_eq!(state.chats.len(), chats);
+        assert_eq!(state.messages.len(), messages);
+        assert!(commands.try_recv().is_err());
+    }
+}

@@ -312,6 +312,13 @@ struct ChatPinRequest {
     ticket: crate::model::ChatPinTicket,
 }
 
+/// An available Archived row; no number is rendered when a demo has only
+/// eligible read archived conversations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArchivedBanner {
+    pub(crate) display_count: Option<u32>,
+}
+
 pub struct AppState {
     pub config: AppConfig,
     pub backend: Option<BackendHandle>,
@@ -692,6 +699,7 @@ impl AppState {
         if matches!(self.config.demo_mode, DemoMode::DemoChats) {
             dataset.store.add_received_event_preview_examples();
             dataset.store.offchat_unstar_seed = Some(Arc::new(()));
+            dataset.store.archived_banner_authoritative = true;
         }
         if let AuthState::Connected {
             self_name,
@@ -817,6 +825,111 @@ impl AppState {
         } else {
             None
         }
+    }
+
+    fn demo_archive_scope_current(&self) -> bool {
+        self.config.demo_mode == DemoMode::DemoChats
+            && self.backend.is_none()
+            && self.self_identity().map(|(owner, _, _)| owner) == Some(demo_seed::DEMO_SELF_JID)
+    }
+
+    fn demo_archive_rows_unique(&self) -> bool {
+        let mut unique = HashSet::with_capacity(self.chats.len());
+        self.chats.iter().all(|row| unique.insert(&row.id))
+    }
+
+    fn retire_demo_archive_authority(&mut self) {
+        if let Some(store) = &mut self.demo_store {
+            store.archived_banner_authoritative = false;
+        }
+    }
+
+    fn reconcile_demo_archive_authority(&mut self) {
+        if self
+            .demo_store
+            .as_ref()
+            .is_some_and(|store| store.archived_banner_authoritative)
+            && (!self.demo_archive_scope_current() || !self.demo_archive_rows_unique())
+        {
+            self.retire_demo_archive_authority();
+        }
+    }
+
+    fn prepare_demo_archive_authority(&mut self, message: &Message) {
+        self.reconcile_demo_archive_authority();
+        if !self
+            .demo_store
+            .as_ref()
+            .is_some_and(|store| store.archived_banner_authoritative)
+        {
+            return;
+        }
+        let untrusted_roster_or_read = match message {
+            Message::BackendEvent(event) => match event.as_ref() {
+                BackendEvent::ChatsLoaded { pin_stamp, .. } => {
+                    // Match the reducer's scope rejection. A foreign page
+                    // that will be discarded is not a replacement witness.
+                    pin_stamp
+                        .as_ref()
+                        .is_none_or(|stamp| self.is_current_pin_scope(&stamp.scope))
+                }
+                BackendEvent::ChatUpserted(_)
+                | BackendEvent::ChatRemoved(_)
+                | BackendEvent::MessageUpserted(_)
+                | BackendEvent::AccountRemoved => true,
+                BackendEvent::MessagesLoaded {
+                    chat_id, prepend, ..
+                } => !*prepend && self.active_chat_id.as_ref() == Some(chat_id),
+                BackendEvent::AuthChanged(auth) => !matches!(auth,
+                    AuthState::Connected { self_jid, .. } if self_jid.as_ref() == demo_seed::DEMO_SELF_JID),
+                BackendEvent::Feature(event) => matches!(event.as_ref(),
+                    crate::backend::api::FeatureEvent::Group(crate::backend::api::GroupEvent::Created { .. })
+                    if self.groups.new_group.is_some()),
+                _ => false,
+            },
+            // An alerted snapshot can reinsert a row removed since the alert.
+            Message::NotificationClicked(id) => {
+                self.chats.iter().all(|row| &row.id != id) && self.alerted_chats.contains_key(id)
+            }
+            _ => false,
+        };
+        if untrusted_roster_or_read {
+            self.retire_demo_archive_authority();
+        }
+    }
+
+    /// A populated, offline demo owns its complete canonical roster locally.
+    /// Once that authority is retired, neither equal IDs nor history keys can
+    /// reestablish it. Only the populated demo initialization arms this flag.
+    /// Live keeps the existing scalar rendering unchanged.
+    pub(crate) fn archived_banner(&self) -> Option<ArchivedBanner> {
+        if self.config.demo_mode != DemoMode::DemoChats {
+            return (self.archived_count > 0).then_some(ArchivedBanner {
+                display_count: Some(self.archived_count),
+            });
+        }
+        let store = self.demo_store.as_ref()?;
+        if !store.archived_banner_authoritative
+            || !self.demo_archive_scope_current()
+            || !self.demo_archive_rows_unique()
+        {
+            // The Archived pane itself does not yet implement lock eligibility
+            // (#92). Unknown availability cannot safely introduce a new route.
+            return None;
+        }
+
+        let mut has_archive = false;
+        let mut unread = 0u32;
+        for row in &self.chats {
+            if !row.is_archived || row.is_locked {
+                continue;
+            }
+            has_archive = true;
+            unread = unread.saturating_add(u32::from(row.unread_count > 0));
+        }
+        has_archive.then_some(ArchivedBanner {
+            display_count: (unread > 0).then_some(unread),
+        })
     }
 
     /// Returns chats filtered for the current nav tab (`Chats` vs `Archived`),
@@ -971,9 +1084,11 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.prepare_demo_archive_authority(&message);
         self.prepare_demo_offchat_unstar(&message);
         let old_rate_view = self.playback_rate_view();
         let task = self.handle_message(message);
+        self.reconcile_demo_archive_authority();
         self.reconcile_demo_offchat_scope();
         self.reconcile_demo_invite_qr();
         if old_rate_view != self.playback_rate_view() {

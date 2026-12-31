@@ -48,8 +48,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         top_items.push(archive_note(mode, unarchive_chats));
     }
 
-    if !is_archived_view && state.archived_count > 0 && state.search_query.trim().is_empty() {
-        top_items.push(archived_banner_row(mode, state.archived_count));
+    if !is_archived_view
+        && state.search_query.trim().is_empty()
+        && let Some(banner) = state.archived_banner()
+    {
+        top_items.push(archived_banner_row(mode, banner.display_count));
     }
 
     let visible_chats = state.visible_chats();
@@ -411,7 +414,7 @@ fn filter_chips_row(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> {
+fn archived_banner_row<'a>(mode: ThemeMode, count: Option<u32>) -> Element<'a, Message> {
     let p = palette(mode);
     container(
         button(
@@ -423,10 +426,12 @@ fn archived_banner_row<'a>(mode: ThemeMode, count: u32) -> Element<'a, Message> 
                     .size(typography::SECTION_TITLE)
                     .color(p.text_primary),
                 space::horizontal(),
+            ]
+            .push(count.map(|count| {
                 text(count.to_string())
                     .size(typography::CHAT_TIME)
-                    .color(p.text_secondary),
-            ]
+                    .color(p.text_secondary)
+            }))
             .spacing(layout::CHAT_ROW_AVATAR_GAP)
             .align_y(Alignment::Center)
             .width(Length::Fill),
@@ -868,5 +873,604 @@ mod tests {
             let _ = state.update(message);
         }
         assert!(shows(&state, &excluded));
+    }
+
+    // Inspect the actual decimal text in the Archived banner's layout row,
+    // not an unrelated active-chat unread badge with the same value.
+    struct ArchiveBadgeAt(iced::Rectangle);
+
+    impl iced_test::Selector for ArchiveBadgeAt {
+        type Output = u32;
+
+        fn select(
+            &mut self,
+            candidate: iced_test::selector::Candidate<'_>,
+        ) -> Option<Self::Output> {
+            match candidate {
+                iced_test::selector::Candidate::Text {
+                    bounds, content, ..
+                } if (bounds.center_y() - self.0.center_y()).abs() < 2.0
+                    && bounds.x >= self.0.x + self.0.width =>
+                {
+                    content.parse().ok()
+                }
+                _ => None,
+            }
+        }
+
+        fn description(&self) -> String {
+            String::from("numeric text beside the Archived label")
+        }
+    }
+
+    // Outer option is the banner's presence, inner is its numeric badge.
+    fn observed_archive_banner(state: &AppState) -> Option<Option<u32>> {
+        let mut ui = iced_test::simulator(view(state));
+        let label = ui.find("Archived").ok()?;
+        Some(ui.find(ArchiveBadgeAt(label.bounds())).ok())
+    }
+
+    fn enter_archived(state: &mut AppState) {
+        assert_eq!(state.nav_tab, NavTab::Chats);
+        let messages: Vec<_> = {
+            let mut ui = iced_test::simulator(view(state));
+            ui.click("Archived").expect("click actual Archived banner");
+            ui.into_messages().collect()
+        };
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::SelectNavTab(NavTab::Archived)]
+        ));
+        for message in messages {
+            let _ = state.update(message);
+        }
+        assert_eq!(state.nav_tab, NavTab::Archived);
+    }
+
+    fn archive_menu_action(state: &mut AppState, id: &ChatId, label: &str) {
+        // Use the actual menu widget and its PopupAction emitted for this
+        // fixture row. This avoids depending on a simulated popover anchor.
+        // No real backend is attached.
+        let messages: Vec<_> = {
+            let chat = state.chats.iter().find(|chat| &chat.id == id).unwrap();
+            let menu =
+                menus::menu_panel(state.theme_mode, menus::row_entries(chat, Some(true)), 1.0);
+            let mut ui = iced_test::simulator(menu);
+            ui.click(label).expect(label);
+            ui.into_messages().collect()
+        };
+        assert!(matches!(messages.as_slice(), [Message::PopupAction(_)]));
+        for message in messages {
+            let _ = state.update(message);
+        }
+    }
+
+    fn seed_three_archives(state: &mut AppState) -> (ChatId, ChatId, ChatId) {
+        use crate::state::demo_seed::{CHAT_COURIER, CHAT_OLD_APT, CHAT_PRIYA};
+        let old = ChatId::from(CHAT_OLD_APT);
+        let courier = ChatId::from(CHAT_COURIER);
+        let read = ChatId::from(CHAT_PRIYA);
+        // The complete synthetic dataset has two archived read chats.
+        assert_eq!(state.archived_count, 2);
+        assert!(state.backend.is_none());
+        assert!(
+            state
+                .chats
+                .iter()
+                .any(|row| row.id == read && row.unread_count == 0)
+        );
+        archive_menu_action(state, &read, "Archive chat");
+        assert_eq!(state.archived_count, 3);
+        for row in &mut state.chats {
+            if row.id == old {
+                row.unread_count = 3;
+            } else if row.id == courier {
+                row.unread_count = 2;
+            }
+        }
+        (old, courier, read)
+    }
+
+    #[test]
+    fn demo_all_read_archives_have_no_number_but_are_reachable() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_all_read",
+            ThemeMode::Dark,
+            false,
+        );
+        assert_eq!(state.archived_count, 2);
+        assert_eq!(observed_archive_banner(&state), Some(None));
+        enter_archived(&mut state);
+        assert_eq!(state.visible_chats().len(), 2);
+        assert!(
+            state
+                .visible_chats()
+                .iter()
+                .all(|row| row.is_archived && row.unread_count == 0)
+        );
+    }
+
+    #[test]
+    fn demo_archive_banner_counts_eligible_chats_not_messages_or_all_rows() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_unread_conversations",
+            ThemeMode::Light,
+            false,
+        );
+        let active_unread = state.total_unread;
+        let (old, courier, read) = seed_three_archives(&mut state);
+        assert_eq!(state.total_unread, active_unread);
+        assert!(
+            state
+                .chats
+                .iter()
+                .any(|row| !row.is_archived && row.unread_count > 0)
+        );
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+        enter_archived(&mut state);
+        let rows = state.visible_chats();
+        let unread = |id: &ChatId| rows.iter().find(|row| &row.id == id).unwrap().unread_count;
+        assert_eq!([unread(&old), unread(&courier), unread(&read)], [3, 2, 0]);
+    }
+
+    #[test]
+    fn demo_archive_banner_tracks_read_and_archive_menu_actions_without_global_count_drift() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_actions",
+            ThemeMode::Dark,
+            false,
+        );
+        let (old, courier, _) = seed_three_archives(&mut state);
+        let active_unread = state.total_unread;
+        enter_archived(&mut state);
+        archive_menu_action(&mut state, &old, "Mark as read");
+        assert_eq!(state.total_unread, active_unread);
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        assert_eq!(observed_archive_banner(&state), Some(Some(1)));
+
+        enter_archived(&mut state);
+        archive_menu_action(&mut state, &old, "Mark as unread");
+        assert_eq!(state.total_unread, active_unread);
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+
+        enter_archived(&mut state);
+        archive_menu_action(&mut state, &courier, "Unarchive chat");
+        assert_eq!(state.total_unread, active_unread + 1);
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        assert_eq!(observed_archive_banner(&state), Some(Some(1)));
+        archive_menu_action(&mut state, &courier, "Archive chat");
+        assert_eq!(state.total_unread, active_unread);
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+
+        enter_archived(&mut state);
+        archive_menu_action(&mut state, &old, "Mark as read");
+        archive_menu_action(&mut state, &courier, "Mark as read");
+        assert_eq!(state.total_unread, active_unread);
+        let _ = state.update(Message::SelectNavTab(NavTab::Chats));
+        assert_eq!(state.archived_count, 3);
+        assert_eq!(observed_archive_banner(&state), Some(None));
+        assert!(state.backend.is_none());
+    }
+
+    #[test]
+    fn demo_archive_banner_suppresses_locked_only_and_counts_only_unlocked_archives() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_lock_fixture",
+            ThemeMode::Light,
+            false,
+        );
+        let courier = ChatId::from(crate::state::demo_seed::CHAT_COURIER);
+        for row in state.chats.iter_mut().filter(|row| row.is_archived) {
+            row.is_locked = true;
+            row.unread_count = 3;
+        }
+        assert_eq!(state.archived_count, 2);
+        assert_eq!(observed_archive_banner(&state), None);
+        let row = state
+            .chats
+            .iter_mut()
+            .find(|row| row.id == courier)
+            .unwrap();
+        row.is_locked = false;
+        row.unread_count = 0;
+        assert_eq!(observed_archive_banner(&state), Some(None));
+        state
+            .chats
+            .iter_mut()
+            .find(|row| row.id == courier)
+            .unwrap()
+            .unread_count = 2;
+        assert_eq!(observed_archive_banner(&state), Some(Some(1)));
+        // This is a banner-only fixture, not a lock-screen or lock-store test.
+    }
+
+    #[test]
+    fn demo_archive_badge_survives_active_filters_but_search_hides_the_banner() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_filter",
+            ThemeMode::Light,
+            false,
+        );
+        seed_three_archives(&mut state);
+        let messages: Vec<_> = {
+            let mut ui = iced_test::simulator(view(&state));
+            ui.click("Groups").expect("Groups chip");
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            let _ = state.update(message);
+        }
+        assert_eq!(state.chat_filter, ChatFilter::Groups);
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+        let _ = state.update(Message::SearchChatsChanged(String::from("fixture search")));
+        assert_eq!(observed_archive_banner(&state), None);
+        let _ = state.update(Message::SearchChatsChanged(String::new()));
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+    }
+
+    fn inject_demo_roster(state: &mut AppState, chats: Vec<ChatSummary>, count: u32) {
+        let total_unread = state.total_unread;
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::ChatsLoaded {
+                chats,
+                archived_count: count,
+                total_unread,
+                active_pinned_chat_ids: None,
+                pin_stamp: None,
+            },
+        )));
+        assert!(state.backend.is_none());
+    }
+
+    #[test]
+    fn incomplete_projection_with_eligible_archives_cannot_report_unverified_availability() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_partial_roster",
+            ThemeMode::Dark,
+            false,
+        );
+        seed_three_archives(&mut state);
+        let full = state.chats.clone();
+        let unrelated = ChatId::from(crate::state::demo_seed::CHAT_MAYA);
+        let mut partial = full.clone();
+        partial.retain(|row| row.id != unrelated);
+        inject_demo_roster(&mut state, partial, 3);
+        assert!(
+            state
+                .chats
+                .iter()
+                .any(|row| row.is_archived && !row.is_locked)
+        );
+        // The incomplete incoming page is not an independent authority for
+        // Archive availability. The pane itself has no full lock guard.
+        assert_eq!(observed_archive_banner(&state), None);
+        inject_demo_roster(&mut state, full, 3);
+        // A matching ID list from an unscoped source cannot rearm authority.
+        assert_eq!(observed_archive_banner(&state), None);
+    }
+
+    #[test]
+    fn observed_duplicate_demo_roster_retires_numeric_and_availability_authority() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_duplicate_fixture",
+            ThemeMode::Dark,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let full = state.chats.clone();
+        state.chats.push(full[0].clone());
+        assert_eq!(observed_archive_banner(&state), None);
+        let _ = state.update(Message::WindowFocusChanged(false));
+        state.chats = full;
+        assert_eq!(observed_archive_banner(&state), None);
+    }
+
+    #[test]
+    fn accepted_full_same_id_demo_roster_cannot_replace_archive_authority() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_same_ids_upstream",
+            ThemeMode::Light,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let full = state.chats.clone();
+        let mut changed = full.clone();
+        let id = ChatId::from(crate::state::demo_seed::CHAT_COURIER);
+        changed
+            .iter_mut()
+            .find(|row| row.id == id)
+            .unwrap()
+            .unread_count = 0;
+        inject_demo_roster(&mut state, changed, 2);
+        assert_eq!(
+            state
+                .chats
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .unread_count,
+            0
+        );
+        assert_eq!(observed_archive_banner(&state), None);
+        inject_demo_roster(&mut state, full, 2);
+        assert_eq!(observed_archive_banner(&state), None);
+    }
+
+    #[test]
+    fn accepted_same_id_demo_row_upsert_retires_archive_authority() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_same_id_upsert",
+            ThemeMode::Light,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let id = ChatId::from(crate::state::demo_seed::CHAT_COURIER);
+        let before = state.chats.iter().find(|row| row.id == id).unwrap().clone();
+        let mut changed = before.clone();
+        changed.unread_count = 0;
+        changed.is_locked = true;
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::ChatUpserted(Box::new(changed)),
+        )));
+        let row = state.chats.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.unread_count, 0);
+        assert!(row.is_locked);
+        assert_eq!(observed_archive_banner(&state), None);
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::ChatUpserted(Box::new(before)),
+        )));
+        assert_eq!(observed_archive_banner(&state), None);
+    }
+
+    #[test]
+    fn rejected_foreign_pin_page_and_benign_event_keep_genuine_demo_archive_authority() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_rejected_pin_page",
+            ThemeMode::Dark,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let before = state.chats.clone();
+        let mut partial = before.clone();
+        partial.retain(|row| !row.is_archived);
+        let total_unread = state.total_unread;
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::ChatsLoaded {
+                chats: partial,
+                archived_count: 0,
+                total_unread,
+                active_pinned_chat_ids: None,
+                pin_stamp: Some(crate::model::ChatPinStamp {
+                    scope: Arc::new(()),
+                    revision: 1,
+                }),
+            },
+        )));
+        assert_eq!(state.chats, before);
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+        let stats = state.memory_stats;
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::MemoryStatsUpdated(stats),
+        )));
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+    }
+
+    #[test]
+    fn demo_owner_loss_and_same_owner_restoration_cannot_rearm_the_archive_badge() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_scope",
+            ThemeMode::Dark,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let auth = state.auth.clone();
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::AuthChanged(crate::model::AuthState::Connecting),
+        )));
+        assert_eq!(observed_archive_banner(&state), None);
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::AuthChanged(auth.clone()),
+        )));
+        assert_eq!(state.auth, auth);
+        assert_eq!(observed_archive_banner(&state), None);
+
+        // The foreign owner case uses exactly the same fictional row IDs.
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_foreign_owner_scope",
+            ThemeMode::Dark,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let auth = state.auth.clone();
+        let foreign = crate::model::AuthState::Connected {
+            self_jid: Arc::from("15550100998@s.whatsapp.net"),
+            self_name: String::from("Foreign synthetic owner"),
+            self_about: String::new(),
+        };
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::AuthChanged(foreign),
+        )));
+        assert_eq!(observed_archive_banner(&state), None);
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::AuthChanged(auth),
+        )));
+        assert_eq!(observed_archive_banner(&state), None);
+    }
+
+    #[test]
+    fn witnessed_fake_receiver_handoff_cannot_rearm_the_archive_badge() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_receiver_scope",
+            ThemeMode::Dark,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let (backend, commands) = crate::backend::BackendHandle::with_command_receiver(
+            &crate::backend::test_support::temp_dir("archive_banner_fake_receiver"),
+        )
+        .unwrap();
+        state.backend = Some(backend);
+        assert_eq!(observed_archive_banner(&state), None);
+        assert!(commands.try_recv().is_err(), "view does not send a command");
+        // A reducer turn sees the scope change; restoring the field later
+        // is not a fresh populated demo initialization.
+        let _ = state.update(Message::WindowFocusChanged(false));
+        state.backend = None;
+        assert_eq!(observed_archive_banner(&state), None);
+    }
+
+    #[test]
+    fn live_banner_keeps_existing_provided_count_not_partial_demo_roster() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_legacy_live",
+            ThemeMode::Dark,
+            false,
+        );
+        let (old, _, _) = seed_three_archives(&mut state);
+        state.config.demo_mode = crate::model::DemoMode::Live;
+        state.chats.retain(|row| row.id != old);
+        state.archived_count = 9;
+        let (backend, commands) = crate::backend::BackendHandle::with_command_receiver(
+            &crate::backend::test_support::temp_dir("archive_banner_legacy_live_receiver"),
+        )
+        .unwrap();
+        state.backend = Some(backend);
+        assert_eq!(observed_archive_banner(&state), Some(Some(9)));
+        assert!(
+            commands.try_recv().is_err(),
+            "legacy rendering remains read-only"
+        );
+    }
+
+    fn set_two_demo_archives_unread(state: &mut AppState) {
+        let old = ChatId::from(crate::state::demo_seed::CHAT_OLD_APT);
+        let courier = ChatId::from(crate::state::demo_seed::CHAT_COURIER);
+        for row in &mut state.chats {
+            if row.id == old {
+                row.unread_count = 3;
+            } else if row.id == courier {
+                row.unread_count = 2;
+            }
+        }
+        assert_eq!(observed_archive_banner(state), Some(Some(2)));
+    }
+
+    #[test]
+    fn demo_unlisted_chat_history_does_not_hide_a_complete_archive_banner() {
+        use crate::model::MessageContent;
+        use crate::state::compose::ComposeAction;
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_unlisted_history",
+            ThemeMode::Dark,
+            false,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let fresh = ChatId::from("15550100999@s.whatsapp.net");
+        assert!(state.backend.is_none());
+        let _ = state.update(Message::StartChat(
+            fresh.clone(),
+            Arc::from("Synthetic Noor"),
+        ));
+        assert_eq!(state.active_chat_id.as_ref(), Some(&fresh));
+        assert!(state.chats.iter().all(|row| row.id != fresh));
+
+        // This sends only to the local demo. A poll adds a history entry
+        // without yet listing the new contact, so history-key equality is
+        // not a valid witness for the complete listed roster.
+        for action in [
+            ComposeAction::OpenPoll,
+            ComposeAction::PollQuestionChanged(String::from("Fixture poll")),
+            ComposeAction::PollOptionChanged(0, String::from("A")),
+            ComposeAction::PollOptionChanged(1, String::from("B")),
+            ComposeAction::SubmitPoll,
+        ] {
+            let _ = state.update(Message::Compose(action));
+        }
+        assert!(matches!(
+            state.messages.last().map(|m| &m.content),
+            Some(MessageContent::Poll { .. })
+        ));
+        assert!(state.chats.iter().all(|row| row.id != fresh));
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+
+        crate::views::test_support::send_text(&mut state, "List this local fixture");
+        assert!(state.chats.iter().any(|row| row.id == fresh));
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+        archive_menu_action(&mut state, &fresh, "Archive chat");
+        assert_eq!(state.archived_count, 3);
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+    }
+
+    #[test]
+    fn demo_created_group_and_local_deleted_fixture_keep_the_roster_witness_current() {
+        use crate::state::groups::GroupAction;
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_demo_group_roster",
+            ThemeMode::Light,
+            false,
+        );
+        assert!(state.backend.is_none());
+        set_two_demo_archives_unread(&mut state);
+        for action in [
+            GroupAction::StartNewGroup,
+            GroupAction::TogglePick(
+                ChatId::from(crate::state::demo_seed::CHAT_MAYA),
+                Arc::from("Maya Lin"),
+            ),
+            GroupAction::Next,
+            GroupAction::SubjectChanged(String::from("Synthetic roster group")),
+            GroupAction::Create,
+        ] {
+            let _ = state.update(Message::Groups(action));
+        }
+        let group = state
+            .active_chat()
+            .expect("synthetic created group")
+            .clone();
+        assert!(group.is_group);
+        assert_eq!(group.title.as_ref(), "Synthetic roster group");
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+        archive_menu_action(&mut state, &group.id, "Archive chat");
+        assert_eq!(state.archived_count, 3);
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+
+        // Exercise existing local demo deletion only; it never sends to
+        // a connected account. The witness must follow actual removal.
+        assert!(state.backend.is_none());
+        let _ = state.update(Message::DeleteChat(group.id.clone()));
+        assert!(state.chats.iter().all(|row| row.id != group.id));
+        assert_eq!(state.archived_count, 2);
+        assert_eq!(observed_archive_banner(&state), Some(Some(2)));
+    }
+
+    #[test]
+    fn incoming_demo_message_read_state_cannot_reuse_archive_authority() {
+        let mut state = crate::views::test_support::demo_state_with(
+            "archive_banner_untrusted_message",
+            ThemeMode::Dark,
+            true,
+        );
+        set_two_demo_archives_unread(&mut state);
+        let id = ChatId::from(crate::state::demo_seed::CHAT_OLD_APT);
+        let row = state.chats.iter().find(|row| row.id == id).unwrap();
+        let timestamp = row.last_message_ts.saturating_add(1);
+        let mut message = state.messages.iter().find(|m| !m.from_me).unwrap().clone();
+        message.chat_id = id.clone();
+        message.id = Arc::from("archive-upstream-synthetic-message");
+        message.timestamp = timestamp;
+        let _ = state.update(Message::BackendEvent(Box::new(
+            crate::model::BackendEvent::MessageUpserted(Box::new(message)),
+        )));
+        assert_eq!(
+            state
+                .chats
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .unread_count,
+            4
+        );
+        assert_eq!(observed_archive_banner(&state), None);
     }
 }
