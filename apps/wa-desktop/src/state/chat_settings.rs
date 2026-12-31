@@ -4,7 +4,7 @@
 use super::chats::LibraryDialog;
 use super::preferences::ThemeChoice;
 use super::{AppState, Message};
-use crate::model::ThemeMode;
+use crate::model::{NavTab, SettingsPage, ThemeMode, WallpaperPrefs, WallpaperPreset};
 use iced::Task;
 use std::process::{Command, Stdio};
 
@@ -28,6 +28,9 @@ pub enum ChatSettingsAction {
     SystemTheme(Option<ThemeMode>),
     SetHdUploads(bool),
     SetEnterIsSend(bool),
+    SetWallpaperPreset(WallpaperPreset),
+    SetWallpaperDoodles(bool),
+    ResetWallpaper,
 }
 
 pub(super) fn starting_theme(choice: Option<ThemeChoice>, started_with: ThemeMode) -> ThemeMode {
@@ -86,6 +89,15 @@ impl AppState {
                     self.theme_mode = mode;
                 }
             }
+            ChatSettingsAction::SetWallpaperPreset(preset) => {
+                self.change_wallpaper(|p| p.preset = preset);
+            }
+            ChatSettingsAction::SetWallpaperDoodles(on) => {
+                self.change_wallpaper(|p| p.doodles = on);
+            }
+            ChatSettingsAction::ResetWallpaper => {
+                self.change_wallpaper(|p| *p = WallpaperPrefs::default());
+            }
             ChatSettingsAction::SetHdUploads(hd) => {
                 self.account.chats.hd_uploads = hd;
                 self.save_preferences();
@@ -96,6 +108,17 @@ impl AppState {
             }
         }
         Task::none()
+    }
+
+    fn change_wallpaper(&mut self, change: impl FnOnce(&mut WallpaperPrefs)) {
+        if self.nav_tab != NavTab::Settings || self.settings_page != SettingsPage::Wallpaper {
+            return;
+        }
+        let previous = self.account.chats.wallpaper;
+        change(&mut self.account.chats.wallpaper);
+        if previous != self.account.chats.wallpaper {
+            self.save_preferences();
+        }
     }
 
     pub(super) fn toggle_theme(&mut self) {

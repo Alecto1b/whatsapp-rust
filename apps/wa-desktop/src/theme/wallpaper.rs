@@ -1,4 +1,4 @@
-use crate::model::ThemeMode;
+use crate::model::{ThemeMode, WallpaperPrefs, WallpaperPreset};
 use crate::theme::palette;
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
@@ -19,23 +19,27 @@ fn doodle_metrics(mode: ThemeMode) -> (f32, f32, f32) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wallpaper {
-    pub mode: ThemeMode,
+    mode: ThemeMode,
+    prefs: WallpaperPrefs,
 }
 
 impl Wallpaper {
-    pub const fn new(mode: ThemeMode) -> Self {
-        Self { mode }
+    pub const fn new(mode: ThemeMode, prefs: WallpaperPrefs) -> Self {
+        Self { mode, prefs }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct WallpaperState {
     cache: canvas::Cache,
-    cached_mode: Cell<Option<ThemeMode>>,
+    cached_key: Cell<Option<Wallpaper>>,
 }
 
-pub fn view<'a, Message: 'a>(mode: ThemeMode) -> iced::widget::Canvas<Wallpaper, Message> {
-    iced::widget::canvas(Wallpaper::new(mode))
+pub fn view<'a, Message: 'a>(
+    mode: ThemeMode,
+    prefs: WallpaperPrefs,
+) -> iced::widget::Canvas<Wallpaper, Message> {
+    iced::widget::canvas(Wallpaper::new(mode, prefs))
         .width(Length::Fill)
         .height(Length::Fill)
 }
@@ -281,6 +285,29 @@ fn draw_motif(frame: &mut Frame, motif: Motif, stroke: Stroke<'_>, fill: Color) 
     }
 }
 
+/// Locally designed soft hues; foreground, bubble, system badges, and theme are untouched.
+pub const fn background(mode: ThemeMode, preset: WallpaperPreset) -> Color {
+    use WallpaperPreset::{Default, Ocean, Rose, Sage};
+    match (mode, preset) {
+        (_, Default) => palette(mode).wallpaper_bg,
+        (ThemeMode::Light, Sage) => super::rgb(0xE4F1EA),
+        (ThemeMode::Light, Ocean) => super::rgb(0xE6EFF8),
+        (ThemeMode::Light, Rose) => super::rgb(0xF5E8EC),
+        (ThemeMode::Dark, Sage) => super::rgb(0x12251D),
+        (ThemeMode::Dark, Ocean) => super::rgb(0x142430),
+        (ThemeMode::Dark, Rose) => super::rgb(0x292025),
+    }
+}
+const fn ink(mode: ThemeMode, preset: WallpaperPreset) -> Color {
+    match (mode, preset) {
+        (_, WallpaperPreset::Default) => palette(mode).wallpaper_doodle,
+        (ThemeMode::Light, _) => super::rgba(0x000000, 0.045),
+        // Slightly softer than legacy white ink to retain secondary-text contrast
+        // where several existing strokes overlap on a tinted dark background.
+        (ThemeMode::Dark, _) => super::rgba(0xFFFFFF, 0.035),
+    }
+}
+
 impl<Message> canvas::Program<Message> for Wallpaper {
     type State = WallpaperState;
 
@@ -292,19 +319,26 @@ impl<Message> canvas::Program<Message> for Wallpaper {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        if state.cached_mode.get() != Some(self.mode) {
+        if state.cached_key.get() != Some(*self) {
             state.cache.clear();
-            state.cached_mode.set(Some(self.mode));
+            state.cached_key.set(Some(*self));
         }
 
         let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
-            let p = palette(self.mode);
-            frame.fill_rectangle(Point::ORIGIN, bounds.size(), p.wallpaper_bg);
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                background(self.mode, self.prefs.preset),
+            );
+            if !self.prefs.doodles {
+                return;
+            }
+            let doodle = ink(self.mode, self.prefs.preset);
 
             let (cell_size, jitter, stroke_width) = doodle_metrics(self.mode);
             let (cols, rows) = grid_counts(bounds.size(), cell_size);
             let stroke = Stroke::default()
-                .with_color(p.wallpaper_doodle)
+                .with_color(doodle)
                 .with_width(stroke_width)
                 .with_line_cap(LineCap::Round)
                 .with_line_join(LineJoin::Round);
@@ -316,7 +350,7 @@ impl<Message> canvas::Program<Message> for Wallpaper {
                         frame.translate(Vector::new(at.center.x, at.center.y));
                         frame.rotate(at.rotation);
                         frame.scale(at.scale);
-                        draw_motif(frame, at.motif, stroke, p.wallpaper_doodle);
+                        draw_motif(frame, at.motif, stroke, doodle);
                     });
                 }
             }
@@ -364,7 +398,17 @@ mod tests {
 
     #[test]
     fn wallpaper_tracks_theme_mode() {
-        assert_eq!(Wallpaper::new(ThemeMode::Dark).mode, ThemeMode::Dark);
-        assert_eq!(Wallpaper::new(ThemeMode::Light).mode, ThemeMode::Light);
+        assert_eq!(
+            Wallpaper::new(ThemeMode::Dark, WallpaperPrefs::default()).mode,
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            Wallpaper::new(ThemeMode::Light, WallpaperPrefs::default()).mode,
+            ThemeMode::Light
+        );
     }
 }
+
+#[cfg(test)]
+#[path = "wallpaper_pixels_tests.rs"]
+mod pixel_tests;

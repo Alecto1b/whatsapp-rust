@@ -157,6 +157,7 @@ pub enum SettingsPage {
     Privacy,
     Blocked,
     Chats,
+    Wallpaper,
     MediaUploadQuality,
     Notifications,
     Shortcuts,
@@ -309,6 +310,9 @@ pub enum ReceiptStatus {
     Played,
     Failed,
 }
+
+mod wallpaper;
+pub use wallpaper::{WallpaperPrefs, WallpaperPreset};
 
 mod media_hub;
 pub use media_hub::{
