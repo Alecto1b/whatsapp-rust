@@ -1794,6 +1794,248 @@ mod tests {
         }
     }
 
+    // Check the old-token error response separately from exchange retirement:
+    // one caller may still hold an Arc for a token that the cache replaced.
+    #[tokio::test]
+    async fn owner_next_read_refreshes_after_190_and_late_190_keeps_replacement() {
+        exercise_owner_late_190(false).await;
+    }
+
+    #[tokio::test]
+    async fn owner_generation_refresh_and_late_190_keep_replacement() {
+        exercise_owner_late_190(true).await;
+    }
+
+    async fn exercise_owner_late_190(change_generation: bool) {
+        use crate::http::{HttpClient, HttpRequest, HttpResponse};
+        use crate::runtime_impl::TokioRuntime;
+        use crate::store::commands::DeviceCommand;
+        use crate::test_utils::{
+            answer_iq, authenticate_iq_test_client, create_iq_test_client_with_http,
+            create_test_backend, decode_sent_iq, node_to_owned_ref,
+        };
+        use crate::transport::mock::CapturingMockTransport;
+        use futures::channel::oneshot;
+        use wacore_binary::builder::NodeBuilder;
+
+        // Issuance identity must be compared, not token text. A server might
+        // return the same text on a later exchange.
+        const TOKEN: &str = "fixture-owner-token";
+        const CATALOG_DOC: &str = "9957894520961099";
+        const COLLECTION_DOC: &str = "9687699931342731";
+
+        type Reply = oneshot::Sender<HttpResponse>;
+        type Pending = (HttpRequest, Reply);
+        struct ControlledHttp(async_channel::Sender<Pending>);
+
+        #[async_trait::async_trait]
+        impl HttpClient for ControlledHttp {
+            async fn execute(
+                &self,
+                request: HttpRequest,
+            ) -> Result<HttpResponse, crate::http::HttpError> {
+                let (reply, response) = oneshot::channel();
+                assert!(self.0.send((request, reply)).await.is_ok());
+                Ok(response.await.expect("fixture HTTP response"))
+            }
+        }
+
+        async fn next_http(pending: &async_channel::Receiver<Pending>, doc_id: &str) -> Reply {
+            let (request, reply) = pending.recv().await.expect("fixture owner HTTP request");
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.url, "https://graph.facebook.com/graphql");
+            let body: Value =
+                serde_json::from_slice(request.body.as_deref().expect("owner request body"))
+                    .expect("owner JSON");
+            assert_eq!(body["access_token"], TOKEN);
+            assert_eq!(body["doc_id"], doc_id);
+            let input = &body["variables"]["request"];
+            if doc_id == CATALOG_DOC {
+                assert_eq!(input["product_catalog"]["jid"], biz_jid().to_string());
+            } else {
+                assert_eq!(input["collections"]["biz_jid"], biz_jid().to_string());
+            }
+            reply
+        }
+
+        fn expired() -> HttpResponse {
+            HttpResponse::new(200, br#"{"errors":[{"code":190}]}"#.to_vec())
+        }
+
+        fn catalog_reply() -> HttpResponse {
+            HttpResponse::new(200, br#"{"data":{"xfb_whatsapp_catalog":{"product_catalog":{"products":[{"id":"fixture-owner-product"}]}}}}"#.to_vec())
+        }
+
+        fn collections_reply() -> HttpResponse {
+            HttpResponse::new(200, br#"{"data":{"xfb_whatsapp_catalog_collections":{"collections":[{"id":"fixture-owner-collection","products":[{"id":"fixture-owner-product"}]}]}}}"#.to_vec())
+        }
+
+        // Drive the same real nonce notification + token IQ contract as the
+        // retirement regression, with no network or account.
+        async fn owner_exchange(
+            client: &Arc<Client>,
+            transport: &Arc<CapturingMockTransport>,
+            index: usize,
+        ) {
+            let nonce_iq = decode_sent_iq(transport, index).await;
+            let mut attrs = nonce_iq.attrs();
+            assert_eq!(attrs.optional_string("smax_id").as_deref(), Some("118"));
+            let id = attrs.optional_string("id").unwrap();
+            client.resolve_node_waiters(&node_to_owned_ref(
+                &NodeBuilder::new("notification")
+                    .attr("type", "business")
+                    .attr("from", "s.whatsapp.net")
+                    .children([NodeBuilder::new("wa_ad_account_nonce")
+                        .string_content("fixture-nonce")
+                        .build()])
+                    .build(),
+            ));
+            let nonce_reply = NodeBuilder::new("iq")
+                .attr("id", id.as_ref())
+                .attr("type", "result")
+                .children([NodeBuilder::new("result").attr("status", "Success").build()])
+                .build();
+            answer_iq(client, id.as_ref(), &nonce_reply).await;
+
+            let token_iq = decode_sent_iq(transport, index + 1).await;
+            let mut attrs = token_iq.attrs();
+            assert_eq!(attrs.optional_string("smax_id").as_deref(), Some("104"));
+            let id = attrs.optional_string("id").unwrap();
+            let token_reply = NodeBuilder::new("iq")
+                .attr("id", id.as_ref())
+                .attr("type", "result")
+                .children([NodeBuilder::new("access_token")
+                    .string_content(TOKEN)
+                    .build()])
+                .build();
+            answer_iq(client, id.as_ref(), &token_reply).await;
+        }
+
+        let (requests, pending) = async_channel::bounded(1);
+        let (client, transport) = create_iq_test_client_with_http(
+            create_test_backend().await,
+            Arc::new(TokioRuntime),
+            crate::cache_config::CacheConfig::default(),
+            Arc::new(ControlledHttp(requests)),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !client.lid_pn_cache.startup_finished_for_tests() {
+                tokio::task::yield_now().await;
+            }
+            drop(client.lid_pn_cache.lock_mutation().await);
+        })
+        .await
+        .expect("fixture mapping warmup must finish");
+        client
+            .persistence_manager
+            .process_command(DeviceCommand::SetId(Some(biz_jid())))
+            .await;
+        authenticate_iq_test_client(&client);
+        let original_generation = client.connection_generation.load(Ordering::SeqCst);
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let business = client.business();
+            let jid = biz_jid();
+            let catalog_options = CatalogOptions::default();
+            let collection_options = CollectionOptions::default();
+            let late_catalog = business.get_catalog(&jid, &catalog_options);
+
+            let orchestrator = async {
+                owner_exchange(&client, &transport, 0).await;
+                let late = next_http(&pending, CATALOG_DOC).await;
+                let cache = client.catalog_owner_token.get().unwrap();
+                let original = {
+                    let cached = cache.lock().await;
+                    let entry = cached.as_ref().unwrap();
+                    assert_eq!(entry.generation, original_generation);
+                    entry.value.clone()
+                };
+
+                if change_generation {
+                    // Fixture-only lifecycle transition, preserving its synthetic
+                    // socket's frame counter; not a test of real reconnect I/O.
+                    client.set_connected_for_test(false);
+                    assert!(!client.can_reach_server());
+                    client.set_connected_for_test(true);
+                    client.advance_generation_for_test(1, Ordering::SeqCst);
+                    authenticate_iq_test_client(&client);
+                    assert!(
+                        client.connection_generation.load(Ordering::SeqCst) > original_generation
+                    );
+                } else {
+                    // A second read using the first token fails immediately.
+                    // The caller gets 190, and the next read (not this call)
+                    // must obtain a replacement token.
+                    let (error, ()) =
+                        tokio::join!(business.get_collections(&jid, &collection_options), async {
+                            let reply = next_http(&pending, COLLECTION_DOC).await;
+                            assert!(reply.send(expired()).is_ok());
+                        });
+                    assert!(matches!(
+                        error,
+                        Err(BusinessError::CatalogGraphQl { code: Some(190) })
+                    ));
+                    assert!(cache.lock().await.is_none());
+                    assert_eq!(transport.sent_count(), 2);
+                }
+
+                let replacement_generation = client.connection_generation.load(Ordering::SeqCst);
+                let (fresh, ()) =
+                    tokio::join!(business.get_catalog(&jid, &catalog_options), async {
+                        owner_exchange(&client, &transport, 2).await;
+                        let reply = next_http(&pending, CATALOG_DOC).await;
+                        assert!(reply.send(catalog_reply()).is_ok());
+                    });
+                assert_eq!(fresh.unwrap().products[0].id, "fixture-owner-product");
+                let replacement = {
+                    let cached = cache.lock().await;
+                    let entry = cached.as_ref().unwrap();
+                    assert_eq!(entry.generation, replacement_generation);
+                    assert_eq!(&*entry.value, &*original);
+                    assert!(!Arc::ptr_eq(&entry.value, &original));
+                    entry.value.clone()
+                };
+                assert!(late.send(expired()).is_ok());
+                replacement
+            };
+
+            let (stale, replacement) = tokio::join!(late_catalog, orchestrator);
+            assert!(matches!(
+                stale,
+                Err(BusinessError::CatalogGraphQl { code: Some(190) })
+            ));
+            let cache = client.catalog_owner_token.get().unwrap();
+            {
+                let cached = cache.lock().await;
+                let entry = cached
+                    .as_ref()
+                    .expect("late 190 must not clear the replacement");
+                assert!(Arc::ptr_eq(&entry.value, &replacement));
+                assert_eq!(
+                    entry.generation,
+                    client.connection_generation.load(Ordering::SeqCst)
+                );
+            }
+
+            // The collections read must reuse that replacement (no third IQ
+            // exchange) and still follow its own management endpoint.
+            let (collections, ()) =
+                tokio::join!(business.get_collections(&jid, &collection_options), async {
+                    let reply = next_http(&pending, COLLECTION_DOC).await;
+                    assert!(reply.send(collections_reply()).is_ok());
+                });
+            assert_eq!(
+                collections.unwrap().collections[0].id.as_deref(),
+                Some("fixture-owner-collection")
+            );
+            assert_eq!(transport.sent_count(), 4);
+            assert!(pending.is_empty());
+        })
+        .await
+        .expect("controlled owner HTTP/IQ scenario should complete");
+    }
+
     /// Every numeric catalog variable is a *string* on the wire. Sending JSON
     /// numbers here is the mistake the generated mirror types invite.
     #[test]
