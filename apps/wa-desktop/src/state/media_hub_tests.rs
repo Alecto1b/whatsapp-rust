@@ -402,7 +402,10 @@ fn a_notification_click_closes_what_was_opened_from_the_hub() {
 
     for id in ["shot", "clip"] {
         act(&mut state, HubAction::Open);
-        act(&mut state, HubAction::View(Arc::from(id)));
+        let source = hub(&state);
+        let row = source.item(&ChatId::from(CHAT_RUST_CORE), id).unwrap();
+        let picked = source.tile_action(HubSection::Listing, row).unwrap();
+        act(&mut state, picked);
         assert!(state.media_viewer.is_some() || state.video.is_some());
 
         let _ = state.update(Message::NotificationClicked(ChatId::from(CHAT_MAYA)));
@@ -499,7 +502,14 @@ fn opening_a_video_with_an_evicted_file_requests_a_download() {
         }),
     );
 
-    act(&mut state, HubAction::View(Arc::from("evicted")));
+    let source = hub(&state);
+    let picked = source
+        .tile_action(
+            HubSection::Listing,
+            &source.list(HubSection::Listing).items[0],
+        )
+        .unwrap();
+    act(&mut state, picked);
 
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
@@ -555,3 +565,6 @@ fn a_rejected_download_does_not_leave_the_hub_item_pending() {
             if matches!(&attachment.download_state, MediaDownloadState::Failed(_))
     ));
 }
+
+#[path = "media_hub_selection_tests.rs"]
+mod selection;

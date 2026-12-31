@@ -36,7 +36,7 @@ const CTRL_ALT: Modifiers = Modifiers::CTRL.union(Modifiers::ALT);
 const CTRL_ALT_SHIFT: Modifiers = CTRL_ALT.union(Modifiers::SHIFT);
 const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
-const BINDINGS: [(Modifiers, Press, Shortcut); 35] = [
+const BINDINGS: [(Modifiers, Press, Shortcut); 36] = [
     (CTRL_ALT, Press::Letter('n'), Shortcut::NewChat),
     (CTRL_ALT_SHIFT, Press::Letter('n'), Shortcut::NewGroup),
     (CTRL_ALT, Press::Letter('/'), Shortcut::SearchChats),
@@ -76,6 +76,7 @@ const BINDINGS: [(Modifiers, Press, Shortcut); 35] = [
     ),
     (CTRL_ALT, Press::Letter('d'), Shortcut::ForwardSelection),
     (Modifiers::ALT, Press::Letter('8'), Shortcut::StarSelection),
+    (Modifiers::ALT, Press::Letter('s'), Shortcut::Settings),
     (CTRL_ALT, Press::Letter(','), Shortcut::Settings),
     (CTRL_ALT, Press::Letter('p'), Shortcut::Profile),
     (CTRL_ALT, Press::Letter('t'), Shortcut::ToggleTheme),
@@ -453,5 +454,21 @@ mod tests {
                 describe(shortcut),
             );
         }
+    }
+
+    #[test]
+    fn settings_help_lists_both_settings_chords_and_keeps_the_sticker_chord() {
+        let settings: Vec<_> = BINDINGS
+            .iter()
+            .filter(|(_, _, shortcut)| *shortcut == Shortcut::Settings)
+            .map(|(modifiers, press, _)| chord_label(*modifiers, *press))
+            .collect();
+        assert_eq!(settings, ["Alt + S", "Ctrl + Alt + ,"]);
+        let stickers: Vec<_> = BINDINGS
+            .iter()
+            .filter(|(_, _, shortcut)| *shortcut == Shortcut::StickerPanel)
+            .map(|(modifiers, press, _)| chord_label(*modifiers, *press))
+            .collect();
+        assert_eq!(stickers, ["Ctrl + Alt + S"]);
     }
 }
