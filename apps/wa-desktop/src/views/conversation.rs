@@ -197,10 +197,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             let body = column![message_timeline(state, chat), composer::view(state)]
                 .width(Length::Fill)
                 .height(Length::Fill);
-            stack![theme::wallpaper::view(mode), body]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+            stack![
+                theme::wallpaper::view(mode, state.account.chats.wallpaper),
+                body
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
         }
     };
 

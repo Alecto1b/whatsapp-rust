@@ -172,6 +172,7 @@ impl AppState {
             | SettingsPage::Profile
             | SettingsPage::Account
             | SettingsPage::Chats
+            | SettingsPage::Wallpaper
             | SettingsPage::MediaUploadQuality
             | SettingsPage::Notifications
             | SettingsPage::Shortcuts

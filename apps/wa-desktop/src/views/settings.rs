@@ -44,6 +44,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             Some(SettingsPage::Root),
             super::chats_settings::page(state),
         ),
+        SettingsPage::Wallpaper => (
+            "Wallpaper",
+            Some(SettingsPage::Chats),
+            super::chats_settings::wallpaper_page(state),
+        ),
         SettingsPage::MediaUploadQuality => (
             "Media upload quality",
             Some(SettingsPage::Chats),

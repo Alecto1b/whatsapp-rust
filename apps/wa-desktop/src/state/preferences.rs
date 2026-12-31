@@ -48,6 +48,7 @@ pub struct ChatPrefs {
     pub theme: Option<ThemeChoice>,
     pub hd_uploads: bool,
     pub enter_is_send: bool,
+    pub wallpaper: crate::model::WallpaperPrefs,
 }
 
 impl Default for ChatPrefs {
@@ -56,6 +57,7 @@ impl Default for ChatPrefs {
             theme: None,
             hd_uploads: false,
             enter_is_send: true,
+            wallpaper: crate::model::WallpaperPrefs::default(),
         }
     }
 }
@@ -135,6 +137,7 @@ mod tests {
                 theme: Some(ThemeChoice::System),
                 hd_uploads: true,
                 enter_is_send: false,
+                ..ChatPrefs::default()
             },
         };
         chosen.save(&dir).expect("save");

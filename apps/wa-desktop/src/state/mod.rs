@@ -500,6 +500,23 @@ impl AppState {
         config: AppConfig,
         theme_override: Option<ThemeMode>,
     ) -> (Self, Task<Message>) {
+        let preferences_mode = config.demo_mode;
+        Self::boot_with_preferences_mode(config, theme_override, preferences_mode)
+    }
+
+    // Read the disposable profile through the production loader/constructor but never start
+    // an account, audio device or transport in this regression fixture.
+    #[cfg(test)]
+    pub(crate) fn reopen_disposable_profile(config: AppConfig) -> Self {
+        assert_eq!(config.demo_mode, DemoMode::DemoChats);
+        Self::boot_with_preferences_mode(config, None, DemoMode::Live).0
+    }
+
+    fn boot_with_preferences_mode(
+        config: AppConfig,
+        theme_override: Option<ThemeMode>,
+        preferences_mode: DemoMode,
+    ) -> (Self, Task<Message>) {
         let initial_phone = config.phone_pair.clone().unwrap_or_default();
         let initial_pairing_tab = if config.phone_pair.is_some() {
             PairingTab::PhoneNumber
@@ -524,7 +541,7 @@ impl AppState {
             DemoMode::DemoChats | DemoMode::DemoPairing => None,
         };
 
-        let preferences = match config.demo_mode {
+        let preferences = match preferences_mode {
             DemoMode::Live => Preferences::load(&config.data_dir),
             DemoMode::DemoChats | DemoMode::DemoPairing => Preferences::default(),
         };

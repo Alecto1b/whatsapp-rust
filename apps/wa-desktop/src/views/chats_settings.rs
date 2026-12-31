@@ -2,7 +2,7 @@
 //! `WAWebChatsSettingsDrawer` and `WAWebMediaUploadQualitySettings`. Spell check has no
 //! counterpart in iced's text editor, so its row is left out.
 
-use crate::model::{SettingsPage, ThemeMode};
+use crate::model::{SettingsPage, ThemeMode, WallpaperPreset};
 use crate::state::chat_settings::ChatSettingsAction;
 use crate::state::{AppState, Message};
 use crate::theme::{Icon, icon, palette, spacing, styles, typography};
@@ -16,12 +16,20 @@ pub(super) fn page(state: &AppState) -> Element<'_, Message> {
         section(
             mode,
             "Display",
-            [nav_row(
-                mode,
-                "Theme",
-                Some(state.theme_summary()),
-                Message::ChatSettings(ChatSettingsAction::OpenTheme),
-            )],
+            [
+                nav_row(
+                    mode,
+                    "Theme",
+                    Some(state.theme_summary()),
+                    Message::ChatSettings(ChatSettingsAction::OpenTheme),
+                ),
+                nav_row(
+                    mode,
+                    "Wallpaper",
+                    Some(chats.wallpaper.preset.label()),
+                    Message::OpenSettingsPage(SettingsPage::Wallpaper),
+                ),
+            ],
         ),
         section(
             mode,
@@ -44,6 +52,69 @@ pub(super) fn page(state: &AppState) -> Element<'_, Message> {
         ),
     ]
     .spacing(spacing::XL)
+    .padding(Padding::from([spacing::MD, spacing::XL]))
+    .width(Length::Fill)
+    .into()
+}
+
+pub(super) fn wallpaper_page(state: &AppState) -> Element<'_, Message> {
+    let mode = state.theme_mode;
+    let choice = state.account.chats.wallpaper;
+    let p = palette(mode);
+    let colors = WallpaperPreset::ALL.map(|value| {
+        let choose = |preset| Message::ChatSettings(ChatSettingsAction::SetWallpaperPreset(preset));
+        let mark = radio("", value, Some(choice.preset), choose)
+            .size(18.0)
+            .spacing(0)
+            .style(styles::radio(mode));
+        let swatch = container(iced::widget::space())
+            .width(24)
+            .height(18)
+            .style(move |_| container::Style {
+                background: Some(crate::theme::wallpaper::background(mode, value).into()),
+                border: iced::Border {
+                    width: 1.,
+                    color: p.border_divider,
+                    radius: 4.into(),
+                },
+                ..Default::default()
+            });
+        button(
+            row![
+                mark,
+                text(value.label())
+                    .size(typography::SECTION_TITLE)
+                    .color(p.text_primary)
+                    .width(Length::Fill),
+                swatch
+            ]
+            .spacing(spacing::LG)
+            .align_y(Alignment::Center),
+        )
+        .on_press(choose(value))
+        .width(Length::Fill)
+        .padding(Padding::from([spacing::SM, spacing::MD]))
+        .style(styles::drawer_row_button(mode))
+        .into()
+    });
+    column![
+        text("Applies to all chats on this computer.")
+            .size(typography::CHAT_PREVIEW)
+            .color(p.text_secondary),
+        section(mode, "Background color", colors),
+        switch_row(
+            mode,
+            "Show doodles",
+            "Show the built-in pattern over the color",
+            choice.doodles,
+            |on| Message::ChatSettings(ChatSettingsAction::SetWallpaperDoodles(on))
+        ),
+        button(text("Reset wallpaper").color(p.text_primary))
+            .on_press(Message::ChatSettings(ChatSettingsAction::ResetWallpaper))
+            .style(styles::drawer_row_button(mode))
+            .padding(Padding::from([spacing::SM, spacing::MD])),
+    ]
+    .spacing(spacing::MD)
     .padding(Padding::from([spacing::MD, spacing::XL]))
     .width(Length::Fill)
     .into()

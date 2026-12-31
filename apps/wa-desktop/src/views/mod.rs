@@ -52,6 +52,8 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod text_layout_tests;
 mod video_viewer;
+#[cfg(test)]
+mod wallpaper_user_flow_tests;
 
 use crate::model::{MessageContent, NavTab, RightDrawerMode, ThemeMode};
 use crate::state::{AppState, Message};
@@ -703,6 +705,7 @@ mod tests {
                 SettingsPage::Privacy,
                 SettingsPage::Blocked,
                 SettingsPage::Chats,
+                SettingsPage::Wallpaper,
                 SettingsPage::MediaUploadQuality,
                 SettingsPage::Notifications,
                 SettingsPage::Shortcuts,
