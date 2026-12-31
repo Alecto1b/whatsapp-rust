@@ -120,6 +120,7 @@ pub fn shortcut_for(key: &Key, physical: Physical, modifiers: Modifiers) -> Opti
             _ => None,
         },
         (false, true, false) => match letter {
+            's' => Some(Shortcut::Settings),
             'i' => Some(Shortcut::ChatInfo),
             'a' => Some(Shortcut::Attach),
             '8' => Some(Shortcut::StarSelection),
@@ -205,7 +206,28 @@ impl AppState {
                 }
                 iced::widget::operation::focus(CHAT_SEARCH_ID)
             }
-            Shortcut::Settings => self.update(Message::SelectNavTab(NavTab::Settings)),
+            Shortcut::Settings => {
+                // Keep this global chord out of foreground dialogs and drawer scrims.
+                // On a narrow pane, the drawer is visible only over the conversation.
+                let covered_drawer = self.is_right_drawer_overlay()
+                    && self.right_drawer != RightDrawerMode::Closed
+                    && (!self.is_narrow_single_pane() || self.shows_narrow_conversation());
+                if covered_drawer
+                    || self.blocks_background_focus()
+                    || self.groups.confirm.is_some()
+                    || self.groups.add_members.is_some()
+                    || self.groups.editing.is_some()
+                    || self.calls.state().info().is_some()
+                    || self
+                        .groups
+                        .new_group
+                        .as_ref()
+                        .is_some_and(|draft| draft.creating || self.nav_tab == NavTab::NewChat)
+                {
+                    return Task::none();
+                }
+                self.update(Message::SelectNavTab(NavTab::Settings))
+            }
             Shortcut::Profile => {
                 self.handle_select_nav_tab(NavTab::Settings);
                 self.update(Message::OpenSettingsPage(SettingsPage::Profile))
