@@ -21,6 +21,8 @@ mod group_info;
 mod group_permissions;
 pub mod info_drawer;
 mod media_hub;
+#[cfg(test)]
+pub(crate) use media_hub::click_hub_tile_for_test;
 mod media_panel;
 mod media_viewer;
 mod member_picker;

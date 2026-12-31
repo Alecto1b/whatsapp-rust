@@ -36,7 +36,12 @@ impl super::AppState {
         self.channels.clear();
         self.communities.clear();
         self.starred_messages.clear();
-        self.library = Library::default();
+        // A late backend page from a previous account must never share a generation
+        // with the first request after reopening the hub.
+        self.library = Library {
+            media_hub_generation: self.library.media_hub_generation,
+            ..Library::default()
+        };
         self.groups = super::groups::Groups::default();
         self.profile_name_draft.clear();
         self.profile_about_draft.clear();

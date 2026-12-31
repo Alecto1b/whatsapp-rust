@@ -7,13 +7,12 @@ use std::sync::Arc;
 use iced::Task;
 
 use super::{AppState, Message};
-use crate::model::{MediaKind, MessageContent, UiMessage};
+use crate::model::{ChatId, MediaKind, MessageContent, UiMessage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerSource {
     Chat,
     Library,
-    Hub,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +45,26 @@ pub struct MediaViewer {
 }
 
 impl MediaViewer {
+    /// Cross-chat selection keeps the composite database identity. Only currently accepted
+    /// gallery rows are supplied by the hub; this is not a queued bare-ID action.
+    pub(super) fn from_hub<'a>(
+        messages: impl IntoIterator<Item = &'a UiMessage>,
+        chat_id: &ChatId,
+        message_id: &str,
+    ) -> Option<Self> {
+        let items = viewable(messages);
+        let index = items.iter().position(|item| {
+            item.message.as_ref().is_some_and(|message| {
+                &message.chat_id == chat_id && message.id.as_ref() == message_id
+            })
+        })?;
+        Some(Self {
+            items,
+            index,
+            zoomed: false,
+        })
+    }
+
     pub fn current(&self) -> Option<&ViewerItem> {
         self.items.get(self.index)
     }
@@ -72,9 +91,9 @@ fn shown_file(message: &UiMessage) -> Option<&Path> {
         .find(|path| path.is_file())
 }
 
-fn viewable(messages: &[UiMessage]) -> Vec<ViewerItem> {
+fn viewable<'a>(messages: impl IntoIterator<Item = &'a UiMessage>) -> Vec<ViewerItem> {
     messages
-        .iter()
+        .into_iter()
         .filter_map(|message| {
             shown_file(message).map(|path| ViewerItem {
                 message: Some(message.clone()),
@@ -127,7 +146,6 @@ impl AppState {
                             .as_ref()
                             .map_or(&[][..], |index| index.media.as_slice()),
                     ),
-                    ViewerSource::Hub => viewable(&self.hub_media_messages()),
                 };
                 let opened = items.iter().position(|item| {
                     item.message

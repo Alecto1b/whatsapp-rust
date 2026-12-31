@@ -408,7 +408,7 @@ fn period(at: NaiveDate, today: NaiveDate) -> Option<(String, String)> {
 
 fn listing<'a>(context: Hub<'a>, items: &[&'a HubItem]) -> Element<'a, Message> {
     if context.hub.sort == HubSort::Largest {
-        return entries(context, items);
+        return entries(context, HubSection::Listing, items);
     }
     let p = palette(context.mode);
     let today = timefmt::wall_clock(context.now).date();
@@ -433,7 +433,10 @@ fn listing<'a>(context: Hub<'a>, items: &[&'a HubItem]) -> Element<'a, Message> 
                 )
                 .padding(Padding::from([spacing::MD, 0.0]))
             });
-            column![].push(heading).push(entries(context, group)).into()
+            column![]
+                .push(heading)
+                .push(entries(context, HubSection::Listing, group))
+                .into()
         });
     column(groups).spacing(spacing::SM).into()
 }
@@ -473,17 +476,21 @@ fn results<'a>(
                 .color(p.text_secondary),
         )
         .padding(Padding::from([spacing::MD, 0.0])),
-        entries(context, items),
+        entries(context, section, items),
     ]
     .push(more)
     .into()
 }
 
-fn entries<'a>(context: Hub<'a>, items: &[&'a HubItem]) -> Element<'a, Message> {
+fn entries<'a>(
+    context: Hub<'a>,
+    section: HubSection,
+    items: &[&'a HubItem],
+) -> Element<'a, Message> {
     match context.hub.tab {
         HubTab::Media => {
             let rows = items.chunks(GRID_COLUMNS).map(|chunk| {
-                row(chunk.iter().map(|item| tile(context, item)))
+                row(chunk.iter().map(|item| tile(context, section, item)))
                     .spacing(GRID_GAP)
                     .into()
             });
@@ -578,7 +585,7 @@ fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn tile<'a>(context: Hub<'a>, item: &'a HubItem) -> Element<'a, Message> {
+fn tile<'a>(context: Hub<'a>, section: HubSection, item: &'a HubItem) -> Element<'a, Message> {
     let Hub {
         hub, mode, cell, ..
     } = context;
@@ -646,8 +653,39 @@ fn tile<'a>(context: Hub<'a>, item: &'a HubItem) -> Element<'a, Message> {
     let content = button(stack![surface, face].push(badge).clip(true))
         .padding(0)
         .style(styles::menu_item_button(mode))
-        .on_press(action(HubAction::View(item.message.id.clone())));
+        .on_press_maybe(context.hub.tile_action(section, item).map(action));
     with_menu(context, item, content, None)
+}
+
+/// Exercise the same button/stack as the live UI, without opening an account or a window.
+#[cfg(test)]
+pub(crate) fn click_hub_tile_for_test(
+    state: &AppState,
+    section: HubSection,
+    index: usize,
+) -> Option<HubAction> {
+    let hub = state.library.media_hub.as_ref()?;
+    let item = hub.list(section).items.get(index)?;
+    let context = Hub {
+        state,
+        hub,
+        mode: state.theme_mode,
+        cell: 100.0,
+        now: wacore::time::now_secs(),
+    };
+    let mut ui = iced_test::simulator(tile(context, section, item));
+    ui.point_at(iced::Point::new(40.0, 40.0));
+    let _ = ui.simulate(iced_test::simulator::click());
+    let mut actions = ui.into_messages().filter_map(|m| match m {
+        Message::MediaHub(action) => Some(action),
+        _ => None,
+    });
+    let picked = actions.next();
+    assert!(
+        actions.next().is_none(),
+        "one tile click emitted multiple hub actions"
+    );
+    picked
 }
 
 fn column_header<'a>(mode: ThemeMode, tab: HubTab) -> Option<Element<'a, Message>> {
