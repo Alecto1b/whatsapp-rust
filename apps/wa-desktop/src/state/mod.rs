@@ -10,6 +10,7 @@ pub mod chats;
 pub mod compose;
 pub mod compose_access;
 mod demo_actions;
+pub mod demo_offchat_unstar;
 pub mod demo_seed;
 pub mod desktop;
 mod drafts;
@@ -235,6 +236,7 @@ pub enum Message {
     RevokeMessage(Arc<str>),
     DeleteMessageForMe(Arc<str>),
     ToggleStarMessage(Arc<str>),
+    DemoOffChatUnstar(demo_offchat_unstar::Action),
     DownloadMedia(Arc<str>),
     TogglePlayback(Arc<str>),
     MiniVoice(mini_voice::MiniVoiceAction),
@@ -371,6 +373,9 @@ pub struct AppState {
     pub channels: Vec<ChannelSummary>,
     pub communities: Vec<CommunitySummary>,
     pub starred_messages: Vec<StarredMessageItem>,
+    // Lifetime of the fictional Starred projection, independent of row equality.
+    starred_projection_epoch: Arc<()>,
+    demo_offchat_unstar: demo_offchat_unstar::State,
     pub profile_name_draft: String,
     pub profile_about_draft: String,
     pub media_viewer: Option<media_viewer::MediaViewer>,
@@ -631,6 +636,8 @@ impl AppState {
             channels: Vec::new(),
             communities: Vec::new(),
             starred_messages: Vec::new(),
+            starred_projection_epoch: Arc::new(()),
+            demo_offchat_unstar: Default::default(),
             profile_name_draft: String::new(),
             profile_about_draft: String::new(),
             media_viewer: None,
@@ -667,6 +674,7 @@ impl AppState {
         let mut dataset = demo_seed::build_demo_dataset();
         if matches!(self.config.demo_mode, DemoMode::DemoChats) {
             dataset.store.add_received_event_preview_examples();
+            dataset.store.offchat_unstar_seed = Some(Arc::new(()));
         }
         if let AuthState::Connected {
             self_name,
@@ -684,6 +692,7 @@ impl AppState {
         self.statuses = dataset.statuses;
         self.channels = dataset.channels;
         self.communities = dataset.communities;
+        self.retire_offchat_starred_projection();
         self.starred_messages = dataset.starred_messages;
         self.active_details = dataset.initial_details;
         self.demo_store = Some(dataset.store);
@@ -945,8 +954,10 @@ impl AppState {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.prepare_demo_offchat_unstar(&message);
         let old_rate_view = self.playback_rate_view();
         let task = self.handle_message(message);
+        self.reconcile_demo_offchat_scope();
         self.reconcile_demo_invite_qr();
         if old_rate_view != self.playback_rate_view() {
             self.rotate_playback_rate_claim();
@@ -1108,6 +1119,7 @@ impl AppState {
                 self.handle_delete_message_for_me(message_id)
             }
             Message::ToggleStarMessage(message_id) => self.handle_toggle_star_message(message_id),
+            Message::DemoOffChatUnstar(action) => self.handle_demo_offchat_unstar(action),
             Message::DownloadMedia(message_id) => {
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     self.handle_download_media(chat_id, message_id);
@@ -1557,6 +1569,8 @@ impl AppState {
             self.library.channel_preview = None;
         } else if self.nav_tab == NavTab::Channels && self.library.channel_feed.is_some() {
             self.library.channel_feed = None;
+        } else if self.dismiss_demo_offchat_unstar() {
+            // The inline demo disclosure is above the underlying conversation.
         } else if matches!(self.composer_mode, ComposerMode::ReplyingTo(_)) {
             self.composer_mode = ComposerMode::Normal;
         } else if self.right_drawer == RightDrawerMode::SearchInChat {
@@ -1625,6 +1639,7 @@ impl AppState {
         if tab != self.nav_tab {
             self.voice_sequence.disarm();
         }
+        self.retire_offchat_starred_projection();
         self.nav_tab = tab;
         self.popup = Popup::None;
         self.settings_page = SettingsPage::Root;
@@ -2831,6 +2846,7 @@ impl AppState {
     }
 
     fn sync_demo_starred(&mut self) {
+        self.retire_offchat_starred_projection();
         if let Some(store) = &self.demo_store {
             self.starred_messages = store.collect_starred(&self.chats);
         }
@@ -3300,6 +3316,7 @@ impl AppState {
                 }
             }
             BackendEvent::StarredMessagesLoaded(items) => {
+                self.retire_offchat_starred_projection();
                 self.starred_messages = items;
             }
             BackendEvent::StatusesLoaded(items) => {
@@ -3801,3 +3818,6 @@ mod tests {
 
 #[cfg(test)]
 mod parked_draft_order_tests;
+
+#[cfg(test)]
+mod starred_offchat_tests;
