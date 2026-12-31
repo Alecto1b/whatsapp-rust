@@ -921,6 +921,8 @@ fn message_bubble<'a>(
         (BUBBLE_PADDING, 0.0)
     };
 
+    let content_width = (max_bubble_width - padding.left - padding.right).max(0.0);
+
     if msg.is_forwarded {
         sections.push(
             container(
@@ -990,7 +992,7 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback, spinner_frame),
+                    message_content_view(mode, msg, playback, spinner_frame, content_width),
                     space().width(Length::Fill),
                     metadata_row(mode, msg)
                 ]
@@ -1006,7 +1008,7 @@ fn message_bubble<'a>(
         sections.push(
             container(
                 row![
-                    message_content_view(mode, msg, playback, spinner_frame),
+                    message_content_view(mode, msg, playback, spinner_frame, content_width),
                     metadata_row(mode, msg)
                 ]
                 .spacing(spacing::MD)
@@ -1019,9 +1021,21 @@ fn message_bubble<'a>(
             .into(),
         );
     } else if is_visual {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(message_content_view(
+            mode,
+            msg,
+            playback,
+            spinner_frame,
+            content_width,
+        ));
     } else {
-        sections.push(message_content_view(mode, msg, playback, spinner_frame));
+        sections.push(message_content_view(
+            mode,
+            msg,
+            playback,
+            spinner_frame,
+            content_width,
+        ));
         sections.push(
             container(metadata_row(mode, msg))
                 .width(Length::Fill)
@@ -1196,6 +1210,7 @@ fn message_content_view<'a>(
     msg: &'a UiMessage,
     playback: NotePlayback<'a>,
     spinner_frame: u8,
+    content_width: f32,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     match &msg.content {
@@ -1211,6 +1226,7 @@ fn message_content_view<'a>(
             attachment,
             caption.as_deref(),
             (playback, spinner_frame),
+            content_width,
         ),
         MessageContent::Poll { .. } => poll::view(mode, msg).unwrap_or_else(|| space().into()),
         MessageContent::Revoked => row![
@@ -1282,11 +1298,19 @@ fn media_content_view<'a>(
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
     (playback, spinner_frame): (NotePlayback<'a>, u8),
+    content_width: f32,
 ) -> Element<'a, Message> {
     let p = palette(mode);
     let card: Element<'a, Message> = match attachment.kind {
         MediaKind::Image | MediaKind::Video => {
-            return visual_media::bubble_body(mode, msg, attachment, caption, spinner_frame);
+            return visual_media::bubble_body(
+                mode,
+                msg,
+                attachment,
+                caption,
+                spinner_frame,
+                content_width,
+            );
         }
         MediaKind::Sticker => sticker_card(mode, msg, attachment),
         MediaKind::VoiceNote | MediaKind::Audio => {

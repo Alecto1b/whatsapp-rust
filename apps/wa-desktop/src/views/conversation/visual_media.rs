@@ -46,6 +46,25 @@ pub(super) struct FrameSize {
     pub height: f32,
 }
 
+impl FrameSize {
+    /// Fit the already aspect-clamped frame inside the actual bubble without
+    /// growing it. Preserve exact square dimensions at fractional resize widths.
+    fn fit_width(self, max_width: f32) -> Self {
+        let width = self.width.min(max_width.max(0.0));
+        if width == self.width {
+            return self;
+        }
+        Self {
+            width,
+            height: if self.width == self.height {
+                width
+            } else {
+                self.height * (width / self.width)
+            },
+        }
+    }
+}
+
 pub(super) fn frame_size(kind: MediaKind, dimensions: Option<(u32, u32)>) -> FrameSize {
     let aspect = dimensions
         .filter(|&(width, height)| width > 0 && height > 0)
@@ -85,8 +104,13 @@ pub(super) fn bubble_body<'a>(
     attachment: &'a MediaAttachment,
     caption: Option<&'a str>,
     spinner_frame: u8,
+    content_width: f32,
 ) -> Element<'a, Message> {
-    let size = frame_size(attachment.kind, attachment.width.zip(attachment.height));
+    let size = frame_size(attachment.kind, attachment.width.zip(attachment.height))
+        .fit_width(content_width);
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return space().into();
+    }
     let frame = match attachment.kind {
         MediaKind::Video => video_frame(mode, msg, attachment, size),
         _ => photo_frame(mode, msg, attachment, size),
@@ -303,6 +327,190 @@ mod tests {
         assert!((size(MediaKind::Image, Some((500, 1000))).1 - 240.0 / 0.71).abs() < 0.01);
         assert_eq!(size(MediaKind::Image, Some((4000, 500))), (330.0, 82.5));
         assert_eq!(size(MediaKind::Image, Some((800, 800))), (330.0, 330.0));
+    }
+
+    #[test]
+    fn small_bubble_width_scales_the_frame_without_recropping_or_growing() {
+        for (kind, dimensions, cap) in [
+            (MediaKind::Image, Some((1280, 720)), 241.0),
+            (MediaKind::Image, Some((500, 1000)), 180.0),
+            (MediaKind::Video, Some((4000, 500)), 241.0),
+            (MediaKind::Video, None, 296.0),
+        ] {
+            let natural = frame_size(kind, dimensions);
+            let fitted = natural.fit_width(cap);
+            assert_eq!(fitted.width, cap);
+            assert!((fitted.height - natural.height * cap / natural.width).abs() < 0.01);
+            assert_eq!(natural.fit_width(600.0), natural);
+        }
+        for dimensions in [Some((800, 800)), None] {
+            let natural = frame_size(MediaKind::Image, dimensions);
+            let fitted = natural.fit_width(211.3);
+            assert_eq!((fitted.width, fitted.height), (211.3, 211.3));
+            for cap in [0.0, -1.0, f32::NAN] {
+                let empty = natural.fit_width(cap);
+                assert_eq!((empty.width, empty.height), (0.0, 0.0));
+            }
+        }
+    }
+
+    // Reuse the branch's fictional cycling photo, with a solid synthetic
+    // thumbnail to make its actual paint extent unambiguous. No original or
+    // media file is read, no transport or real account is involved.
+    fn fictional_visual_state(
+        size: (u32, u32),
+        kind: MediaKind,
+        drawer: crate::model::RightDrawerMode,
+    ) -> crate::state::AppState {
+        use crate::backend::inline_thumbnail::InlineThumbnail;
+        use crate::model::{ChatId, MessageContent, RightDrawerMode};
+        use crate::state::demo_seed::CHAT_CYCLING;
+        use ::image::{ImageEncoder, Rgb, RgbImage};
+        use std::sync::Arc;
+
+        let mut state = crate::views::parity::sized_demo_state(
+            "visual_frame_fit",
+            ThemeMode::Dark,
+            false,
+            size,
+        );
+        let _ = state.update(Message::SelectChat(ChatId::from(CHAT_CYCLING)));
+        let mut photo = state
+            .messages
+            .iter()
+            .find(|row| row.id.as_ref() == "cy-3")
+            .unwrap()
+            .clone();
+        photo.id = Arc::from("visual-fit-fixture");
+        photo.reactions.clear();
+        photo.is_starred = false;
+        let MessageContent::Media {
+            attachment,
+            caption,
+        } = &mut photo.content
+        else {
+            panic!("fictional cycling photo")
+        };
+        attachment.kind = kind;
+        attachment.mime_type = if kind == MediaKind::Video {
+            "video/mp4".into()
+        } else {
+            "image/jpeg".into()
+        };
+        attachment.width = Some(1280);
+        attachment.height = Some(720);
+        attachment.duration_secs = (kind == MediaKind::Video).then_some(12);
+        attachment.local_path = None;
+        attachment.thumb_path = None;
+        attachment.download_state = MediaDownloadState::RemoteAvailable;
+        if kind == MediaKind::Video {
+            *caption = None;
+        }
+        let pixels = RgbImage::from_pixel(64, 36, Rgb([238, 11, 224]));
+        let mut jpeg = Vec::new();
+        ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .write_image(pixels.as_raw(), 64, 36, ::image::ExtendedColorType::Rgb8)
+            .unwrap();
+        attachment.thumbnail = InlineThumbnail::from_jpeg(&jpeg);
+        assert!(attachment.thumbnail.is_some());
+        state.messages = vec![photo];
+        if drawer != RightDrawerMode::Closed {
+            let _ = state.update(Message::ToggleRightDrawer(drawer));
+        }
+        assert_eq!(state.right_drawer, drawer);
+        state
+    }
+
+    #[test]
+    fn constrained_photo_keeps_the_fictional_download_action_visible() {
+        use crate::model::RightDrawerMode;
+        for (size, drawer) in [
+            ((1440, 900), RightDrawerMode::Closed),
+            ((1440, 900), RightDrawerMode::SearchInChat),
+            ((700, 800), RightDrawerMode::Closed),
+        ] {
+            let state = fictional_visual_state(size, MediaKind::Image, drawer);
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                (size.0 as f32, size.1 as f32),
+                crate::views::root(&state),
+            );
+            let label = ui.find("Download").unwrap().visible_bounds().unwrap();
+            assert!(label.width > 0.0 && label.height > 0.0);
+            ui.point_at(label.center());
+            let _ = ui.simulate(iced_test::simulator::click());
+            let actions: Vec<_> = ui.into_messages().collect();
+            assert!(actions.iter().any(|action| matches!(action, Message::DownloadMedia(id) if id.as_ref() == "visual-fit-fixture")));
+            // Inspect only. Do not dispatch the resulting download.
+        }
+    }
+
+    #[test]
+    #[ignore = "renders synthetic photo/video paint bounds with the actual Iced renderer"]
+    fn actual_visual_paint_stays_inside_the_pushed_bubble() {
+        use crate::backend::test_support::temp_dir;
+        use crate::model::RightDrawerMode;
+        use crate::theme::{UI_FONT, UI_FONT_FILES};
+        for (size, kind, drawer, expected_width) in [
+            (
+                (1440, 900),
+                MediaKind::Image,
+                RightDrawerMode::Closed,
+                330.0,
+            ),
+            (
+                (1440, 900),
+                MediaKind::Image,
+                RightDrawerMode::SearchInChat,
+                241.0,
+            ),
+            (
+                (1440, 900),
+                MediaKind::Video,
+                RightDrawerMode::SearchInChat,
+                241.0,
+            ),
+            ((700, 800), MediaKind::Video, RightDrawerMode::Closed, 330.0),
+        ] {
+            let state = fictional_visual_state(size, kind, drawer);
+            let label = {
+                let settings = iced::Settings {
+                    default_font: UI_FONT,
+                    fonts: UI_FONT_FILES.into_iter().map(Into::into).collect(),
+                    ..Default::default()
+                };
+                let mut ui = iced_test::Simulator::with_size(
+                    settings,
+                    (size.0 as f32, size.1 as f32),
+                    crate::views::root(&state),
+                );
+                ui.find("Download").unwrap().visible_bounds().unwrap()
+            };
+            let path = temp_dir("remote_visual_fit_paint").join("frame.png");
+            crate::views::parity::render_png(&state, size, &path).expect("actual renderer");
+            let frame = ::image::open(&path).expect("synthetic PNG").to_rgb8();
+            // Above the central Download badge; magenta is uniquely the
+            // fixture, not any background or label. Before the fix this
+            // region can paint the full 330px image outside a 241px budget.
+            let expected_height = expected_width * 720.0 / 1280.0;
+            let y = (label.center_y() - expected_height * 0.30).round() as u32;
+            assert!(y < size.1);
+            let hits: Vec<_> = (0..size.0)
+                .filter(|&x| {
+                    let [r, g, b] = frame.get_pixel(x, y).0;
+                    r > 200 && g < 60 && b > 170
+                })
+                .collect();
+            let painted = hits.last().expect("marker must paint") - hits.first().unwrap() + 1;
+            assert!(
+                (painted as f32 - expected_width).abs() <= 4.0,
+                "{drawer:?} {size:?}: painted {painted}, expected {expected_width}"
+            );
+            assert!(
+                hits.len() as f32 >= expected_width - 4.0,
+                "marker should be contiguous"
+            );
+        }
     }
 
     #[test]
