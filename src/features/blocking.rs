@@ -460,7 +460,7 @@ mod tests {
             "file:blocking_mapping_failure_{}?mode=memory&cache=shared",
             uuid::Uuid::new_v4()
         );
-        let backend = std::sync::Arc::new(crate::store::SqliteStore::open(&uri).await.unwrap());
+        let backend = Arc::new(crate::store::SqliteStore::open(&uri).await.unwrap());
         let (client, transport) =
             crate::test_utils::create_iq_test_client_with_backend(backend).await;
         tokio::task::spawn_blocking(move || {
