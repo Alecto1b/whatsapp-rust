@@ -425,6 +425,9 @@ pub use features::{ChatLabelChange, GuardedLabels, LabelWriteOutcome};
 pub use wacore::appstate::patch_decode::WAPatchName;
 pub use wacore::appstate::schemas;
 pub use wacore::client_profile::{ClientProfile, WebSubPlatform};
+pub use wacore::scheduled::{
+    ScheduledCryptoError, ScheduledMessage, ScheduledMessageMetadata, ScheduledRevealKey,
+};
 pub use wacore::store::traits::StoredMessageSecret;
 /// Optional metrics emission (the `metrics` feature). No-op when the feature is off.
 pub use wacore::telemetry;
