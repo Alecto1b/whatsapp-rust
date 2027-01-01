@@ -82,15 +82,24 @@ pub enum CallEvent {
     /// Repeated waiting-room heartbeats failed and the pending call-link admission was abandoned.
     WaitingRoomHeartbeatFailed,
     /// One signaling/app-data control was rejected while the call itself remained healthy.
-    GroupControlRejected { control: MediaGroupControlKind },
+    GroupControlRejected {
+        control: MediaGroupControlKind,
+    },
     /// A server-requested shared epoch could not be distributed or committed locally.
     GroupRekeyFailed,
     /// One participant raised or lowered their hand.
-    HandRaised { participant: Jid, raised: bool },
+    HandRaised {
+        participant: Jid,
+        raised: bool,
+    },
     /// One participant started or stopped screen sharing.
     ScreenShareChanged {
         participant: Jid,
         screen_share: ScreenShare,
+    },
+    PeerMuteChanged {
+        participant: Jid,
+        muted: bool,
     },
     /// One authenticated, participant-attributed RTC reaction.
     Reaction {
@@ -138,7 +147,9 @@ pub enum CallEvent {
         source: MediaCodecDecisionSource,
     },
     /// Audio RTP has stopped arriving.
-    AudioReceptionStalled { silent_for_ms: Millis },
+    AudioReceptionStalled {
+        silent_for_ms: Millis,
+    },
     /// The media session closed, with why.
     ///
     /// Raised by a backend when its media ends; a signaling-driven teardown produces it through the
@@ -167,9 +178,9 @@ impl CallEvent {
             }
             Self::GroupUpdated(update) => size_of::<GroupCallUpdate>() + update.heap_bytes(),
             Self::WaitingRoomUpdated(room) => size_of::<WaitingRoom>() + room.heap_bytes(),
-            Self::HandRaised { participant, .. } | Self::ScreenShareChanged { participant, .. } => {
-                participant.heap_bytes()
-            }
+            Self::HandRaised { participant, .. }
+            | Self::ScreenShareChanged { participant, .. }
+            | Self::PeerMuteChanged { participant, .. } => participant.heap_bytes(),
             Self::Reaction {
                 participant,
                 device,
