@@ -24,7 +24,7 @@ use wacore::types::events::{
     Event, LabelAssociationUpdate, LabelEditUpdate, LabelSublistChange, LabelSublistUpdate,
     MessageLabelAssociationUpdate,
 };
-use wacore::types::labels::ChatLabelsView;
+use wacore::types::labels::{ChatLabel, ChatLabelsView};
 use wacore_binary::Jid;
 use waproto::protobuf::Enumeration;
 use waproto::whatsapp as wa;
@@ -32,7 +32,7 @@ use waproto::whatsapp::sync_action_value::label_edit_action::ListType as LabelLi
 
 /// `getLabelMutation` in WA Web's `WAWebLabelSync`: name and `deleted`, the color and predefined
 /// id when known, and the active flag and a recognised list type.
-fn label_edit(label: &wacore::types::labels::ChatLabel) -> wa::sync_action_value::LabelEditAction {
+fn label_edit(label: &ChatLabel) -> wa::sync_action_value::LabelEditAction {
     let mut proto = wa::sync_action_value::LabelEditAction::default();
     proto.name = Some(label.name.clone());
     proto.deleted = Some(false);
@@ -257,9 +257,219 @@ pub struct Labels<'a> {
     client: &'a Client,
 }
 
+pub struct GuardedLabels<'a> {
+    pub(crate) scope: crate::client::BoundConnection<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LabelWriteOutcome {
+    Synced,
+    SyncPending,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum ChatLabelChange<'a> {
+    Add {
+        label_id: &'a str,
+        chat_jid: &'a Jid,
+    },
+    Remove {
+        label_id: &'a str,
+        chat_jid: &'a Jid,
+    },
+}
+
+impl GuardedLabels<'_> {
+    pub async fn view(&self) -> Result<ChatLabelsView, AppStateError> {
+        self.ensure_current()?;
+        let view = self.scope.client.labels().view().await;
+        self.ensure_current()?;
+        view
+    }
+
+    pub async fn create_label(
+        &self,
+        label_id: &str,
+        name: &str,
+        color: i32,
+    ) -> Result<LabelWriteOutcome, AppStateError> {
+        let outcome = self
+            .scope
+            .client
+            .labels()
+            .create_label_in_scope(label_id, name, color, Some(self))
+            .await?;
+        Ok(self.confirm_write(outcome).await)
+    }
+
+    pub async fn write_label(&self, label: &ChatLabel) -> Result<LabelWriteOutcome, AppStateError> {
+        let outcome = self
+            .scope
+            .client
+            .labels()
+            .write_label_in_scope(label, Some(self))
+            .await?;
+        Ok(self.confirm_write(outcome).await)
+    }
+
+    pub async fn delete_label(&self, label_id: &str) -> Result<LabelWriteOutcome, AppStateError> {
+        let outcome = self
+            .scope
+            .client
+            .labels()
+            .delete_label_in_scope(label_id, Some(self))
+            .await?;
+        Ok(self.confirm_write(outcome).await)
+    }
+
+    pub async fn add_chat_label(
+        &self,
+        label_id: &str,
+        chat_jid: &Jid,
+    ) -> Result<LabelWriteOutcome, AppStateError> {
+        let outcome = self
+            .scope
+            .client
+            .labels()
+            .send_association(label_id, chat_jid, true, Some(self))
+            .await?;
+        Ok(self.confirm_write(outcome).await)
+    }
+
+    pub async fn remove_chat_label(
+        &self,
+        label_id: &str,
+        chat_jid: &Jid,
+    ) -> Result<LabelWriteOutcome, AppStateError> {
+        let outcome = self
+            .scope
+            .client
+            .labels()
+            .send_association(label_id, chat_jid, false, Some(self))
+            .await?;
+        Ok(self.confirm_write(outcome).await)
+    }
+
+    pub async fn apply_chat_labels(
+        &self,
+        changes: &[ChatLabelChange<'_>],
+    ) -> Result<LabelWriteOutcome, AppStateError> {
+        self.ensure_current()?;
+        if changes.is_empty() {
+            return Err(AppStateError::InvalidRequest(
+                "label batch cannot be empty".into(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(changes.len());
+        let mut indexes = Vec::with_capacity(changes.len());
+        for change in changes {
+            let (label_id, chat_jid, labeled) = match *change {
+                ChatLabelChange::Add { label_id, chat_jid } => (label_id, chat_jid, true),
+                ChatLabelChange::Remove { label_id, chat_jid } => (label_id, chat_jid, false),
+            };
+            if label_id.is_empty() {
+                return Err(AppStateError::InvalidRequest(
+                    "label_id cannot be empty".into(),
+                ));
+            }
+            let chat = chat_jid.to_string();
+            if !seen.insert((label_id, chat.clone())) {
+                return Err(AppStateError::InvalidRequest(
+                    "duplicate label association in batch".into(),
+                ));
+            }
+            indexes.push((
+                crate::features::chat_actions::build_action_index(
+                    &schemas::LABEL_JID,
+                    &[label_id, &chat],
+                )?,
+                labeled,
+            ));
+        }
+        let now = self.scope.client.runtime.wall_time_millis();
+        let added = association_value(true, now);
+        let removed = association_value(false, now);
+        let mutations = self
+            .scope
+            .client
+            .encode_app_state_mutations(indexes.iter().map(|(index, labeled)| {
+                (
+                    index.as_slice(),
+                    if *labeled { &added } else { &removed },
+                    schemas::LABEL_JID.version as i32,
+                    wa::syncd_mutation::SyncdOperation::SET,
+                )
+            }))
+            .await;
+        self.ensure_current()?;
+        let outcome = self
+            .scope
+            .client
+            .send_encoded_app_state_mutations(
+                schemas::LABEL_JID.collection.as_str(),
+                mutations?,
+                Some(&self.scope),
+            )
+            .await?;
+        Ok(self.confirm_write(outcome).await)
+    }
+
+    async fn confirm_write(&self, outcome: crate::client::PatchSendOutcome) -> LabelWriteOutcome {
+        if outcome.sync != wacore::sync_engine::app_state::SyncOutcome::Completed
+            || self.ensure_current().is_err()
+        {
+            return LabelWriteOutcome::SyncPending;
+        }
+        let view = self
+            .scope
+            .client
+            .persistence_manager
+            .read_chat_labels()
+            .await;
+        let version = match view {
+            Ok(view) => view.verified_version(),
+            Err(error) => {
+                log::warn!(
+                    "Unable to verify the label projection after an accepted patch: {}",
+                    wacore::diagnostics::ErrorSummary(&error)
+                );
+                None
+            }
+        };
+        if self.ensure_current().is_ok()
+            && version.is_some_and(|version| version > outcome.base_version)
+        {
+            LabelWriteOutcome::Synced
+        } else {
+            LabelWriteOutcome::SyncPending
+        }
+    }
+
+    pub(crate) fn ensure_current(&self) -> Result<(), AppStateError> {
+        self.scope
+            .ensure_current()
+            .map_err(|_| AppStateError::StaleConnection)
+    }
+}
+
 impl<'a> Labels<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
+    }
+
+    pub fn guard(&self) -> Result<GuardedLabels<'a>, AppStateError> {
+        let scope = self
+            .client
+            .capture_connection_scope()
+            .map_err(|error| match error {
+                crate::client::ClientError::StaleConnectionGeneration => {
+                    AppStateError::StaleConnection
+                }
+                _ => AppStateError::NotConnected,
+            })?;
+        Ok(GuardedLabels { scope })
     }
 
     /// Read custom chat labels and current chat memberships at the persisted,
@@ -305,36 +515,67 @@ impl<'a> Labels<'a> {
         name: &str,
         color: i32,
     ) -> Result<(), AppStateError> {
-        if label_id.is_empty() {
+        self.create_label_in_scope(label_id, name, color, None)
+            .await
+            .map(|_| ())
+    }
+
+    async fn create_label_in_scope(
+        &self,
+        label_id: &str,
+        name: &str,
+        color: i32,
+        guard: Option<&GuardedLabels<'_>>,
+    ) -> Result<crate::client::PatchSendOutcome, AppStateError> {
+        let mut label = ChatLabel::new(label_id, name);
+        label.color = Some(color);
+        self.write_label_in_scope(&label, guard).await
+    }
+
+    pub async fn write_label(&self, label: &ChatLabel) -> Result<(), AppStateError> {
+        self.write_label_in_scope(label, None).await.map(|_| ())
+    }
+
+    async fn write_label_in_scope(
+        &self,
+        label: &ChatLabel,
+        guard: Option<&GuardedLabels<'_>>,
+    ) -> Result<crate::client::PatchSendOutcome, AppStateError> {
+        if let Some(guard) = guard {
+            guard.ensure_current()?;
+        }
+        if label.id.is_empty() {
             return Err(AppStateError::InvalidRequest(
                 "label_id cannot be empty".into(),
             ));
         }
-        if name.is_empty() {
+        if label.name.is_empty() {
             return Err(AppStateError::InvalidRequest(
                 "label name cannot be empty".into(),
             ));
         }
-        // Don't log the label name (user content); the fingerprinted id/color are enough to trace.
+        let mut edit = label_edit(label);
+        if label.list_type.is_some() && edit.r#type.is_none() {
+            return Err(AppStateError::InvalidRequest(
+                "unknown label list_type cannot be encoded".into(),
+            ));
+        }
+        edit.order_index = label.order_index;
+        edit.is_immutable = label.is_immutable;
+        edit.mute_end_time_ms = label.mute_end_time_ms;
         debug!(
-            "Setting label {} (name_len={}, color={color})",
-            fingerprint_id(label_id),
-            name.len()
+            "Setting label {} (name_len={}, color={:?})",
+            fingerprint_id(&label.id),
+            label.name.len(),
+            label.color,
         );
         let value = {
             let mut proto = wa::SyncActionValue::default();
-            proto.label_edit_action = waproto::protobuf::MessageField::some({
-                let mut proto = wa::sync_action_value::LabelEditAction::default();
-                proto.name = Some(name.to_string());
-                proto.color = Some(color);
-                proto.deleted = Some(false);
-                proto
-            });
+            proto.label_edit_action = waproto::protobuf::MessageField::some(edit);
             proto.timestamp = Some(self.client.runtime.wall_time_millis());
             proto
         };
-        self.client
-            .send_app_state_action(&schemas::LABEL_EDIT, &[label_id], &value)
+        self.send_label_action(&schemas::LABEL_EDIT, &[&label.id], &value, guard)
             .await
     }
 
@@ -346,11 +587,9 @@ impl<'a> Labels<'a> {
         name: &str,
         color: i32,
     ) -> Result<(), AppStateError> {
-        let mut list = wacore::types::labels::ChatLabel::new(label_id, name);
+        let mut list = ChatLabel::custom(label_id, name);
         list.color = Some(color);
-        list.is_active = Some(true);
-        list.list_type = Some(LabelListType::CUSTOM.to_i32());
-        self.send_label_edit(&list).await
+        self.write_label(&list).await
     }
 
     /// Rename a label the way WA Web's `labelEditAction` does. The persisted color, predefined
@@ -371,10 +610,7 @@ impl<'a> Labels<'a> {
         self.send_label_edit(&label).await
     }
 
-    async fn send_label_edit(
-        &self,
-        label: &wacore::types::labels::ChatLabel,
-    ) -> Result<(), AppStateError> {
+    async fn send_label_edit(&self, label: &ChatLabel) -> Result<(), AppStateError> {
         if label.id.is_empty() {
             return Err(AppStateError::InvalidRequest(
                 "label_id cannot be empty".into(),
@@ -404,6 +640,14 @@ impl<'a> Labels<'a> {
     /// Delete a label. Chats keep their association rows; WA Web prunes them
     /// from the local DB on receipt of the delete.
     pub async fn delete_label(&self, label_id: &str) -> Result<(), AppStateError> {
+        self.delete_label_in_scope(label_id, None).await.map(|_| ())
+    }
+
+    async fn delete_label_in_scope(
+        &self,
+        label_id: &str,
+        guard: Option<&GuardedLabels<'_>>,
+    ) -> Result<crate::client::PatchSendOutcome, AppStateError> {
         if label_id.is_empty() {
             return Err(AppStateError::InvalidRequest(
                 "label_id cannot be empty".into(),
@@ -420,8 +664,7 @@ impl<'a> Labels<'a> {
             proto.timestamp = Some(self.client.runtime.wall_time_millis());
             proto
         };
-        self.client
-            .send_app_state_action(&schemas::LABEL_EDIT, &[label_id], &value)
+        self.send_label_action(&schemas::LABEL_EDIT, &[label_id], &value, guard)
             .await
     }
 
@@ -431,7 +674,9 @@ impl<'a> Labels<'a> {
         label_id: &str,
         chat_jid: &Jid,
     ) -> Result<(), AppStateError> {
-        self.send_association(label_id, chat_jid, true).await
+        self.send_association(label_id, chat_jid, true, None)
+            .await
+            .map(|_| ())
     }
 
     /// Remove a label association from a chat.
@@ -440,7 +685,9 @@ impl<'a> Labels<'a> {
         label_id: &str,
         chat_jid: &Jid,
     ) -> Result<(), AppStateError> {
-        self.send_association(label_id, chat_jid, false).await
+        self.send_association(label_id, chat_jid, false, None)
+            .await
+            .map(|_| ())
     }
 
     /// Associate a label with a single message.
@@ -482,7 +729,8 @@ impl<'a> Labels<'a> {
         label_id: &str,
         chat_jid: &Jid,
         labeled: bool,
-    ) -> Result<(), AppStateError> {
+        guard: Option<&GuardedLabels<'_>>,
+    ) -> Result<crate::client::PatchSendOutcome, AppStateError> {
         if label_id.is_empty() {
             return Err(AppStateError::InvalidRequest(
                 "label_id cannot be empty".into(),
@@ -496,11 +744,31 @@ impl<'a> Labels<'a> {
             redact_jid(chat_jid),
         );
         let chat = chat_jid.to_string();
+        self.send_label_action(
+            &schemas::LABEL_JID,
+            &[label_id, chat.as_str()],
+            &association_value(labeled, self.client.runtime.wall_time_millis()),
+            guard,
+        )
+        .await
+    }
+
+    async fn send_label_action(
+        &self,
+        schema: &schemas::Schema,
+        args: &[&str],
+        value: &wa::SyncActionValue,
+        guard: Option<&GuardedLabels<'_>>,
+    ) -> Result<crate::client::PatchSendOutcome, AppStateError> {
+        let index = crate::features::chat_actions::build_action_index(schema, args)?;
         self.client
-            .send_app_state_action(
-                &schemas::LABEL_JID,
-                &[label_id, chat.as_str()],
-                &association_value(labeled, self.client.runtime.wall_time_millis()),
+            .send_app_state_mutation_in_scope(
+                schema.collection.as_str(),
+                &index,
+                value,
+                schema.version as i32,
+                wa::syncd_mutation::SyncdOperation::SET,
+                guard.map(|guard| &guard.scope),
             )
             .await
     }
@@ -926,6 +1194,19 @@ mod tests {
         let err = client.labels().create_label("5", "", 0).await.unwrap_err();
         assert!(err.to_string().contains("label name cannot be empty"));
 
+        let mut unknown_type = ChatLabel::custom("5", "Work");
+        unknown_type.list_type = Some(12345);
+        for label in [
+            ChatLabel::custom("", "Work"),
+            ChatLabel::custom("5", ""),
+            unknown_type,
+        ] {
+            assert!(matches!(
+                client.labels().write_label(&label).await,
+                Err(AppStateError::InvalidRequest(_))
+            ));
+        }
+
         assert!(client.labels().delete_label("").await.is_err());
         assert!(client.labels().add_chat_label("", &jid).await.is_err());
         assert!(client.labels().remove_chat_label("", &jid).await.is_err());
@@ -940,8 +1221,8 @@ mod tests {
             .expect("a label edit rides on SyncActionValue.labelEditAction")
     }
 
-    fn stored_list() -> wacore::types::labels::ChatLabel {
-        let mut stored = wacore::types::labels::ChatLabel::new("7", "Work");
+    fn stored_list() -> ChatLabel {
+        let mut stored = ChatLabel::new("7", "Work");
         stored.color = Some(4);
         stored.predefined_id = Some(12);
         stored.order_index = Some(3);
@@ -1656,7 +1937,7 @@ mod tests {
                 Some(wacore::types::labels::LabelCommit {
                     replace: true,
                     ops: &[wacore::types::labels::LabelMutationOp::UpsertLabel(
-                        crate::ChatLabel::new("99", "Stale"),
+                        ChatLabel::new("99", "Stale"),
                     )],
                 }),
             )
