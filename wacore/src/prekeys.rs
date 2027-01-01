@@ -34,7 +34,7 @@ pub struct PreKeyUtils;
 pub struct MissingPreKeyList;
 
 #[derive(thiserror::Error)]
-enum PreKeyBundleError {
+pub(crate) enum PreKeyBundleError {
     #[error("Expected bytes in node content")]
     ExpectedBytes,
     #[error("Error getting prekeys: {0}")]
@@ -308,22 +308,10 @@ impl PreKeyUtils {
             // A `<user>` whose jid is missing or unparseable names no device, and
             // the default would name device 0 of an empty user -- an address a
             // rejection must never be recorded against.
-            let Some(named) = user_node_ref.attrs().optional_jid("jid") else {
+            let Some(jid) = Self::response_jid(user_node_ref) else {
                 log::warn!("prekey response carried a <user> with no usable jid; skipping");
                 continue;
             };
-            let mut jid = named;
-            if jid.device == 0
-                && matches!(
-                    jid.server,
-                    wacore_binary::Server::Pn | wacore_binary::Server::Lid
-                )
-                && let Some((user_base, device_str)) = jid.user.split_once(':')
-                && let Ok(device) = device_str.parse::<u16>()
-            {
-                jid.user = CompactString::from(user_base);
-                jid.device = device;
-            }
             // A rejected device answers with an `<error>` in place of its key
             // material, which is how the server names the one device a
             // batch-wide failure cannot. Distinguished from a malformed bundle
@@ -370,7 +358,26 @@ impl PreKeyUtils {
         Ok(outcome)
     }
 
-    fn node_to_pre_key_bundle_ref(
+    pub(crate) fn response_jid(user: &NodeRef<'_>) -> Option<Jid> {
+        let jid = user.attrs().optional_jid("jid")?;
+        if jid.device == 0
+            && matches!(
+                jid.server,
+                wacore_binary::Server::Pn | wacore_binary::Server::Lid
+            )
+            && let Some((base, suffix)) = jid.user.split_once(':')
+            && let Ok(device) = suffix.parse::<u16>()
+        {
+            return Some(Jid {
+                user: CompactString::from(base),
+                device,
+                ..jid
+            });
+        }
+        Some(jid)
+    }
+
+    pub(crate) fn node_to_pre_key_bundle_ref(
         jid: &Jid,
         node: &NodeRef<'_>,
         account_identity: Option<&[u8; 32]>,

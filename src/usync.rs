@@ -2656,15 +2656,10 @@ impl Client {
         mode: DeviceListApplyMode,
     ) -> Result<PreparedDeviceListIdentities, DeviceSyncError> {
         use futures::{StreamExt, TryStreamExt};
-        let users: Vec<_> = response
-            .device_lists
-            .iter()
-            .filter(|list| {
-                list.key_index_bytes.is_some()
-                    && !list.devices.iter().any(|device| device.is_hosted)
-            })
-            .map(|list| list.user.clone())
-            .collect();
+        let users = (0..response.device_lists.len()).filter(|&index| {
+            let list = &response.device_lists[index];
+            list.key_index_bytes.is_some() && !list.devices.iter().any(|device| device.is_hosted)
+        });
         // Limit queued account work as well as active IQs. Ordered results keep
         // duplicate rows in response order. Strict callers stop at the first error.
         let concurrency = if mode == DeviceListApplyMode::GroupRefresh {
@@ -2673,7 +2668,14 @@ impl Client {
             1
         };
         futures::stream::iter(users)
-            .map(|user| self.prepare_device_list_identity(user, mode))
+            .map(|index| {
+                let list = &response.device_lists[index];
+                self.prepare_device_list_identity(
+                    list.user.clone(),
+                    mode,
+                    list.key_index_bytes.as_deref(),
+                )
+            })
             .buffered(concurrency)
             .try_collect()
             .await
@@ -2683,6 +2685,7 @@ impl Client {
         &self,
         user: Jid,
         mode: DeviceListApplyMode,
+        signed_list: Option<&[u8]>,
     ) -> Result<(Jid, PreparedAccountIdentity), DeviceSyncError> {
         let cached: Result<Option<[u8; 32]>, crate::prekeys::AdvBootstrapError> = {
             let (_sessions, _mapping) = self
@@ -2694,6 +2697,9 @@ impl Client {
         };
         let identity = match cached {
             Ok(Some(identity)) => Ok(identity),
+            Ok(None) if mode == DeviceListApplyMode::GroupRefresh => {
+                self.ensure_adv_identity_for_list(&user, signed_list).await
+            }
             Ok(None) => self.ensure_adv_account_identity(&user).await,
             Err(error) => Err(error),
         };

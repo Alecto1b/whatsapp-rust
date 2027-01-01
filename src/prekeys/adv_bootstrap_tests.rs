@@ -247,6 +247,57 @@ async fn wait_for_joiner(client: &Client) {
     .await;
 }
 
+#[tokio::test]
+async fn group_joiner_can_fall_back_after_a_shared_strict_bundle_refusal() {
+    use crate::test_utils::answer_iq;
+    let (client, transport) = create_iq_test_client().await;
+    let primary = Jid::pn("12025550191");
+    let strict = request(&client, primary.clone());
+    let bundle = decode_sent_iq(&transport, 0).await;
+    let group = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            client
+                .ensure_adv_identity_for_list(&primary, Some(&[1]))
+                .await
+        })
+    };
+    wait_for_joiner(&client).await;
+    answer_iq(
+        &client,
+        &bundle.get().attrs().optional_string("id").unwrap(),
+        &NodeBuilder::new("iq")
+            .attr("type", "error")
+            .children([NodeBuilder::new("error").attr("code", "404").build()])
+            .build(),
+    )
+    .await;
+    let failure = strict.await.unwrap().unwrap_err();
+    assert!(
+        crate::ErrorChainExt::sources(&failure).any(|cause| matches!(
+            cause.downcast_ref::<crate::request::IqError>(),
+            Some(crate::request::IqError::ServerError { code: 404, .. })
+        ))
+    );
+    let fallback = decode_sent_iq(&transport, 1).await;
+    assert!(fallback.get().get_optional_child("identity").is_some());
+    answer_iq(
+        &client,
+        &fallback.get().attrs().optional_string("id").unwrap(),
+        &NodeBuilder::new("iq")
+            .attr("type", "result")
+            .children([NodeBuilder::new("list").build()])
+            .build(),
+    )
+    .await;
+    let unavailable = group.await.unwrap().unwrap_err();
+    assert!(
+        crate::ErrorChainExt::sources(&unavailable)
+            .any(|cause| cause.is::<AdvPrimaryBundleError>())
+    );
+    client.signal_shutdown_sync();
+}
+
 /// Trust conflicts stay downcastable through sharing; storage errors retain their original source chain.
 #[test]
 fn shared_adv_bootstrap_preserves_typed_conflicts_and_other_error_sources() {
