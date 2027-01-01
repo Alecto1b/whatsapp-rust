@@ -15,9 +15,9 @@ use bytes::Bytes;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, warn};
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 use tokio_websockets::{ClientBuilder, Message, WebSocketStream};
 use wacore::net::{
     DisconnectReason, Transport, TransportError, TransportEvent, TransportFactory,
@@ -57,6 +57,9 @@ pub enum TokioTransportError {
 
     #[error("cannot resolve host")]
     CannotResolveHost,
+
+    #[error("Invalid rustls client configuration")]
+    TlsConfig(#[source] rustls::Error),
 
     #[error("unsupported scheme")]
     UnsupportedScheme,
@@ -155,8 +158,6 @@ fn transport_resource_estimate() -> wacore::stats::TransportResourceReport {
     }
 }
 
-static CRYPTO_PROVIDER_INIT: Once = Once::new();
-
 #[cfg(not(feature = "danger-skip-tls-verify"))]
 static DEFAULT_WEBPKI_ROOTS: std::sync::LazyLock<Arc<rustls::RootCertStore>> =
     std::sync::LazyLock::new(|| {
@@ -186,18 +187,17 @@ fn size_for_one_host(mut config: rustls::ClientConfig) -> rustls::ClientConfig {
 /// hosts it still works, but only the most recent ones keep their tickets; size
 /// it back up if that is the shape you need.
 ///
-/// On first call, installs `ring` as the global rustls crypto provider
-/// (no-op if one is already installed).
-pub fn default_tls_connector() -> Connector {
-    CRYPTO_PROVIDER_INIT.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+/// Uses the application's rustls provider when installed, otherwise uses ring locally.
+pub fn default_tls_connector() -> Result<Connector, TokioTransportError> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(TokioTransportError::TlsConfig)?;
 
     #[cfg(feature = "danger-skip-tls-verify")]
-    {
-        use std::sync::Arc as StdArc;
-        use tokio_rustls::TlsConnector;
-
+    let builder = {
         warn!("TLS certificate verification is DISABLED");
 
         #[derive(Debug)]
@@ -251,29 +251,18 @@ pub fn default_tls_connector() -> Connector {
             }
         }
 
-        let config = size_for_one_host(
-            rustls::ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(StdArc::new(NoVerifier))
-                .with_no_client_auth(),
-        );
-
-        Connector::Rustls(TlsConnector::from(StdArc::new(config)))
-    }
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerifier))
+    };
 
     #[cfg(not(feature = "danger-skip-tls-verify"))]
-    {
-        use std::sync::Arc as StdArc;
-        use tokio_rustls::TlsConnector;
+    let builder = builder.with_root_certificates(Arc::clone(&DEFAULT_WEBPKI_ROOTS));
 
-        let config = size_for_one_host(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(Arc::clone(&DEFAULT_WEBPKI_ROOTS))
-                .with_no_client_auth(),
-        );
-
-        Connector::Rustls(TlsConnector::from(StdArc::new(config)))
-    }
+    let config = size_for_one_host(builder.with_no_client_auth());
+    Ok(Connector::Rustls(tokio_rustls::TlsConnector::from(
+        Arc::new(config),
+    )))
 }
 
 type Sink<S> = SplitSink<WebSocketStream<S>, Message>;
@@ -484,7 +473,7 @@ pub struct TokioWebSocketTransportFactory {
     /// Built on the first dial and kept. Rebuilding it per connection cost a
     /// fresh TLS config every reconnect and left the resumption store inside
     /// it permanently empty, so resumption could never fire.
-    default_connector: std::sync::OnceLock<Connector>,
+    default_connector: OnceCell<Connector>,
     origin: Option<String>,
     dialer: Option<Arc<dyn StreamDialer>>,
 }
@@ -494,7 +483,7 @@ impl TokioWebSocketTransportFactory {
         Self {
             url: WHATSAPP_WEB_WS_URL.to_string(),
             connector: None,
-            default_connector: std::sync::OnceLock::new(),
+            default_connector: OnceCell::new(),
             origin: Some(WHATSAPP_WEB_ORIGIN.to_string()),
             dialer: None,
         }
@@ -574,7 +563,7 @@ impl TokioWebSocketTransportFactory {
     /// };
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let Connector::Rustls(tls) = default_tls_connector() else {
+    /// let Connector::Rustls(tls) = default_tls_connector()? else {
     ///     panic!("expected the default rustls connector");
     /// };
     /// let primary = TokioWebSocketTransportFactory::new()
@@ -617,12 +606,17 @@ impl TransportFactory for TokioWebSocketTransportFactory {
             None
         };
 
-        let connector = match &self.connector {
-            Some(c) => c,
-            None => self.default_connector.get_or_init(default_tls_connector),
+        let connector = match (uri.scheme_str(), &self.connector) {
+            (Some("ws"), _) => &Connector::Plain,
+            (Some("wss"), Some(connector)) => connector,
+            (Some("wss"), None) => {
+                self.default_connector
+                    .get_or_try_init(|| async { default_tls_connector() })
+                    .await?
+            }
+            _ => return Err(TokioTransportError::UnsupportedScheme.into()),
         };
 
-        let use_tls = uri.scheme_str() == Some("wss");
         let mut builder = ClientBuilder::from_uri(uri).connector(connector);
         if let Some(origin) = &self.origin {
             let value = http::HeaderValue::from_str(origin).map_err(|source| {
@@ -642,11 +636,6 @@ impl TransportFactory for TokioWebSocketTransportFactory {
                 .dial(&host, port)
                 .await
                 .map_err(|error| TokioTransportError::Dial(Box::new(error)))?;
-            let connector = if use_tls {
-                connector
-            } else {
-                &Connector::Plain
-            };
             let stream = connector.wrap(&host, stream).await.map_err(connect_error)?;
             let (ws, _) = builder.connect_on(stream).await.map_err(connect_error)?;
             Ok(from_websocket(ws))
@@ -829,7 +818,7 @@ mod tests {
     async fn attempt_dial(factory: &mut TokioWebSocketTransportFactory) {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            factory.url = format!("ws://{}/ws/chat", listener.local_addr().unwrap());
+            factory.url = format!("wss://{}/ws/chat", listener.local_addr().unwrap());
             let server = async { drop(listener.accept().await.unwrap()) };
             let client = async { assert!(factory.create_transport().await.is_err()) };
             tokio::join!(server, client);
@@ -1295,7 +1284,7 @@ mod tests {
     #[tokio::test]
     async fn a_custom_connector_leaves_the_default_unbuilt() {
         let mut factory =
-            TokioWebSocketTransportFactory::new().with_connector(default_tls_connector());
+            TokioWebSocketTransportFactory::new().with_connector(default_tls_connector().unwrap());
 
         attempt_dial(&mut factory).await;
 

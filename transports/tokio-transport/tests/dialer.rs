@@ -5,7 +5,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wacore::net::TransportFactory;
 use whatsapp_rust_tokio_transport::{
     BoxedStream, StreamDialer, TokioTransportError, TokioWebSocketTransportFactory,
+    default_tls_connector,
 };
+
+#[test]
+fn building_the_connector_leaves_provider_selection_to_the_application() {
+    default_tls_connector().unwrap();
+    assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+}
 
 struct RecordingDialer(Arc<Mutex<Vec<(String, u16)>>>);
 
