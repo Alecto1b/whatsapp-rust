@@ -11,7 +11,8 @@ use log;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wacore::iq::prekeys::{
-    DigestKeyBundleSpec, PreKeyCountSpec, PreKeyFetchReason, PreKeyFetchSpec, PreKeyUploadSpec,
+    DigestKeyBundleSpec, IdentityKeySpec, PreKeyCountSpec, PreKeyFetchReason, PreKeyFetchSpec,
+    PreKeyUploadSpec, PrimaryBundleSpec,
 };
 use wacore::libsignal::protocol::{IdentityKey, KeyPair, PreKeyBundle, PublicKey};
 use wacore::libsignal::store::record_helpers::encode_pre_key_record_to;
@@ -28,6 +29,27 @@ pub(crate) const DEFAULT_WANTED_PRE_KEY_COUNT: usize = 812;
 const MIN_PRE_KEY_COUNT: usize = 5;
 
 pub(crate) const ADV_BOOTSTRAP_CONCURRENCY: usize = 8;
+
+fn identity_lookup_refused(error: &crate::request::IqError) -> bool {
+    let crate::request::IqError::ServerError {
+        code,
+        backoff: None,
+        response,
+        ..
+    } = error
+    else {
+        return false;
+    };
+    // The envelope parser drops out-of-range delays and narrows the code.
+    IdentityKeySpec::is_refusal(*code)
+        && response
+            .get()
+            .get_optional_child("error")
+            .is_none_or(|node| {
+                node.attrs().optional_u64("code") == Some(u64::from(*code))
+                    && node.get_attr("backoff").is_none()
+            })
+}
 
 #[derive(thiserror::Error)]
 pub(crate) enum AdvPrimaryBundleError {
@@ -605,6 +627,25 @@ impl Client {
             .await
     }
 
+    async fn query_group_identity(
+        &self,
+        primary: &Jid,
+        signed_list: &[u8],
+    ) -> Result<[u8; 32], AdvIdentityQueryError> {
+        // The identity IQ carries no signature. Authenticate the signed list before
+        // admitting the key to the persistent identity store.
+        match self.execute(IdentityKeySpec::new(primary)).await {
+            Ok(Some(key)) if wacore::adv::verify_key_index_list(signed_list, &key).is_some() => {
+                Ok(key)
+            }
+            Ok(_) => Err(AdvPrimaryBundleError::Missing.into()),
+            Err(error) if identity_lookup_refused(&error) => {
+                Err(AdvPrimaryBundleError::Missing.into())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Fetch and authenticate a primary without installing it. Cold bootstrap
     /// and rotation recovery decide separately whether it may become trusted.
     #[inline(never)]
@@ -614,16 +655,11 @@ impl Client {
         reason: Option<PreKeyFetchReason>,
     ) -> wacore::runtime::BoxFuture<'a, Result<[u8; 32], AdvIdentityQueryError>> {
         Box::pin(async move {
-            let spec = match reason {
-                Some(reason) => PreKeyFetchSpec::with_reason(vec![primary.clone()], reason),
-                None => PreKeyFetchSpec::new(vec![primary.clone()]),
-            };
-            let response = self.execute(spec).await?;
-            let bundle = response
-                .bundles
-                .get(primary)
+            let bundle = self
+                .execute(PrimaryBundleSpec::new(primary, reason))
+                .await?
                 .ok_or(AdvPrimaryBundleError::Missing)?;
-            Ok(*authenticated_primary_identity(bundle)
+            Ok(*authenticated_primary_identity(&bundle)
                 .map_err(AdvPrimaryBundleError::Invalid)?
                 .public_key()
                 .public_key_bytes())
@@ -761,6 +797,14 @@ impl Client {
         &self,
         jid: &Jid,
     ) -> Result<[u8; 32], AdvBootstrapError> {
+        self.ensure_adv_identity_for_list(jid, None).await
+    }
+
+    pub(crate) async fn ensure_adv_identity_for_list(
+        &self,
+        jid: &Jid,
+        group_list: Option<&[u8]>,
+    ) -> Result<[u8; 32], AdvBootstrapError> {
         use wacore::types::jid::JidExt;
         let generation = self.connection_generation.load(Ordering::Acquire);
         let shutdown = self.connection_shutdown_signal();
@@ -780,11 +824,11 @@ impl Client {
                     return Ok(identity);
                 }
             }
-            loop {
+            let shared = loop {
                 match self.adv_bootstrap().claim(generation, &primary) {
                     Ok(lease) => {
                         let result = self
-                            .bootstrap_adv_account_identity(&primary, generation, &shutdown)
+                            .bootstrap_adv_account_identity(&primary, generation, &shutdown, None)
                             .await
                             .map_err(Arc::new);
                         ensure_adv_bootstrap_scope(
@@ -797,7 +841,7 @@ impl Client {
                             .result
                             .lock()
                             .unwrap_or_else(|p| p.into_inner()) = Some(result.clone());
-                        return result.map_err(shared_adv_bootstrap_error);
+                        break result;
                     }
                     Err(flight) => {
                         let _ = flight.released.recv().await;
@@ -812,12 +856,23 @@ impl Client {
                             .unwrap_or_else(|p| p.into_inner())
                             .clone();
                         if let Some(result) = result {
-                            return result.map_err(shared_adv_bootstrap_error);
+                            break result;
                         }
                         // Cancellation belongs to the leader, not its valid joiners.
                     }
                 }
+            };
+            // Only the signed bundle is common to all callers. A refusal does not
+            // authorize strict callers or authenticate another refresh's list.
+            if let (Err(error), Some(list)) = (&shared, group_list)
+                && let AdvBootstrapError::Query(AdvIdentityQueryError::Iq(iq)) = error.as_ref()
+                && identity_lookup_refused(iq)
+            {
+                return self
+                    .bootstrap_adv_account_identity(&primary, generation, &shutdown, Some(list))
+                    .await;
             }
+            shared.map_err(shared_adv_bootstrap_error)
         };
         futures::select_biased! {
             _ = wacore::runtime::wait_for_shutdown(&shutdown).fuse() => {
@@ -834,6 +889,7 @@ impl Client {
         primary: &Jid,
         generation: u64,
         shutdown: &wacore::runtime::ShutdownSignal,
+        group_list: Option<&[u8]>,
     ) -> Result<[u8; 32], AdvBootstrapError> {
         use wacore::types::jid::JidExt;
         let query = self.adv_bootstrap().queries.acquire().await;
@@ -846,7 +902,10 @@ impl Client {
             return Ok(identity);
         }
         let epoch = self.signal_cache.identity_continuity.primary_snapshot();
-        let key = self.query_adv_account_identity(primary, None).await?;
+        let key = match group_list {
+            Some(list) => self.query_group_identity(primary, list).await?,
+            None => self.query_adv_account_identity(primary, None).await?,
+        };
         drop(query);
         let address = primary.to_protocol_address();
         let lock = self.session_lock_for(address.as_str()).await;

@@ -69,6 +69,10 @@ pub enum PreKeyParseError {
     MissingJid,
     #[error("device-identity must be bytes")]
     InvalidDeviceIdentity,
+    #[error("{0}")]
+    Rejection(#[from] crate::request::IqError),
+    #[error("invalid identity query backoff")]
+    InvalidBackoff,
 }
 
 debug_as_display!(PreKeyParseError);
@@ -178,20 +182,132 @@ impl IqSpec for PreKeyFetchSpec {
     type Error = crate::prekeys::MissingPreKeyList;
 
     fn build_iq(&self) -> InfoQuery<'static> {
-        let content = PreKeyUtils::build_fetch_prekeys_request(
-            &self.jids,
-            self.reason.as_ref().map(|r| r.as_str()),
-        );
-
-        InfoQuery::get(
-            "encrypt",
-            Jid::new("", Server::Pn),
-            Some(NodeContent::Nodes(vec![content])),
-        )
+        fetch_prekeys_iq(&self.jids, self.reason.as_ref())
     }
 
     fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, Self::Error> {
         PreKeyUtils::parse_prekeys_response(response, &self.account_identities)
+    }
+}
+
+fn fetch_prekeys_iq(jids: &[Jid], reason: Option<&PreKeyFetchReason>) -> InfoQuery<'static> {
+    let content = PreKeyUtils::build_fetch_prekeys_request(jids, reason.map(|r| r.as_str()));
+    InfoQuery::get(
+        "encrypt",
+        Jid::new("", Server::Pn),
+        Some(NodeContent::Nodes(vec![content])),
+    )
+}
+
+// Unlike a fanout batch, a single-account lookup must preserve the server's
+// rejection and retry delay rather than returning a partial set of bundles.
+fn primary_user<'a>(
+    response: &'a NodeRef<'_>,
+    primary: &Jid,
+) -> Result<Option<&'a NodeRef<'a>>, PreKeyParseError> {
+    let list = required_child(response, "list")?;
+    let mut users = list.get_children_by_tag("user");
+    let Some(user) = users.next() else {
+        return Ok(None);
+    };
+    if users.next().is_some() || PreKeyUtils::response_jid(user).as_ref() != Some(primary) {
+        return Ok(None);
+    }
+    if let Some(error) = user.get_optional_child("error") {
+        let mut attrs = error.attrs();
+        return Err(crate::request::IqError::ServerError {
+            code: attrs
+                .optional_u64("code")
+                .and_then(|n| n.try_into().ok())
+                .unwrap_or_default(),
+            text: attrs
+                .optional_string("text")
+                .unwrap_or_default()
+                .into_owned(),
+            error_type: attrs.optional_string("type").map(|s| s.into_owned()),
+            backoff: attrs
+                .optional_string("backoff")
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|_| PreKeyParseError::InvalidBackoff)?,
+        }
+        .into());
+    }
+    Ok(Some(user))
+}
+
+pub struct PrimaryBundleSpec<'a> {
+    primary: &'a Jid,
+    reason: Option<PreKeyFetchReason>,
+}
+
+impl<'a> PrimaryBundleSpec<'a> {
+    pub fn new(primary: &'a Jid, reason: Option<PreKeyFetchReason>) -> Self {
+        Self { primary, reason }
+    }
+}
+
+impl IqSpec for PrimaryBundleSpec<'_> {
+    type Response = Option<PreKeyBundle>;
+    type Error = PreKeyParseError;
+
+    fn build_iq(&self) -> InfoQuery<'static> {
+        fetch_prekeys_iq(std::slice::from_ref(self.primary), self.reason.as_ref())
+    }
+
+    fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, Self::Error> {
+        Ok(primary_user(response, self.primary)?.and_then(|user| {
+            PreKeyUtils::node_to_pre_key_bundle_ref(self.primary, user, None).ok()
+        }))
+    }
+}
+
+pub struct IdentityKeySpec<'a>(&'a Jid);
+
+impl<'a> IdentityKeySpec<'a> {
+    pub fn new(primary: &'a Jid) -> Self {
+        Self(primary)
+    }
+
+    pub fn is_refusal(code: u16) -> bool {
+        matches!(code, 400 | 403 | 404 | 406)
+    }
+}
+
+impl IqSpec for IdentityKeySpec<'_> {
+    type Response = Option<[u8; 32]>;
+    type Error = PreKeyParseError;
+
+    fn build_iq(&self) -> InfoQuery<'static> {
+        let user = NodeBuilder::new("user").attr("jid", self.0).build();
+        let identity = NodeBuilder::new("identity").children([user]).build();
+        InfoQuery::get(
+            "encrypt",
+            Jid::new("", Server::Pn),
+            Some(NodeContent::Nodes(vec![identity])),
+        )
+    }
+
+    fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, Self::Error> {
+        let user = match primary_user(response, self.0) {
+            Ok(Some(user)) => user,
+            Ok(None) => return Ok(None),
+            Err(PreKeyParseError::Rejection(crate::request::IqError::ServerError {
+                code,
+                backoff: None,
+                ..
+            })) if Self::is_refusal(code) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(
+            match user
+                .get_optional_child("identity")
+                .and_then(|node| node.content.as_ref())
+            {
+                Some(NodeContentRef::Bytes(bytes)) => bytes.as_ref().try_into().ok(),
+                _ => None,
+            },
+        )
     }
 }
 
@@ -967,6 +1083,80 @@ impl ProtocolNode for PreKeyBundleUserNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_queries_match_embedded_device_zero_but_not_companions() {
+        for primary in [Jid::pn("12025550131"), Jid::lid("100000000000131")] {
+            let reply = |device: u16, child: Node| {
+                let jid = Jid::new(format!("{}:{device}", primary.user), primary.server);
+                let user = NodeBuilder::new("user")
+                    .attr("jid", jid)
+                    .children([child])
+                    .build();
+                NodeBuilder::new("iq")
+                    .children([NodeBuilder::new("list").children([user]).build()])
+                    .build()
+            };
+            let throttle = reply(0, NodeBuilder::new("error").attr("code", "429").build());
+            assert!(matches!(
+                PrimaryBundleSpec::new(&primary, None).parse_response(&throttle.as_node_ref()),
+                Err(PreKeyParseError::Rejection(
+                    crate::request::IqError::ServerError { code: 429, .. }
+                ))
+            ));
+            for (device, expected) in [(0, Some([1; 32])), (7, None)] {
+                let result = reply(
+                    device,
+                    NodeBuilder::new("identity").bytes(vec![1; 32]).build(),
+                );
+                assert_eq!(
+                    IdentityKeySpec::new(&primary)
+                        .parse_response(&result.as_node_ref())
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn identity_query_distinguishes_a_refused_member_from_a_failed_lookup() {
+        let primary = Jid::lid("100000000000131");
+        let spec = IdentityKeySpec::new(&primary);
+        let parse = |jid: &Jid, child: Node| {
+            let user = NodeBuilder::new("user")
+                .attr("jid", jid)
+                .children([child])
+                .build();
+            let response = NodeBuilder::new("iq")
+                .children([NodeBuilder::new("list").children([user]).build()])
+                .build();
+            spec.parse_response(&response.as_node_ref())
+        };
+        let refusal = NodeBuilder::new("error").attr("code", "403");
+        assert_eq!(parse(&primary, refusal.build()).unwrap(), None);
+        for code in ["429", "500"] {
+            assert!(
+                parse(
+                    &primary,
+                    NodeBuilder::new("error").attr("code", code).build()
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            parse(
+                &primary,
+                NodeBuilder::new("error")
+                    .attr("code", "403")
+                    .attr("backoff", "15")
+                    .build()
+            )
+            .is_err()
+        );
+        let key = NodeBuilder::new("identity").bytes(vec![1; 32]).build();
+        assert_eq!(parse(&primary.with_device(7), key).unwrap(), None);
+    }
 
     #[test]
     fn test_prekey_count_spec_build_iq() {

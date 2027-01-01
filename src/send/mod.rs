@@ -459,6 +459,7 @@ struct GroupDirectBranchRequest<'a> {
     message: &'a wa::Message,
     request_id: &'a str,
     recipients: &'a [Jid],
+    post_join: bool,
 }
 
 enum GroupDeviceSnapshot {
@@ -1065,6 +1066,7 @@ mod group_direct_tests {
                     message: &message,
                     request_id: "SYNTHETIC-ID",
                     recipients,
+                    post_join: false,
                 })
                 .await;
             let Err(error) = result else {
@@ -1102,11 +1104,7 @@ pub(crate) struct SendPipelineOptions<'a> {
     /// Without this, the borrowed id clobbers the original message's retry
     /// content and outbound secret.
     pub(crate) borrowed_message_id: bool,
-    /// Internal pairwise audience for group-history bundles. Ordinary sends
-    /// continue through sender-key fanout.
-    pub(crate) group_direct_recipients: Option<&'a [Jid]>,
-    /// An ACK-gated, group-wide notice sent after its bundle was accepted.
-    pub(crate) group_history_notice: bool,
+    pub(crate) history_share: Option<&'a crate::GroupHistoryRetryToken>,
     /// Capture the exact fanout phash before registering an ACK waiter.
     pub(crate) history_expected_phash: Option<&'a mut Option<wacore_binary::CompactString>>,
     /// Capture the identity actually selected by the encryption branch, not a
@@ -2756,45 +2754,21 @@ impl Client {
         Ok(wacore::send::ensure_status_participants(stanza, group_info))
     }
 
-    /// Pairwise-encrypt a group-history message for an explicit group-member
-    /// audience and await its correlated server ACK. The audience is rechecked
-    /// against fresh group routing data by the send branch; ordinary group
-    /// messages continue through sender-key fanout.
-    pub(crate) async fn send_group_direct_message(
+    pub(crate) async fn send_group_history_message(
         &self,
-        to: &Jid,
-        recipients: &[Jid],
-        message: &wa::Message,
-        message_id: &str,
+        share: &crate::GroupHistoryRetryToken,
     ) -> Result<GroupDirectSendOutcome, GroupDirectSendError> {
-        self.send_group_history_message(to, Some(recipients), message, message_id)
-            .await
-    }
-
-    /// Notices contain no media key and must use the normal group sender-key
-    /// path so existing members see the announcement too.
-    pub(crate) async fn send_group_history_notice(
-        &self,
-        to: &Jid,
-        message: &wa::Message,
-        message_id: &str,
-    ) -> Result<GroupDirectSendOutcome, GroupDirectSendError> {
-        self.send_group_history_message(to, None, message, message_id)
-            .await
-    }
-
-    async fn send_group_history_message(
-        &self,
-        to: &Jid,
-        recipients: Option<&[Jid]>,
-        message: &wa::Message,
-        message_id: &str,
-    ) -> Result<GroupDirectSendOutcome, GroupDirectSendError> {
-        if !to.is_group() || recipients.is_some_and(|recipients| recipients.is_empty()) {
+        let to = &share.group;
+        if !to.is_group() || share.recipients.is_empty() {
             return Err(GroupDirectSendError::Send(SendError::InvalidRequest(
                 "group-direct send requires a group and at least one recipient".into(),
             )));
         }
+        let (message, message_id) = if share.is_notice_stage() {
+            (&share.notice_message, &share.notice_message_id)
+        } else {
+            (&share.bundle_message, &share.bundle_message_id)
+        };
         // Record the payload kind before any await: a later retry receipt
         // on a cache miss must still know bundles are pairwise.
         self.note_history_payload(
@@ -2823,10 +2797,7 @@ impl Client {
                 SendPipelineOptions {
                     sent_at: Some(sent_at),
                     request_id: Some(&request_id),
-                    group_direct_recipients: recipients,
-                    // The normal group branch also computes a phash; the
-                    // ACK-capture path below must not replace our waiter.
-                    group_history_notice: recipients.is_none(),
+                    history_share: Some(share),
                     history_expected_phash: Some(&mut expected_phash),
                     group_metadata_freshness: crate::cache::Freshness::Refresh,
                     device_freshness: crate::cache::Freshness::Refresh,
@@ -2926,8 +2897,18 @@ impl Client {
         &self,
         group: &Jid,
         message: &wa::Message,
-        recipients: Option<&[Jid]>,
+        share: &crate::GroupHistoryRetryToken,
     ) -> Result<(), SendError> {
+        if let Some(context) = &share.post_join {
+            return self
+                .groups()
+                .validate_post_join_share(share, context)
+                .await
+                .map(|_| ())
+                .map_err(|_| {
+                    SendError::InvalidRequest("post-join history authorization changed".into())
+                });
+        }
         let (metadata, limits) = crate::features::Groups::new(self)
             .group_history_context(group)
             .await
@@ -2937,12 +2918,10 @@ impl Client {
                 )
             })?;
         if !message.message_history_bundle.is_unset() {
-            if !recipients.is_some_and(|recipients| {
-                crate::features::group_history_audience_is_current(
-                    &metadata.participants,
-                    recipients,
-                )
-            }) {
+            if !crate::features::group_history_audience_is_current(
+                &metadata.participants,
+                &share.recipients,
+            ) {
                 return Err(SendError::InvalidRequest(
                     "group history recipient is no longer a group member".into(),
                 ));
@@ -2990,11 +2969,16 @@ impl Client {
             group_metadata_freshness,
             device_freshness,
             borrowed_message_id,
-            group_direct_recipients,
-            group_history_notice,
+            history_share,
             history_expected_phash,
             mut creation_sender,
         } = options;
+        let group_direct_recipients = history_share
+            .filter(|share| !share.is_notice_stage())
+            .map(|share| share.recipients.as_slice());
+        let group_history_notice =
+            history_share.is_some_and(crate::GroupHistoryRetryToken::is_notice_stage);
+        let post_join = history_share.is_some_and(|share| share.post_join.is_some());
         // Callers that already stamped their message hand the instant down; the
         // rest sample here so the pipeline below still has exactly one.
         let sent_at = sent_at.unwrap_or_else(|| SendInstant::from_runtime(&self.runtime));
@@ -3117,6 +3101,7 @@ impl Client {
                 message,
                 request_id,
                 recipients,
+                post_join,
             }))
             .await?
         } else if to.is_group() {
@@ -3179,10 +3164,8 @@ impl Client {
             Some(request_id),
             "branch stanza must carry the id this send was named with"
         );
-        if !message.message_history_bundle.is_unset() || !message.message_history_notice.is_unset()
-        {
-            Box::pin(self.validate_history_publication(&to, message, group_direct_recipients))
-                .await?;
+        if let Some(share) = history_share {
+            Box::pin(self.validate_history_publication(&to, message, share)).await?;
         }
         if (group_devices.is_some() || requires_connection_generation_check)
             && self
@@ -4065,7 +4048,7 @@ impl Client {
     /// Pairwise fanout for group-history bundles. This never advances a sender
     /// key. It refreshes devices only for the supplied, current group members
     /// and our own account, then uses the DM Signal path inside a
-    /// group-addressed stanza. Notices use [`Self::send_group_history_notice`].
+    /// group-addressed stanza. Notices use the normal group branch.
     async fn send_group_direct_branch(
         &self,
         request: GroupDirectBranchRequest<'_>,
@@ -4075,6 +4058,7 @@ impl Client {
             message,
             request_id,
             recipients,
+            post_join,
         } = request;
         if recipients.is_empty()
             || recipients
@@ -4180,8 +4164,11 @@ impl Client {
             .message_context_info
             .is_unset()
             .then(|| std::sync::Arc::new(waproto::codec::message_to_vec(message)));
-        self.add_recent_message(to, request_id, message, shared_content.clone())
-            .await;
+        // Only the share token retains the join cutoff needed to authorize a retry.
+        if !post_join {
+            self.add_recent_message(to, request_id, message, shared_content.clone())
+                .await;
+        }
         let mut store_adapter = self.signal_adapter().with_session_fence(session_guards);
         let mut stores = store_adapter.as_signal_stores();
         let mut prepared = wacore::send::prepare_dm_stanza(

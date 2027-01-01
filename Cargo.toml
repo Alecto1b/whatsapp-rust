@@ -227,6 +227,8 @@ default = [
     "tokio-native",
     "signal",
 ]
+# Both native adapters already require ring, including when defaults are disabled.
+ring = []
 ureq-client = ["dep:whatsapp-rust-ureq-http-client"]
 tokio-transport = ["dep:whatsapp-rust-tokio-transport"]
 tokio-runtime = ["dep:tokio"]

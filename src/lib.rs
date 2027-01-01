@@ -415,6 +415,7 @@ pub(crate) mod test_alloc {
 }
 
 pub use features::ChatLabelsRebuild;
+pub use features::{ChatLabelChange, GuardedLabels, LabelWriteOutcome};
 /// The app-state collections, named as they appear on the wire. Part of the
 /// public surface because [`Client::resync_app_state`] takes them.
 ///
@@ -424,6 +425,9 @@ pub use features::ChatLabelsRebuild;
 pub use wacore::appstate::patch_decode::WAPatchName;
 pub use wacore::appstate::schemas;
 pub use wacore::client_profile::{ClientProfile, WebSubPlatform};
+pub use wacore::scheduled::{
+    ScheduledCryptoError, ScheduledMessage, ScheduledMessageMetadata, ScheduledRevealKey,
+};
 pub use wacore::store::traits::StoredMessageSecret;
 /// Optional metrics emission (the `metrics` feature). No-op when the feature is off.
 pub use wacore::telemetry;
