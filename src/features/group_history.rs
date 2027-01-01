@@ -40,6 +40,18 @@ pub(crate) struct GroupHistoryLimits {
     pub time_window_seconds: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroupHistoryPostJoinLimits {
+    pub limits: GroupHistoryLimits,
+    pub new_user_threshold_seconds: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PostJoinShare {
+    pub owner: wacore_binary::Jid,
+    pub newest: std::num::NonZeroU64,
+}
+
 /// Opaque in-memory retry state for a failed upload or incomplete share.
 ///
 /// Before upload it retains the compressed, selected protobuf and audience so
@@ -59,6 +71,7 @@ pub struct GroupHistoryRetryToken {
     pub(crate) notice_message_id: String,
     pub(crate) message_count: usize,
     pub(crate) prepared_upload: Option<Arc<Vec<u8>>>,
+    pub(crate) post_join: Option<Arc<PostJoinShare>>,
     stage: GroupHistoryRetryStage,
 }
 
@@ -88,6 +101,7 @@ impl GroupHistoryRetryToken {
             notice_message_id,
             message_count,
             prepared_upload: None,
+            post_join: None,
             stage: GroupHistoryRetryStage::Bundle,
         }
     }
@@ -110,6 +124,7 @@ impl GroupHistoryRetryToken {
             notice_message_id,
             message_count,
             prepared_upload: Some(Arc::new(compressed)),
+            post_join: None,
             stage: GroupHistoryRetryStage::Upload,
         }
     }
@@ -183,6 +198,7 @@ impl PartialEq for GroupHistoryRetryToken {
             && self.bundle_message_id == other.bundle_message_id
             && self.notice_message_id == other.notice_message_id
             && self.message_count == other.message_count
+            && self.post_join == other.post_join
             && self.stage == other.stage
     }
 }
@@ -312,6 +328,17 @@ pub(crate) fn can_current_user_share_history(
     mode: Option<MemberShareHistoryMode>,
 ) -> bool {
     is_admin || is_super_admin || mode == Some(MemberShareHistoryMode::AllMemberShare)
+}
+
+pub(crate) fn can_current_user_share_post_join_history(
+    is_admin: bool,
+    is_super_admin: bool,
+    is_announcement_subgroup: bool,
+    mode: Option<MemberShareHistoryMode>,
+) -> bool {
+    is_admin
+        || is_super_admin
+        || (!is_announcement_subgroup && mode == Some(MemberShareHistoryMode::AllMemberShare))
 }
 
 // Keep runtime checks borrowed; waproto's generated_api test checks these lists
@@ -489,6 +516,7 @@ fn is_shareable_history_text(content: &waproto::whatsapp::Message) -> bool {
 pub(crate) struct SelectedGroupHistory {
     pub messages: Vec<waproto::whatsapp::WebMessageInfo>,
     pub oldest_timestamp: u64,
+    pub newest_timestamp: std::num::NonZeroU64,
 }
 
 /// Keep only well-formed messages from this exact group which fit both
@@ -498,6 +526,16 @@ pub(crate) fn select_group_history_messages(
     group: &wacore_binary::Jid,
     messages: &[waproto::whatsapp::WebMessageInfo],
     now: u64,
+    limits: GroupHistoryLimits,
+) -> Option<SelectedGroupHistory> {
+    select_group_history_messages_before(group, messages, now, now, limits)
+}
+
+pub(crate) fn select_group_history_messages_before(
+    group: &wacore_binary::Jid,
+    messages: &[waproto::whatsapp::WebMessageInfo],
+    now: u64,
+    upper_bound: u64,
     limits: GroupHistoryLimits,
 ) -> Option<SelectedGroupHistory> {
     let window_start = now.saturating_sub(limits.time_window_seconds);
@@ -547,7 +585,7 @@ pub(crate) fn select_group_history_messages(
             || message.ephemeral_duration.is_some()
             || message.ephemeral_start_timestamp.is_some()
             || timestamp < window_start
-            || timestamp > now
+            || timestamp > upper_bound.min(now)
         {
             continue;
         }
@@ -580,6 +618,7 @@ pub(crate) fn select_group_history_messages(
     // for metadata and retry-window checks.
     selected.sort_unstable();
     let oldest_timestamp = selected.last()?.0.0;
+    let newest_timestamp = std::num::NonZeroU64::new(selected.first()?.0.0)?;
     let messages = selected
         .into_iter()
         .map(|std::cmp::Reverse((timestamp, index))| {
@@ -617,17 +656,14 @@ pub(crate) fn select_group_history_messages(
     Some(SelectedGroupHistory {
         messages,
         oldest_timestamp,
+        newest_timestamp,
     })
 }
 
-/// Resolve the effective WA Web sender gate and history bounds from the exact
-/// AB-prop inputs WA Web uses. A missing group entry uses its registry default
-/// only after a successful, versioned group-props response; an absent response
-/// is unknown and must never authorize a send.
-pub(crate) fn resolve_group_history_limits(
+fn validate_group_props<'a>(
     account: &AbPropsSnapshot,
-    group: &GroupPropsResponse,
-) -> Result<GroupHistoryLimits, GroupHistoryPolicyError> {
+    group: &'a GroupPropsResponse,
+) -> Result<HashMap<u32, &'a str>, GroupHistoryPolicyError> {
     if !account.applied_in_generation() {
         return Err(GroupHistoryPolicyError::AccountPropsUnavailable);
     }
@@ -645,18 +681,12 @@ pub(crate) fn resolve_group_history_limits(
             return Err(GroupHistoryPolicyError::GroupPropsUnavailable);
         }
     }
+    Ok(group_values)
+}
 
-    let account_enabled = account.get_bool(abprops::web::GROUP_HISTORY_SEND).ok_or(
-        GroupHistoryPolicyError::InvalidAccountProp("group_history_send"),
-    )?;
-    let group_enabled = group_bool(
-        &group_values,
-        abprops::group::GROUP_HISTORY_SEND_GROUP_LEVEL,
-    )?;
-    if !account_enabled && !group_enabled {
-        return Err(GroupHistoryPolicyError::SharingDisabled);
-    }
-
+fn resolve_common_history_limits(
+    account: &AbPropsSnapshot,
+) -> Result<GroupHistoryLimits, GroupHistoryPolicyError> {
     let account_window = account
         .get_int(abprops::web::GROUP_HISTORY_MESSAGES_TIME_LIMIT_SECS)
         .ok_or(GroupHistoryPolicyError::InvalidLimit(
@@ -681,6 +711,60 @@ pub(crate) fn resolve_group_history_limits(
     Ok(GroupHistoryLimits {
         max_messages,
         time_window_seconds,
+    })
+}
+
+pub(crate) fn resolve_group_history_limits(
+    account: &AbPropsSnapshot,
+    group: &GroupPropsResponse,
+) -> Result<GroupHistoryLimits, GroupHistoryPolicyError> {
+    let group_values = validate_group_props(account, group)?;
+
+    let account_enabled = account.get_bool(abprops::web::GROUP_HISTORY_SEND).ok_or(
+        GroupHistoryPolicyError::InvalidAccountProp("group_history_send"),
+    )?;
+    let group_enabled = group_bool(
+        &group_values,
+        abprops::group::GROUP_HISTORY_SEND_GROUP_LEVEL,
+    )?;
+    if !account_enabled && !group_enabled {
+        return Err(GroupHistoryPolicyError::SharingDisabled);
+    }
+
+    resolve_common_history_limits(account)
+}
+
+pub(crate) fn resolve_group_history_post_join_limits(
+    account: &AbPropsSnapshot,
+    group: &GroupPropsResponse,
+) -> Result<GroupHistoryPostJoinLimits, GroupHistoryPolicyError> {
+    let group_values = validate_group_props(account, group)?;
+
+    let account_enabled = account
+        .get_bool(abprops::web::GROUP_HISTORY_SEND_AFTER_JOIN)
+        .ok_or(GroupHistoryPolicyError::InvalidAccountProp(
+            "group_history_send_after_join",
+        ))?;
+    let group_enabled = group_bool(
+        &group_values,
+        abprops::group::GROUP_HISTORY_SEND_AFTER_JOIN_GROUP_LEVEL,
+    )?;
+    if !account_enabled && !group_enabled {
+        return Err(GroupHistoryPolicyError::SharingDisabled);
+    }
+
+    let new_user_threshold_seconds = account
+        .get_int(abprops::web::GROUP_HISTORY_NEW_USER_THRESHOLD_SECS)
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or(GroupHistoryPolicyError::InvalidLimit(
+            "group_history_new_user_threshold_secs",
+        ))?;
+
+    let limits = resolve_common_history_limits(account)?;
+    Ok(GroupHistoryPostJoinLimits {
+        limits,
+        new_user_threshold_seconds,
     })
 }
 
@@ -957,6 +1041,23 @@ mod tests {
             make_message("future", &group, 1001),
             make_message("other-group", &other_group, 999),
         ];
+
+        let post_join = select_group_history_messages_before(
+            &group,
+            &[
+                make_message("expired", &group, 850),
+                make_message("eligible", &group, 920),
+                make_message("after-join", &group, 941),
+            ],
+            1000,
+            940,
+            GroupHistoryLimits {
+                max_messages: 10,
+                time_window_seconds: 100,
+            },
+        )
+        .unwrap();
+        assert_eq!(post_join.messages.len(), 1);
 
         let selected = select_group_history_messages(
             &group,
@@ -1419,5 +1520,75 @@ mod tests {
             resolve_group_history_limits(&account, &group),
             Err(GroupHistoryPolicyError::AccountPropsUnavailable)
         );
+        assert_eq!(
+            resolve_group_history_post_join_limits(&account, &group),
+            Err(GroupHistoryPolicyError::AccountPropsUnavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn post_join_limits_require_after_join_gate_and_new_user_threshold() {
+        let disabled =
+            account_snapshot(&[(abprops::web::GROUP_HISTORY_SEND_AFTER_JOIN.code, "0")]).await;
+        assert_eq!(
+            resolve_group_history_post_join_limits(&disabled, &group_props(&[])),
+            Err(GroupHistoryPolicyError::SharingDisabled)
+        );
+
+        let account_enabled =
+            account_snapshot(&[(abprops::web::GROUP_HISTORY_SEND_AFTER_JOIN.code, "1")]).await;
+        let resolved = resolve_group_history_post_join_limits(&account_enabled, &group_props(&[]))
+            .expect("account post-join flag should enable sharing");
+        assert!(resolved.new_user_threshold_seconds > 0);
+        assert!(resolved.limits.max_messages > 0);
+
+        let group_enabled = group_props(&[(
+            abprops::group::GROUP_HISTORY_SEND_AFTER_JOIN_GROUP_LEVEL.code,
+            "1",
+        )]);
+        assert!(resolve_group_history_post_join_limits(&disabled, &group_enabled).is_ok());
+
+        let zero_threshold = account_snapshot(&[
+            (abprops::web::GROUP_HISTORY_SEND_AFTER_JOIN.code, "1"),
+            (
+                abprops::web::GROUP_HISTORY_NEW_USER_THRESHOLD_SECS.code,
+                "0",
+            ),
+        ])
+        .await;
+        assert_eq!(
+            resolve_group_history_post_join_limits(&zero_threshold, &group_props(&[])),
+            Err(GroupHistoryPolicyError::InvalidLimit(
+                "group_history_new_user_threshold_secs"
+            ))
+        );
+    }
+
+    #[test]
+    fn can_current_user_share_post_join_history_enforces_announcement_subgroup_rule() {
+        assert!(can_current_user_share_post_join_history(
+            true, false, true, None
+        ));
+        assert!(can_current_user_share_post_join_history(
+            false, true, true, None
+        ));
+        assert!(can_current_user_share_post_join_history(
+            false,
+            false,
+            false,
+            Some(MemberShareHistoryMode::AllMemberShare)
+        ));
+        assert!(!can_current_user_share_post_join_history(
+            false,
+            false,
+            true,
+            Some(MemberShareHistoryMode::AllMemberShare)
+        ));
+        assert!(!can_current_user_share_post_join_history(
+            false,
+            false,
+            false,
+            Some(MemberShareHistoryMode::AdminShare)
+        ));
     }
 }
